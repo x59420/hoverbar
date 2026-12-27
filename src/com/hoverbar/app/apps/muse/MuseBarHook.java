@@ -125,6 +125,7 @@ public final class MuseBarHook {
         hookHostScope(cl);
         hookExtraBackgroundPaths(cl);
         hookComposerBox(cl);
+        hookScrollArrow(cl);
         hookTabRootContentPadding(cl);
         hookContentPaddingMeasure(cl);
         hookLazyContentClearance(cl);
@@ -602,18 +603,34 @@ public final class MuseBarHook {
     // 本就在底栏上方）；现在第 30 参 drawBehindNavigationBars=true
     // 已真机确认底色去除、内容铺到屏底，对话框跟着落到 Dock 带里
     // 点不到。抬高量按实测算：对话框底边停到 Dock 顶边上方 4dp。
+    // 2026-12-27 19:09 真机截图抬太高：没量到先 -64dp，而对话框
+    // 原生底边本就停在屏底上方（自带导航/底栏让开，约 44dp），
+    // -64 等于重复抬一遍；实测修正又只在下一次重组才生效、没人
+    // 触发重组，截图时还停在 -64。改法：offset 用布局 lambda
+    // （X/3SE.A03，offset(Density.()->IntOffset)），布局时读当前
+    // 实测 offset；背景节点量到原生底边后请宿主重排，下一帧就
+    // 修正到停 Dock 顶边上方 4dp，不等重组。没量到先 -32dp
+    // （按原生底边约屏底上方 44dp 估，量到立刻修正）。
     // 第 30 参那处绝不动、不恢复内容留白，底色不会因为抬高回来：
     // offset 只挪对话框自己的绘制/触摸停位，不改骨架 spacer、
     // 不改内容层高度，内容仍铺到屏底从 Dock 后面过。
     private static final AtomicInteger COMPOSER_RAISED = new AtomicInteger();
     /** 实测的对话框原生底边 px（不含本模块 offset）；-1 还没量到。 */
     private static volatile int composerNativeBottomPx = -1;
+    /** 实测的对话框高度 px（文字多了长高，聊天让开量跟它走）；-1 没量到。 */
+    private static volatile int composerHeightPx = -1;
+    /** 实测的对话框顶边 px（含 offset 后的绘制位置）；-1 没量到。 */
+    private static volatile int composerTopPx = -1;
+    /** 实测的对话框绘制底边 px（含 offset）；审批卡段拼接用。 */
+    private static volatile int composerDrawnBottomPx = -1;
     /** 当前已应用的 offset dp（负数向上），实测换算原生底边用。 */
-    private static volatile float composerOffsetDp = -64f;
+    private static volatile float composerOffsetDp = -32f;
+    /** 布局 lambda 上次真正应用的 offset dp，实测换算只认它防同帧翻跳。 */
+    private static volatile float composerAppliedOffsetDp = -32f;
 
     static int composerRaised() { return COMPOSER_RAISED.get(); }
 
-    /** 对话框 offset dp：底边停 Dock 顶边上方 4dp；没量到先按 -64dp。 */
+    /** 对话框 offset dp：底边停 Dock 顶边上方 4dp；没量到先按 -32dp。 */
     private static float composerOffsetDp() {
         int dockTop = MuseDockController.dockTopPx();
         float density = MuseDockController.density();
@@ -653,13 +670,18 @@ public final class MuseBarHook {
                             && isComposerContent(args[2])
                             && MuseDockController.suppressNative()) {
                         float offDp = composerOffsetDp();
-                        Object raised = offsetOuter(args[1], cl, offDp);
+                        Object raised = offsetLambdaOuter(args[1], cl);
+                        if (raised == null) {
+                            raised = offsetOuter(args[1], cl, offDp);
+                            composerAppliedOffsetDp = offDp;
+                        }
                         if (raised != null) {
                             args[1] = raised;
                             if (COMPOSER_RAISED.incrementAndGet() == 1) {
                                 Glass.log("Muse:对话框整框已抬高 offset="
-                                        + offDp + "dp（整列offset最外层，"
-                                        + "底边停Dock顶边上方4dp，形状不变；"
+                                        + offDp + "dp（整列offset布局lambda最外层，"
+                                        + "实测原生底边后下一帧修正到底边停"
+                                        + "Dock顶边上方4dp，形状不变；"
                                         + "第30参drawBehindNavigationBars未动，"
                                         + "底色复查看内容层底/骨架留白行）");
                             }
@@ -729,35 +751,330 @@ public final class MuseBarHook {
     }
 
     /**
-     * 对话框底边实测（背景节点 AEO 绘制时）：宽占屏宽八成以上、
-     * 高 36..160dp、底边落在 Dock 带附近的节点认对话框外框，
-     * 原生底边=实测底边-offset，登记后下一次 compose 的 offset
-     * 按停位公式算。只登记不改节点颜色，底色压透明判据不变。
+     * offset 布局 lambda 放链最外层：X/3SE.A03(Modifier, Function1)
+     * 是 Modifier.offset(Density.() -> IntOffset)（拆官方包核对），
+     * lambda 布局时读当前实测 offset（IntOffset 打包 long：
+     * x 高 32 位、y 低 32 位）。背景节点量到原生底边、offset 变了
+     * 请宿主重排，下一帧对话框就停到 Dock 顶边上方 4dp，不等
+     * 下一次重组——19:09 截图抬太高就是修正没触发、停在默认值。
+     * lambda 构造失败返回 null，调用方退回固定 offset。
      */
-    private static void noteComposerRect(android.graphics.Rect rect,
-                                         int screenW, int screenH,
-                                         float density) {
+    private static Object offsetLambdaOuter(Object modifier, ClassLoader cl) {
+        try {
+            Class<?> mod = Class.forName("X.3du", false, cl);
+            Object empty = mod.getField("A00").get(null);
+            Object off = composerOffsetLambda(cl);
+            if (off == null) return null;
+            Method then = mod.getMethod("B0u", mod);
+            then.setAccessible(true);
+            return then.invoke(off, modifier == null ? empty : modifier);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-offset-lambda",
+                    "Muse:offset布局lambda构造失败 退回固定offset " + t);
+            return null;
+        }
+    }
+
+    /** 只造 offset 布局 lambda 本体（读对话框同步抬高量），不拼链。 */
+    private static Object composerOffsetLambda(ClassLoader cl) {
+        try {
+            Class<?> mod = Class.forName("X.3du", false, cl);
+            Object empty = mod.getField("A00").get(null);
+            Class<?> offset = Class.forName("X.3SE", false, cl);
+            Class<?> fn1 = Class.forName(
+                    "kotlin.jvm.functions.Function1", false, cl);
+            Method a03 = null;
+            for (Method m : offset.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 2 && pt[0].getName().equals("X.3du")
+                        && pt[1] == fn1 && "A03".equals(m.getName())) {
+                    a03 = m;
+                    break;
+                }
+            }
+            if (a03 == null) return null;
+            Object lambda = java.lang.reflect.Proxy.newProxyInstance(
+                    cl, new Class<?>[] { fn1 },
+                    (proxy, method, margs) -> {
+                        if ("invoke".equals(method.getName())) {
+                            float density = MuseDockController.density();
+                            float off = composerOffsetDp();
+                            composerAppliedOffsetDp = off;
+                            int y = density > 0f
+                                    ? Math.round(off * density) : 0;
+                            return Long.valueOf(y & 0xFFFFFFFFL);
+                        }
+                        if ("toString".equals(method.getName())) {
+                            return "hoverbar-composer-offset";
+                        }
+                        if ("hashCode".equals(method.getName())) {
+                            return Integer.valueOf(
+                                    System.identityHashCode(proxy));
+                        }
+                        if ("equals".equals(method.getName())) {
+                            return Boolean.valueOf(margs != null
+                                    && margs.length > 0
+                                    && proxy == margs[0]);
+                        }
+                        return null;
+                    });
+            a03.setAccessible(true);
+            return a03.invoke(null, empty, lambda);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-offset-lambda",
+                    "Muse:offset布局lambda构造失败 退回固定offset " + t);
+            return null;
+        }
+    }
+
+    /**
+     * 回到底部箭头同步抬高（2026-12-27 19:38 山口真机截图：滑
+     * 列表出现的蓝色向下箭头压在对话框下缘/Dock 上缘之间被挡
+     * 一截；19:39 定口径：箭头位置也要和原生一样、相对对话框
+     * 位置照原生不变，整体跟着对话框同步抬高，底边停 Dock 顶
+     * 边上方 4dp 那套一起走，不单独给箭头发明新停位）。
+     * 箭头节点拆官方包 21.0.0.28.138 核对，不靠几何猜：
+     * HatchConversationScrollingKt.A0B(LazyListState,Composer,
+     * Modifier,X/1M8,Function0,I,I,J,J) 是箭头组合函数（内容
+     * lambda X/0Mp 带 $onScrolledToBottom，点击走 X/2F7 判别
+     * 值 21，统计标记 scroll_to_bottom_button）；调用方 X/1Rb
+     * 传的原生 Modifier = BoxScope.align(BottomCenter)
+     * .offset { IntOffset(0,-$bottomPadding.dp) }（X/2PI.A06=
+     * BiasAlignment(0,1) 已核对，X/2EZ 判别值 0 即
+     * y=-bottomPadding）。根因：对话框整列被本模块 offset 抬
+     * 高，箭头不在整列里、没跟着抬，还停原生 bottomPadding
+     * 位置，于是被抬高后的对话框/Dock 挡一截。改法只钩 A0B，
+     * 在原生 Modifier 链末尾追加同一个对话框 offset 布局
+     * lambda（align/原生 offset 顺序原样）：箭头相对对话框照
+     * 原生，跟着整体同步抬高；对话框长高/审批卡出现时原生
+     * bottomPadding 本就跟着变，箭头照原生在整体上方走，本
+     * 模块只补同步抬高这一份。第 30 参不动，对话框+审批卡
+     * 连在一起 90% 不透明、消息停整体上方保持。
+     */
+    private static volatile float scrollArrowLoggedOffsetDp = Float.NaN;
+
+    private static void hookScrollArrow(final ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName(
+                    "com.facebook.aura.conversation.view."
+                            + "HatchConversationScrollingKt", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A0B".equals(m.getName()) && pt.length == 9
+                        && pt[0].getName().endsWith("LazyListState")
+                        && "X.3FT".equals(pt[1].getName())
+                        && "X.3du".equals(pt[2].getName())
+                        && "X.1M8".equals(pt[3].getName())
+                        && pt[4].getName().endsWith("Function0")
+                        && pt[5] == int.class && pt[6] == int.class
+                        && pt[7] == long.class && pt[8] == long.class) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-scroll-arrow-nomethod",
+                        "Muse:回到底部箭头钩子找不到A0B"
+                                + " 类=HatchConversationScrollingKt"
+                                + " 箭头可能仍被对话框/Dock挡一截");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                try {
+                    if (args != null && args.length == 9
+                            && MuseDockController.suppressNative()) {
+                        Object off = composerOffsetLambda(cl);
+                        if (off != null) {
+                            Class<?> mod = Class.forName("X.3du",
+                                    false, cl);
+                            Object empty = mod.getField("A00").get(null);
+                            Method then = mod.getMethod("B0u", mod);
+                            then.setAccessible(true);
+                            Object base = args[2] == null
+                                    ? empty : args[2];
+                            args[2] = then.invoke(base, off);
+                            float offDp = composerOffsetDp();
+                            if (Float.isNaN(scrollArrowLoggedOffsetDp)
+                                    || Math.abs(offDp
+                                            - scrollArrowLoggedOffsetDp)
+                                            > 0.5f) {
+                                scrollArrowLoggedOffsetDp = offDp;
+                                Glass.log("Muse:回到底部箭头已认到"
+                                        + " HatchConversationScrollingKt.A0B"
+                                        + " 同步抬高 offset=" + offDp + "dp"
+                                        + "（原生align BottomCenter+offset"
+                                        + " -bottomPadding不动，相对对话框"
+                                        + "位置照原生，跟着对话框+审批卡"
+                                        + "整体同步抬高，底边停Dock顶边"
+                                        + "上方4dp那套一起走；对话框顶边="
+                                        + composerTopPx + " Dock顶边="
+                                        + MuseDockController.dockTopPx()
+                                        + "；第30参未动）");
+                            }
+                        } else {
+                            Glass.warnOnce("muse-scroll-arrow-offset",
+                                    "Muse:回到底部箭头同步抬高"
+                                            + " offset构造失败"
+                                            + " 箭头可能仍被挡一截");
+                        }
+                    }
+                } catch (Throwable t) {
+                    Glass.warnOnce("muse-scroll-arrow",
+                            "Muse:回到底部箭头同步抬高失败 " + t);
+                }
+                return chain.proceed(args);
+            });
+            Glass.log("Muse:回到底部箭头钩子 已挂"
+                    + " 类=HatchConversationScrollingKt.A0B");
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-scroll-arrow-hook",
+                    "Muse:回到底部箭头钩子挂不上 " + t);
+        }
+    }
+
+    /**
+     * 对话框实测（背景节点 AEO 绘制时）：只认纯色背景（渐变带
+     * brush 非空不认）、宽占屏宽八成以上、左右贴边 28dp 内
+     * （消息气泡右缘离屏边更远，量错气泡会把 offset 算大）、
+     * 高 36..240dp（文字多了长高往上长，底边不动）、底边落在
+     * Dock 带附近的节点认对话框外框。原生底边=实测底边-offset，
+     * 登记高度/顶边供聊天列表让开量跟实际高度走；offset 变了
+     * 请宿主重排，布局 lambda 下一帧修正停位。认中返回 true，
+     * 调用方不压这个节点的背景（对话框背景压透明了消息就从
+     * 对话框后面透出来重叠，19:09 截图就是这样）。
+     * 只登记不改节点颜色，底色压透明判据不变。
+     */
+    private static boolean noteComposerRect(android.graphics.Rect rect,
+                                            int screenW, int screenH,
+                                            float density, boolean solid) {
         try {
             int dockTop = MuseDockController.dockTopPx();
-            if (dockTop <= 0 || density <= 0f) return;
-            if (rect.width() < screenW * 0.8f) return;
+            if (dockTop <= 0 || density <= 0f || !solid) return false;
+            if (rect.width() < screenW * 0.8f) return false;
+            if (rect.left > 28f * density
+                    || rect.right < screenW - 28f * density) return false;
             if (rect.height() < 36f * density
-                    || rect.height() > 160f * density) return;
-            if (rect.bottom < dockTop - 40f * density
-                    || rect.bottom > screenH) return;
+                    || rect.height() > 520f * density) return false;
+            // 审批卡段（2026-12-27 19:36 山口定：审批卡和对话
+            // 框按原生连在一起是一个整体，抬高/让开一起走，
+            // 审批卡完整露在对话框上方能点，不被 Dock 挡一截）：
+            // 宽贴边纯色段底边贴着已量到的对话框顶边、顶边在
+            // 其上方，就是连在一起的审批卡段，整体顶边上移、
+            // 整体高变大，聊天让开量跟整体高走。offset 本就
+            // 作用在整列 Box 上，审批卡随整列一起抬，底边仍
+            // 停 Dock 顶边上方 4dp。高度上限 240→520dp：带
+            // 审批卡的整体比单对话框高，旧上限会把整体量拒
+            // 掉、offset 停在默认值，审批卡露一截在 Dock 后面。
+            if (composerTopPx > 0 && composerDrawnBottomPx > 0
+                    && rect.bottom >= composerTopPx - 24f * density
+                    && rect.bottom <= composerTopPx + 24f * density
+                    && rect.top < composerTopPx) {
+                int wholeHeight = composerDrawnBottomPx - rect.top;
+                boolean changed = Math.abs(wholeHeight
+                        - composerHeightPx) > 2
+                        || Math.abs(rect.top - composerTopPx) > 2;
+                composerTopPx = rect.top;
+                composerHeightPx = wholeHeight;
+                if (changed) {
+                    Glass.log("Muse:审批卡与对话框整体实测 整体顶边="
+                            + rect.top + " 整体高="
+                            + Math.round(wholeHeight / density) + "dp"
+                            + " 整体底边=" + composerDrawnBottomPx
+                            + " Dock顶边=" + dockTop
+                            + "（连在一起整体抬高，底边停Dock顶边"
+                            + "上方4dp，审批卡完整露在对话框上方；"
+                            + "聊天让开量跟整体高走；不透明度90%）");
+                    MuseDockController.requestHostRelayout();
+                }
+                return true;
+            }
+            if (rect.bottom < dockTop - 160f * density
+                    || rect.bottom > screenH) return false;
             int nativeBottom = rect.bottom
-                    - Math.round(composerOffsetDp * density);
-            if (Math.abs(nativeBottom - composerNativeBottomPx) > 2) {
-                composerNativeBottomPx = nativeBottom;
+                    - Math.round(composerAppliedOffsetDp * density);
+            boolean changed = Math.abs(nativeBottom
+                    - composerNativeBottomPx) > 2
+                    || Math.abs(rect.height() - composerHeightPx) > 2;
+            composerNativeBottomPx = nativeBottom;
+            // 整体高只许变大不许被单段量小：审批卡段拼上后
+            // 单对话框段再量到时不许把整体高改回单段高。
+            if (composerDrawnBottomPx == rect.bottom
+                    && composerHeightPx > rect.height()
+                    && composerTopPx > 0
+                    && composerTopPx < rect.top) {
+                // 保持整体高/顶边，只更新底边登记。
+            } else {
+                composerHeightPx = rect.height();
+                composerTopPx = rect.top;
+            }
+            composerDrawnBottomPx = rect.bottom;
+            if (changed) {
                 Glass.log("Muse:对话框实测底边=" + rect.bottom
                         + " 原生底边=" + nativeBottom
+                        + " 高=" + Math.round(rect.height() / density) + "dp"
+                        + " 顶边=" + rect.top
                         + " Dock顶边=" + dockTop
                         + " 目标底边=" + Math.round(dockTop - 4f * density)
-                        + " 下次offset=" + composerOffsetDp() + "dp"
-                        + "（抬高只挪对话框停位，骨架留白/底色未动，"
-                        + "复查看骨架留白=0与内容层底行）");
+                        + " offset=" + composerOffsetDp() + "dp"
+                        + "（布局lambda下一帧修正停位，底边停Dock顶边"
+                        + "上方4dp不多抬；聊天让开量跟实测高走；"
+                        + "对话框/审批卡不透明度90%；"
+                        + "骨架留白/底色未动，复查看骨架留白=0与内容层底行）");
+                MuseDockController.requestHostRelayout();
             }
+            return true;
         } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 对话框/审批卡背景不透明度压到 90%：Compose 颜色 sRGB
+     * 打包 alpha 在最高字节，90% 约 0xE6。只压不提：原 alpha
+     * 已低于 90% 的不动。渐变 brush 节点不走这里（认整体时
+     * 只认纯色），记警告不假装压了。
+     */
+    private static final AtomicInteger COMPOSER_OPACITY_PRESSED =
+            new AtomicInteger();
+    private static void pressComposerOpacity90(Object node) {
+        try {
+            Object color = fieldOf(node, "A01");
+            if (!(color instanceof Long)) {
+                Glass.warnOnce("muse-composer-opacity-nocolor",
+                        "Muse:对话框/审批卡背景无纯色字段 90%不透明没压上");
+                return;
+            }
+            long c = ((Long) color).longValue();
+            if ((c & 0x3FL) != 0L) {
+                Glass.warnOnce("muse-composer-opacity-colorspace",
+                        "Muse:对话框/审批卡背景非sRGB打包 90%不透明没压上 颜色="
+                                + colorDesc(color));
+                return;
+            }
+            long alpha = c >>> 56;
+            if (alpha <= 0xE6L) return;
+            long pressed = (c & 0x00FFFFFFFFFFFFFFL)
+                    | (0xE6L << 56);
+            if (setFieldOf(node, "A01", Long.valueOf(pressed))) {
+                int n = COMPOSER_OPACITY_PRESSED.incrementAndGet();
+                if (n == 1 || n % 20 == 0) {
+                    Glass.log("Muse:对话框/审批卡不透明度已压到90% 第"
+                            + n + "次 原alpha=" + alpha
+                            + " 压后alpha=230 颜色="
+                            + colorDesc(Long.valueOf(pressed))
+                            + "（形状原生、连在一起整体抬高不变）");
+                }
+                MuseDockController.requestHostRedraw();
+            } else {
+                Glass.warnOnce("muse-composer-opacity-setfail",
+                        "Muse:对话框/审批卡背景颜色字段写不进去 90%不透明没生效");
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-composer-opacity",
+                    "Muse:对话框/审批卡90%不透明压失败 " + t);
         }
     }
 
@@ -923,8 +1240,9 @@ public final class MuseBarHook {
      * 只把 contentPadding 的 bottom 抬到 Dock 让开量（屏底到 Dock
      * 顶边 + 4dp，约 76dp），start/top/end 原样；列表视口仍满高、
      * 内容照样从 Dock 后面过，滑到底最后一项停在 Dock 上方点得到。
-     * 不恢复骨架 spacer、不动第 30 参，底色不回来。反向列表
-     * （聊天消息 reverseLayout=true）不碰，对话框抬高保持。
+     * 不恢复骨架 spacer、不动第 30 参，底色不回来。聊天页反向
+     * 列表（reverseLayout=true）单独按对话框实测高让开，见
+     * chatClearanceDp；其它反向列表不碰，对话框抬高保持。
      * 参数位（dex 实测顺序）：LazyColumn 13 参 contentPadding=3、
      * $default=10（padding 默认位=4）、reverse=11；
      * LazyVerticalGrid 15 参 contentPadding=4、$default=12
@@ -945,6 +1263,26 @@ public final class MuseBarHook {
             if (dp >= 40f && dp <= 140f) return dp;
         }
         return 76f;
+    }
+
+    /**
+     * 聊天页消息让开量 dp（2026-12-27 19:09 山口真机截图：消息
+     * 穿到对话框后面重叠；19:11 定口径照原生效果，消息停对话
+     * 框上方、对话框文字多了长高消息跟着让开）。反向列表
+     * contentPadding bottom 是最新一条离列表底的让开量，抬到
+     * Dock 让开量 + 对话框实测高 + 8dp 间隔：对话框底边停 Dock
+     * 顶边上方 4dp、长高往上长，最后一项始终停对话框上方 8dp，
+     * 不按固定高度算。没量到高先按 64dp，量到后下一次重组
+     * （打字本身就触发）按实测高修正。只用在聊天页反向列表，
+     * 其它界面让开那套不动。
+     */
+    private static float chatClearanceDp() {
+        float density = MuseDockController.density();
+        float heightDp = composerHeightPx > 0 && density > 0f
+                ? composerHeightPx / density : 64f;
+        if (heightDp < 36f) heightDp = 36f;
+        if (heightDp > 240f) heightDp = 240f;
+        return Math.round(dockClearanceDp() + heightDp + 8f);
     }
 
     /** modifier 链元素类名摘要（日志判哪条列表被让开，防误伤菜单/弹层列表）。 */
@@ -979,10 +1317,10 @@ public final class MuseBarHook {
     private static void applyContentClearance(Object[] args, int padIdx,
                                               int defaultIdx, int defaultBit,
                                               int modifierIdx, String kind,
+                                              float clearance, String what,
                                               ClassLoader cl) {
         try {
             if (!MuseDockController.suppressNative()) return;
-            float clearance = dockClearanceDp();
             int def = args[defaultIdx] instanceof Integer
                     ? ((Integer) args[defaultIdx]).intValue() : 0;
             boolean isDefault = (def & defaultBit) != 0;
@@ -1005,8 +1343,9 @@ public final class MuseBarHook {
                 if (CLEARANCE_SEEN.add(page + "|" + kind + "|" + chain
                         + "|keep" + bottom)) {
                     Glass.log("Muse:内容底部让开 页=" + page + " " + kind
-                            + " 原bottom=" + bottom + "dp 已够让开量"
-                            + clearance + "dp 不改 modifier链=" + chain);
+                            + " 原bottom=" + bottom + "dp 已够" + what
+                            + "让开量" + clearance + "dp 不改 modifier链="
+                            + chain);
                 }
                 return;
             }
@@ -1020,10 +1359,12 @@ public final class MuseBarHook {
                     + "|" + bottom + ">" + clearance)) {
                 Glass.log("Muse:内容底部让开 页=" + page + " " + kind
                         + " contentPadding bottom " + bottom + "dp→"
-                        + clearance + "dp（Dock顶边="
+                        + clearance + "dp（让开" + what + " Dock顶边="
                         + MuseDockController.dockTopPx() + " 屏高="
                         + MuseDockController.screenH()
-                        + "，滑到底最后一项停Dock上方4dp点得到；"
+                        + " 对话框高px=" + composerHeightPx
+                        + " 对话框顶边=" + composerTopPx
+                        + "，滑到底最后一项停" + what + "上方点得到；"
                         + "第30参未动、骨架留白仍0、内容仍从Dock后面过）"
                         + " modifier链=" + chain);
             }
@@ -1060,11 +1401,21 @@ public final class MuseBarHook {
                 target.setAccessible(true);
                 Hooks.hook(target).intercept(chain -> {
                     Object[] args = chain.getArgs().toArray();
-                    // args[11]=reverseLayout，聊天消息反向列表不碰
-                    if (args != null && args.length == 13
-                            && !Boolean.TRUE.equals(args[11])) {
-                        applyContentClearance(args, 3, 10, 4, 7,
-                                "LazyColumn", cl);
+                    if (args != null && args.length == 13) {
+                        if (Boolean.TRUE.equals(args[11])) {
+                            // 聊天消息反向列表：只认聊天页，消息停
+                            // 对话框上方，让开量跟对话框实测高走；
+                            // 其它反向列表不碰。
+                            if (CURRENT_PAGE.contains("Conversation")) {
+                                applyContentClearance(args, 3, 10, 4, 7,
+                                        "LazyColumn反向聊天",
+                                        chatClearanceDp(), "对话框", cl);
+                            }
+                        } else {
+                            applyContentClearance(args, 3, 10, 4, 7,
+                                    "LazyColumn", dockClearanceDp(),
+                                    "Dock", cl);
+                        }
                     }
                     return chain.proceed(args);
                 });
@@ -1103,7 +1454,8 @@ public final class MuseBarHook {
                     if (args != null && args.length == 15
                             && !Boolean.TRUE.equals(args[13])) {
                         applyContentClearance(args, 4, 12, 8, 8,
-                                "LazyVerticalGrid", cl);
+                                "LazyVerticalGrid", dockClearanceDp(),
+                                "Dock", cl);
                     }
                     return chain.proceed(args);
                 });
@@ -1556,7 +1908,17 @@ public final class MuseBarHook {
         android.graphics.Rect nodeRect = new android.graphics.Rect(
                 Math.round(x), Math.round(y), Math.round(x) + w,
                 Math.round(y) + h);
-        noteComposerRect(nodeRect, screenW, screenH, density);
+        boolean isComposer = noteComposerRect(nodeRect, screenW, screenH,
+                density, fieldOf(node, "A03") == null);
+        if (isComposer) {
+            // 对话框+审批卡整体不透明度压到 90%（2026-12-27
+            // 19:37 山口定，旧 95% 口径改 90%，审批框同样
+            // 90%）：只改背景节点颜色 alpha 位，形状/停位/
+            // 连在一起整体抬高不变。原 alpha 本就低于 90%
+            // 的不往上提。
+            pressComposerOpacity90(node);
+            return;
+        }
         // 只认底部底色带：整宽贴边落在 Dock 带才压透明。
         pressBottomBaseNode(node, nodeRect, screenW, screenH, density);
     }

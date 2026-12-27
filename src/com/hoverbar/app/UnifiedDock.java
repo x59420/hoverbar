@@ -190,6 +190,14 @@ public final class UnifiedDock {
     /** 本家首页列表信号 View（判据在 Spec，如 YouTube 首页列表）：实测到顶才自动展开。 */
     private static final Set<View> SCROLL_TOP_SIGNALS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    /** ImageView 最近一次 setImageResource 的资源 id（资源名找选中版用）。
+     * 钩子在宿主建底栏前就挂上，宿主代码换图全记得到；反射
+     * mResource 可能被隐藏 API 拦，只作兜底。弱引用不留视图。 */
+    private static final java.util.Map<View, Integer> IMAGE_RES =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    /** TextView 复合图上方资源 id（setCompoundDrawablesWithIntrinsicBounds）。 */
+    private static final java.util.Map<View, Integer> COMPOUND_TOP_RES =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
 
     private static final class Holder {
         View bar;
@@ -281,6 +289,12 @@ public final class UnifiedDock {
         // 学不到不许每帧重栅格（动画卡顿根因之一）；来源进日志。
         int[] selectorTriedHash;
         int[] probeTriedHash;
+        // 探针有限重试记账：图标异步加载/首帧没布局时探失败不许
+        // 一锤定音，隔 1.5 秒最多再探 2 次（共 3 次），不每帧探。
+        int[] probeAttempts;
+        long[] probeLastTryMs;
+        // 资源名找选中版记账：同一图标资源只查一次候选名。
+        int[] resourceTriedHash;
         String[] lineSourceCache;
         String[] fillSourceCache;
         boolean[] lastKeepColor;
@@ -324,6 +338,7 @@ public final class UnifiedDock {
         n += hookSelected() ? 1 : 0;
         n += hookText() ? 1 : 0;
         n += hookImage() ? 1 : 0;
+        hookCompoundRes();
         int total = 6;
         if (s.keepNativeBarAlphaZero()) {
             total = 7;
@@ -586,6 +601,48 @@ public final class UnifiedDock {
                 try {
                     Object self = chain.getThisObject();
                     if (self instanceof View) {
+                        // 记资源 id 供资源名找选中版；换成 drawable/
+                        // bitmap 后资源名不再代表当前图，清掉记录。
+                        Object[] args = chain.getArgs().toArray();
+                        if ("setImageResource".equals(name)
+                                && args.length > 0
+                                && args[0] instanceof Number) {
+                            IMAGE_RES.put((View) self,
+                                    ((Number) args[0]).intValue());
+                        } else {
+                            IMAGE_RES.remove(self);
+                        }
+                        Holder h = holderOfDescendant((View) self);
+                        if (h != null) refreshSoon(h);
+                    }
+                } catch (Throwable ignored) {}
+                return r;
+            });
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 复合图资源 id 记录（丝目类复合图底栏找选中版用）。 */
+    private static boolean hookCompoundRes() {
+        try {
+            Method m = TextView.class.getMethod(
+                    "setCompoundDrawablesWithIntrinsicBounds",
+                    int.class, int.class, int.class, int.class);
+            Hooks.hook(m).intercept(chain -> {
+                Object r = chain.proceed(chain.getArgs().toArray());
+                try {
+                    Object self = chain.getThisObject();
+                    Object[] args = chain.getArgs().toArray();
+                    if (self instanceof View && args.length > 1
+                            && args[1] instanceof Number) {
+                        int top = ((Number) args[1]).intValue();
+                        if (top != 0) {
+                            COMPOUND_TOP_RES.put((View) self, top);
+                        } else {
+                            COMPOUND_TOP_RES.remove(self);
+                        }
                         Holder h = holderOfDescendant((View) self);
                         if (h != null) refreshSoon(h);
                     }
@@ -867,6 +924,35 @@ public final class UnifiedDock {
                 h.refreshPending = true;
                 if (nowDragging) {
                     h.animFollowGen++;
+                    // 拖动当刻画面证据：每格实心学没学到、来源、
+                    // 和线框同不同图。手势日志证明不了高亮，
+                    // 这行能判拖过去不变样是没学到还是喂图问题。
+                    StringBuilder dragLog = new StringBuilder();
+                    int dragCells = h.lineIconCache == null ? 0
+                            : h.lineIconCache.length;
+                    for (int i = 0; i < dragCells; i++) {
+                        if (i > 0) dragLog.append(" | ");
+                        Bitmap lineBmp = h.lineIconCache[i];
+                        Bitmap fillBmp = h.fillIconCache == null
+                                ? null : h.fillIconCache[i];
+                        dragLog.append("格").append(i)
+                                .append(" 线框=").append(lineBmp == null
+                                        ? "未学到" : "已学到("
+                                                + h.lineSourceCache[i] + ")")
+                                .append(" 实心=").append(fillBmp == null
+                                        ? "未学到(拖过去不变样)"
+                                        : "已学到(" + h.fillSourceCache[i]
+                                                + ")")
+                                .append(" 两态=").append(
+                                        lineBmp == null || fillBmp == null
+                                                ? "缺一态"
+                                                : bitmapsVisuallySame(
+                                                        lineBmp, fillBmp)
+                                                        ? "同图(高亮不变样)"
+                                                        : "不同图");
+                    }
+                    Glass.log(spec.label() + ":拖动开始两态证据 选中格="
+                            + h.selected + " " + dragLog);
                 } else {
                     followSelectionAnimation(h, spec != null ? spec.animFollowFrames() : ANIM_FOLLOW_FRAMES);
                 }
@@ -2700,7 +2786,7 @@ public final class UnifiedDock {
             h.animSource = animBmp != null ? "本家动画取图" : "通用轻帧";
             if (animBmp == null) {
                 CellInfo info = readCell(h.cells.get(index), 1, true,
-                        false, false, 0, 0);
+                        false, false, 0, 0, false, 0);
                 animBmp = info.icon;
             }
             if (animBmp == null) return;
@@ -2826,6 +2912,9 @@ public final class UnifiedDock {
                 h.fillIconCache = new Bitmap[cells.size()];
                 h.selectorTriedHash = new int[cells.size()];
                 h.probeTriedHash = new int[cells.size()];
+                h.probeAttempts = new int[cells.size()];
+                h.probeLastTryMs = new long[cells.size()];
+                h.resourceTriedHash = new int[cells.size()];
                 h.lineSourceCache = new String[cells.size()];
                 h.fillSourceCache = new String[cells.size()];
                 h.iconCacheDark = darkNow ? 1 : 0;
@@ -2854,18 +2943,45 @@ public final class UnifiedDock {
                     h.fillIconCache[i] = null;
                     h.fillSourceCache[i] = null;
                 }
+                // 实心和线框像素同图 = 没学到，不许占着缓存挡探针：
+                // 旧版探针拿裁格图和图标层图比、尺寸不同就判学到，
+                // 未选中裁格图进了实心缓存，wantFill 从此为假、
+                // 再也不探，拖过去永远不变样，先点一下真选中
+                // 捕获才把实心换对（2026-12-27 山口：20 家还是
+                // 先点才记住）。本家覆盖图（头像）两态同图是真
+                // 同图，来源标了覆盖图的不清。
+                if (h.lineIconCache[i] != null
+                        && h.fillIconCache[i] != null
+                        && !"本家覆盖图".equals(h.fillSourceCache[i])
+                        && bitmapsVisuallySame(h.lineIconCache[i],
+                                h.fillIconCache[i])) {
+                    h.fillIconCache[i] = null;
+                    h.fillSourceCache[i] = null;
+                }
                 boolean wantLine = h.lineIconCache[i] == null;
                 boolean wantFill = h.fillIconCache[i] == null;
                 int stateHint = nativeSelected >= 0
                         ? (i == nativeSelected ? 1 : 0) : -1;
+                boolean probeRetryDue = h.probeAttempts[i] < 3
+                        && SystemClock.uptimeMillis()
+                                - h.probeLastTryMs[i] >= 1500L;
                 CellInfo info = readCell(cells.get(i), stateHint, false,
                         wantLine, wantFill,
-                        h.selectorTriedHash[i], h.probeTriedHash[i]);
+                        h.selectorTriedHash[i], h.probeTriedHash[i],
+                        probeRetryDue, h.resourceTriedHash[i]);
                 if (info.selectorTried) {
                     h.selectorTriedHash[i] = info.iconDrawableHash;
                 }
                 if (info.probeTried) {
                     h.probeTriedHash[i] = info.probeKey;
+                    h.probeAttempts[i]++;
+                    h.probeLastTryMs[i] = SystemClock.uptimeMillis();
+                    if (info.fillIcon != null || info.lineIcon != null) {
+                        h.probeAttempts[i] = 0;
+                    }
+                }
+                if (info.resourceTried) {
+                    h.resourceTriedHash[i] = info.iconResourceId;
                 }
                 labels[i] = spec != null && spec.noLabels() ? "" : info.label;
                 if (spec != null) {
@@ -2919,15 +3035,46 @@ public final class UnifiedDock {
                         h.fillSourceCache[i] = "本家覆盖图";
                     } else if (info.stateKnown) {
                         if (info.stateSelected) {
-                            h.fillIconCache[i] = icons[i];
-                            h.fillSourceCache[i] = "选中捕获";
+                            // 选中捕获和已学线框同图时不进实心缓存：
+                            // 状态误读/宿主还没换图/动画首帧都会把
+                            // 线框图污染进实心，探针又被挡。等真换
+                            // 图后的刷新再学，日志实心未学到如实记。
+                            if (h.lineIconCache[i] == null
+                                    || !bitmapsVisuallySame(icons[i],
+                                            h.lineIconCache[i])) {
+                                h.fillIconCache[i] = icons[i];
+                                h.fillSourceCache[i] = "选中捕获";
+                            }
                         } else {
-                            h.lineIconCache[i] = icons[i];
-                            h.lineSourceCache[i] = "未选中捕获";
+                            if (h.lineIconCache[i] == null
+                                    || h.fillIconCache[i] == null
+                                    || !bitmapsVisuallySame(icons[i],
+                                            h.fillIconCache[i])) {
+                                h.lineIconCache[i] = icons[i];
+                                h.lineSourceCache[i] = "未选中捕获";
+                            }
                         }
                     }
                 } else if (icons[i] != null) {
                     icons[i] = null;
+                }
+                // 状态量不到但一态已学到不同图：当前图就是另一态，
+                // 推定归位，免得线框永远学不到、探针反复重试。
+                if (!info.stateKnown && icons[i] != null
+                        && bitmapHasInk(icons[i]) && !overridden) {
+                    if (h.lineIconCache[i] == null
+                            && h.fillIconCache[i] != null
+                            && !bitmapsVisuallySame(icons[i],
+                                    h.fillIconCache[i])) {
+                        h.lineIconCache[i] = icons[i];
+                        h.lineSourceCache[i] = "当前图推定线框";
+                    } else if (h.fillIconCache[i] == null
+                            && h.lineIconCache[i] != null
+                            && !bitmapsVisuallySame(icons[i],
+                                    h.lineIconCache[i])) {
+                        h.fillIconCache[i] = icons[i];
+                        h.fillSourceCache[i] = "当前图推定实心";
+                    }
                 }
                 if (h.lineIconCache[i] != null) icons[i] = h.lineIconCache[i];
                 fills[i] = h.fillIconCache[i] != null
@@ -2955,6 +3102,7 @@ public final class UnifiedDock {
                         .append(" 实心=").append(h.fillIconCache[i] == null
                                 ? "未学到(拖动暂用线框)"
                                 : "已学到(" + h.fillSourceCache[i] + ")")
+                        .append(" 学图=").append(info.learnDiag)
                         .append(" 标签长=").append(labels[i].length())
                         .append(" 角标=").append(info.badgeSource)
                         .append(']');
@@ -2978,6 +3126,18 @@ public final class UnifiedDock {
                 h.lastCellLog = cellLogText;
                 Glass.log(spec.label() + (first ? ":认栏当刻 " : ":切格/角标变化当刻 ")
                         + cellLogText);
+            }
+            // 探针失败且次数没到上限：1.6 秒后补刷重探，不等
+            // 宿主下一次布局/文字变化才有机会（图标异步加载完
+            // 可能没有任何触发）。次数到 3 就停，不常驻轮询。
+            for (int i = 0; i < cells.size(); i++) {
+                if ((h.lineIconCache[i] == null
+                                || h.fillIconCache[i] == null)
+                        && h.probeAttempts[i] > 0
+                        && h.probeAttempts[i] < 3) {
+                    scheduleDelayedRefresh(h, 1600L);
+                    break;
+                }
             }
             pushTabsStable(h, labels, icons, fills, badges, badgeTexts,
                     badgeImages, keepColor, labelColors, selected);
@@ -3138,6 +3298,9 @@ public final class UnifiedDock {
         boolean selectorTried;
         boolean probeTried;
         int probeKey;
+        boolean resourceTried;
+        int iconResourceId;
+        String learnDiag = "未探";
         boolean stateKnown;
         boolean stateSelected;
         int blankCandidates;
@@ -3240,10 +3403,177 @@ public final class UnifiedDock {
         return top;
     }
 
-    /** 探针取到的图算不算学到：有墨迹且和当前图不同。 */
-    private static boolean usableProbeBitmap(Bitmap bmp, Bitmap current) {
+    /**
+     * 两张图视觉上同不同：缩到 48x48 逐像素比，尺寸不同也比得
+     * 了。旧版 sameBitmap 要求尺寸完全相同，裁格图和图标层图
+     * 尺寸不同就判「不同图学到了」，未选中裁格图冒充实心进
+     * 缓存、探针从此被挡（20 家先点才记住的一层根因）。
+     * 阈值：差异像素超过 6 个（48x48 里）算不同图，只换 tint
+     * 颜色、只多一个小点都算不同；抗锯齿噪声不算。
+     */
+    static boolean bitmapsVisuallySame(Bitmap a, Bitmap b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (a.isRecycled() || b.isRecycled()) return false;
+        try {
+            if (a.getWidth() == b.getWidth()
+                    && a.getHeight() == b.getHeight()
+                    && a.sameAs(b)) return true;
+            Bitmap sa = Bitmap.createScaledBitmap(a, 48, 48, true);
+            Bitmap sb = Bitmap.createScaledBitmap(b, 48, 48, true);
+            int diff = 0;
+            for (int y = 0; y < 48; y++) {
+                for (int x = 0; x < 48; x++) {
+                    int pa = sa.getPixel(x, y);
+                    int pb = sb.getPixel(x, y);
+                    if (Math.abs((pa >>> 24) - (pb >>> 24)) > 24
+                            || Math.abs(((pa >> 16) & 0xff)
+                                    - ((pb >> 16) & 0xff)) > 24
+                            || Math.abs(((pa >> 8) & 0xff)
+                                    - ((pb >> 8) & 0xff)) > 24
+                            || Math.abs((pa & 0xff) - (pb & 0xff)) > 24) {
+                        if (++diff > 6) {
+                            if (sa != a) sa.recycle();
+                            if (sb != b) sb.recycle();
+                            return false;
+                        }
+                    }
+                }
+            }
+            if (sa != a) sa.recycle();
+            if (sb != b) sb.recycle();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 探针取到的图算不算学到：有墨迹且和同路基线图不同。 */
+    private static boolean usableProbeBitmap(Bitmap bmp, Bitmap baseline) {
         return bitmapHasInk(bmp)
-                && (current == null || !sameBitmap(bmp, current));
+                && (baseline == null
+                        || !bitmapsVisuallySame(bmp, baseline));
+    }
+
+    /** ImageView 当前图资源 id：钩子记录优先，反射 mResource 兜底。 */
+    private static int imageResourceId(ImageView iv) {
+        if (iv == null) return 0;
+        Integer recorded = IMAGE_RES.get(iv);
+        if (recorded != null && recorded.intValue() != 0) {
+            return recorded.intValue();
+        }
+        try {
+            java.lang.reflect.Field f =
+                    ImageView.class.getDeclaredField("mResource");
+            f.setAccessible(true);
+            return f.getInt(iv);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 资源名找选中版：多数家选中图是宿主代码 setImageResource
+     * 换的，翻 selected 根本不触发换图（和其它 AI 讨论结论，
+     * 无新日志、属推测）。当前图资源名按常见命名找同名选中版
+     * （_normal→_selected、_unselected→_selected、加 _selected/
+     * _sel/_active/_highlight/_on 等后缀），找到的图必须有墨迹、
+     * 和当前图不同、宽高比和当前图接近（防认到整格背景图），
+     * 才算学到；候选名和命中名进 learnDiag，下一轮日志能判
+     * 这条路走通没有。只查 drawable，一格一资源只查一次。
+     */
+    private static Bitmap resourceSiblingIcon(View cell, int resId,
+            boolean targetSelected, int px, Bitmap current,
+            String[] diagOut) {
+        try {
+            if (resId == 0) {
+                if (diagOut != null) diagOut[0] = "资源名:无资源id";
+                return null;
+            }
+            android.content.res.Resources res = cell.getResources();
+            String name = res.getResourceEntryName(resId);
+            String pkg = res.getResourcePackageName(resId);
+            java.util.LinkedHashSet<String> candidates =
+                    new java.util.LinkedHashSet<>();
+            String[][] swaps = targetSelected
+                    ? new String[][]{
+                            {"unselected", "selected"},
+                            {"unsel", "sel"},
+                            {"normal", "selected"},
+                            {"default", "selected"},
+                            {"inactive", "active"},
+                            {"off", "on"},
+                            {"gray", "selected"},
+                            {"grey", "selected"},
+                            {"outline", "filled"},
+                            {"line", "fill"}}
+                    : new String[][]{
+                            {"selected", "unselected"},
+                            {"selected", "normal"},
+                            {"sel", "unsel"},
+                            {"active", "inactive"},
+                            {"on", "off"},
+                            {"filled", "outline"},
+                            {"fill", "line"}};
+            for (String[] sw : swaps) {
+                if (name.contains(sw[0])) {
+                    candidates.add(name.replace(sw[0], sw[1]));
+                }
+            }
+            String base = name;
+            String[] strip = {"_normal", "_unselected", "_unsel",
+                    "_default", "_off", "_gray", "_grey", "_inactive",
+                    "_selected", "_sel", "_active", "_on"};
+            for (String suf : strip) {
+                if (base.endsWith(suf)) {
+                    base = base.substring(0, base.length() - suf.length());
+                    break;
+                }
+            }
+            String[] suffixes = targetSelected
+                    ? new String[]{"_selected", "_sel", "_active",
+                            "_highlight", "_highlighted", "_on",
+                            "_pressed", "_press", "_filled", "_fill",
+                            "_checked", "_focused", "_focus"}
+                    : new String[]{"_unselected", "_normal", "_unsel",
+                            "_default", "_off", "_inactive",
+                            "_outline", "_line"};
+            for (String suf : suffixes) candidates.add(base + suf);
+            candidates.remove(name);
+            float curAspect = current != null && current.getHeight() > 0
+                    ? current.getWidth() / (float) current.getHeight()
+                    : 0f;
+            int tried = 0;
+            for (String cand : candidates) {
+                int id = res.getIdentifier(cand, "drawable", pkg);
+                if (id == 0 || id == resId) continue;
+                tried++;
+                Drawable dr = res.getDrawable(id, cell.getContext()
+                        .getTheme());
+                if (dr == null) continue;
+                Bitmap bmp = drawableBitmap(dr, px);
+                if (!bitmapHasInk(bmp)) continue;
+                if (current != null
+                        && bitmapsVisuallySame(bmp, current)) continue;
+                if (curAspect > 0f && bmp.getHeight() > 0) {
+                    float aspect = bmp.getWidth()
+                            / (float) bmp.getHeight();
+                    if (Math.abs(aspect - curAspect) > 0.45f) continue;
+                }
+                if (diagOut != null) {
+                    diagOut[0] = "资源名:" + name + "->" + cand + "命中";
+                }
+                return bmp;
+            }
+            if (diagOut != null) {
+                diagOut[0] = "资源名:" + name + "候选" + candidates.size()
+                        + "个/存在" + tried + "个/无可用";
+            }
+            return null;
+        } catch (Throwable t) {
+            if (diagOut != null) diagOut[0] = "资源名:异常" + t;
+            return null;
+        }
     }
 
     /** CompoundButton 只改 mChecked 字段，不触发宿主监听。 */
@@ -3282,14 +3612,21 @@ public final class UnifiedDock {
      * 状态探针：两态还没学到的格，同步翻一下格内 selected/
      * activated 状态抓另一态图再原样恢复（原生栏 alpha=0，
      * 画面看不见；不点格、不切页、CompoundButton 不 setChecked
-     * 免触发宿主监听）。宿主靠 setSelected 换图/selector 靠
-     * 状态出图的家，不用先点一遍就能学全。同一 drawable 只
-     * 探一次（记账在 Holder），探不到就等真选中捕获。
+     * 免触发宿主监听）。
+     *
+     * <p>每种捕获先在翻状态前按同一种路子抓基线、翻完再抓，
+     * 两张同路图比：旧版拿翻完的裁格图和当前图标层图比，
+     * 尺寸不同就判学到，未选中图冒充实心进缓存挡住后续探针。
+     * 图标层用 readCell 认定的同一张图标层，不再按面积另挑
+     * （面积最大常是整格图/角标层）。Lottie 类视图翻状态不
+     * 动进度，单独把进度推到末帧抓图再恢复。
+     * diagOut 记每种路子结果（同图/空图/学到），下一轮日志
+     * 逐格能判哪条路没走通、为什么。
      */
     private static Bitmap probeStateIcon(View cell, List<View> all,
-            List<ImageView> images, List<TextView> texts,
-            boolean targetSelected, int px, Bitmap current,
-            int labelTopPx, String[] kindOut) {
+            ImageView best, TextView compoundTv,
+            boolean targetSelected, int px,
+            int labelTopPx, String[] kindOut, String[] diagOut) {
         int n = all.size();
         boolean[] oldSelected = new boolean[n];
         boolean[] oldActivated = new boolean[n];
@@ -3305,7 +3642,18 @@ public final class UnifiedDock {
             oldVisibility[i] = v.getVisibility();
             oldAlpha[i] = v.getAlpha();
         }
+        StringBuilder diag = new StringBuilder();
         try {
+            // 基线：翻状态前同路各抓一张。
+            Bitmap baseIcon = best != null
+                    ? imageViewIconBitmap(best, px) : null;
+            Drawable baseTop = compoundTv != null
+                    ? compoundTop(compoundTv) : null;
+            Bitmap baseCompound = baseTop != null
+                    ? drawableBitmap(baseTop, px, compoundTint(compoundTv))
+                    : null;
+            Bitmap baseCrop = cropCellIcon(cell, labelTopPx);
+
             for (View v : all) {
                 v.setSelected(targetSelected);
                 v.setActivated(targetSelected);
@@ -3315,48 +3663,61 @@ public final class UnifiedDock {
                     setCheckedField((CompoundButton) v, targetSelected);
                     v.refreshDrawableState();
                 }
+                // drawable 状态直推：图标层不跟父层状态走的家，
+                // 光翻 view 状态 drawable 还停在旧态。
+                if (v instanceof ImageView) {
+                    Drawable dr = ((ImageView) v).getDrawable();
+                    if (dr != null && dr.isStateful()) {
+                        dr.setState(targetSelected
+                                ? new int[]{
+                                        android.R.attr.state_selected,
+                                        android.R.attr.state_activated,
+                                        android.R.attr.state_checked,
+                                        android.R.attr.state_enabled}
+                                : new int[]{
+                                        android.R.attr.state_enabled});
+                    }
+                }
             }
-            ImageView best = null;
-            int bestArea = 0;
-            for (ImageView iv : images) {
-                if (iv.getVisibility() != View.VISIBLE
-                        || iv.getDrawable() == null) continue;
-                int area = imageArea(iv);
-                if (area > bestArea) { bestArea = area; best = iv; }
-            }
-            // 三种捕获逐个试：图标层（含 tint 状态色）→ 复合图
-            // （含复合 tint）→ 裁格子图标区（自绘格靠 isSelected
-            // 在 onDraw 出选中态，前两种都取不到时只有裁格能学）。
-            // 和当前图像素相同不算学到，继续试下一种，不假装。
             Bitmap bmp = null;
             String kind = null;
             if (best != null) {
                 bmp = imageViewIconBitmap(best, px);
                 kind = "图标层";
+                diag.append("图标层=").append(probeVerdict(bmp, baseIcon));
+                if (!usableProbeBitmap(bmp, baseIcon)) bmp = null;
+            } else {
+                diag.append("图标层=无图标层");
             }
-            if (!usableProbeBitmap(bmp, current)) {
-                bmp = null;
-                for (TextView tv : texts) {
-                    Drawable top = compoundTop(tv);
-                    if (top != null) {
-                        bmp = drawableBitmap(top, px,
-                                compoundTint(tv));
-                        if (usableProbeBitmap(bmp, current)) {
-                            kind = "复合图";
-                            break;
-                        }
-                        bmp = null;
-                    }
-                }
+            if (bmp == null && compoundTv != null && baseTop != null) {
+                Drawable top = compoundTop(compoundTv);
+                bmp = top != null ? drawableBitmap(top, px,
+                        compoundTint(compoundTv)) : null;
+                kind = "复合图";
+                diag.append("/复合图=")
+                        .append(probeVerdict(bmp, baseCompound));
+                if (!usableProbeBitmap(bmp, baseCompound)) bmp = null;
             }
-            if (!usableProbeBitmap(bmp, current)) {
+            if (bmp == null) {
                 bmp = cropCellIcon(cell, labelTopPx);
                 kind = "裁格";
+                diag.append("/裁格=").append(probeVerdict(bmp, baseCrop));
+                if (!usableProbeBitmap(bmp, baseCrop)) bmp = null;
             }
-            if (!usableProbeBitmap(bmp, current)) return null;
+            if (bmp == null && targetSelected) {
+                bmp = lottieEndFrameIcon(cell, all, px, diag);
+                if (bmp != null) kind = "Lottie末帧";
+            }
+            if (diagOut != null && diagOut.length > 0) {
+                diagOut[0] = diag.toString();
+            }
+            if (bmp == null) return null;
             if (kindOut != null && kindOut.length > 0) kindOut[0] = kind;
             return bmp;
         } catch (Throwable t) {
+            if (diagOut != null && diagOut.length > 0) {
+                diagOut[0] = diag + "/异常" + t;
+            }
             return null;
         } finally {
             for (int i = 0; i < n; i++) {
@@ -3368,10 +3729,81 @@ public final class UnifiedDock {
                         setCheckedField((CompoundButton) v, oldChecked[i]);
                         v.refreshDrawableState();
                     }
+                    if (v instanceof ImageView) {
+                        Drawable dr = ((ImageView) v).getDrawable();
+                        if (dr != null && dr.isStateful()) {
+                            dr.setState(v.getDrawableState());
+                        }
+                    }
                     v.setVisibility(oldVisibility[i]);
                     v.setAlpha(oldAlpha[i]);
                 } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    private static String probeVerdict(Bitmap bmp, Bitmap baseline) {
+        if (bmp == null) return "无图";
+        if (!bitmapHasInk(bmp)) return "空图";
+        if (baseline != null && bitmapsVisuallySame(bmp, baseline)) {
+            return "同图(翻状态没换图)";
+        }
+        return "学到";
+    }
+
+    /**
+     * Lottie 类图标：选中态是动画末帧，翻 selected 不动进度。
+     * 反射 getProgress/setProgress 推到 1 抓当前帧再恢复原
+     * 进度；类名带 Lottie 才试，抓不到/异常如实记 diag。
+     */
+    private static Bitmap lottieEndFrameIcon(View cell, List<View> all,
+            int px, StringBuilder diag) {
+        for (View v : all) {
+            String cls = v.getClass().getName();
+            if (!cls.contains("Lottie") && !cls.contains("lottie")) {
+                continue;
+            }
+            try {
+                Method getP = v.getClass().getMethod("getProgress");
+                Method setP = v.getClass().getMethod("setProgress",
+                        float.class);
+                float old = ((Number) getP.invoke(v)).floatValue();
+                Bitmap before = drawViewIcon(v, px);
+                setP.invoke(v, 1f);
+                Bitmap after = drawViewIcon(v, px);
+                setP.invoke(v, old);
+                diag.append("/Lottie=").append(probeVerdict(after, before));
+                if (usableProbeBitmap(after, before)) return after;
+                return null;
+            } catch (Throwable t) {
+                diag.append("/Lottie=异常").append(t);
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** 把一个 View 按图标尺寸画出来（Lottie 末帧用）。 */
+    private static Bitmap drawViewIcon(View v, int px) {
+        try {
+            int w = v.getWidth();
+            int hgt = v.getHeight();
+            if (w <= 0 || hgt <= 0) return null;
+            Bitmap full = Bitmap.createBitmap(w, hgt,
+                    Bitmap.Config.ARGB_8888);
+            float oldAlpha = v.getAlpha();
+            v.setAlpha(1f);
+            v.draw(new Canvas(full));
+            v.setAlpha(oldAlpha);
+            if (Math.max(w, hgt) == px) return full;
+            float scale = px / (float) Math.max(w, hgt);
+            Bitmap scaled = Bitmap.createScaledBitmap(full,
+                    Math.max(1, Math.round(w * scale)),
+                    Math.max(1, Math.round(hgt * scale)), true);
+            if (scaled != full) full.recycle();
+            return scaled;
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -3384,7 +3816,8 @@ public final class UnifiedDock {
      */
     private static CellInfo readCell(View cell, int stateHint,
             boolean light, boolean wantLine, boolean wantFill,
-            int selectorTriedHash, int probeTriedHash) {
+            int selectorTriedHash, int probeTriedHash,
+            boolean probeRetryDue, int resourceTriedHash) {
         CellInfo info = new CellInfo();
         List<ImageView> images = new ArrayList<>();
         List<TextView> texts = new ArrayList<>();
@@ -3396,8 +3829,12 @@ public final class UnifiedDock {
         if (stateHint >= 0) {
             info.stateKnown = true;
             info.stateSelected = stateHint == 1;
-        } else if (cell.isSelected() || cell.isActivated()
-                || cellDescendantSelected(cell, 0)) {
+        } else if (cell.isSelected() || cell.isActivated()) {
+            // 只认格子本身：子层 selected/activated 多格都有时
+            // refresh 那边已判量不到选中格，这里再拿子层判选中
+            // 会把每格未选中图都当选中捕获进实心缓存，探针被
+            // 挡死、先点才记住。量不到就 stateKnown=false，
+            // 当前图不归任何一态，靠 selector/资源名/探针学。
             info.stateKnown = true;
             info.stateSelected = true;
         }
@@ -3460,7 +3897,39 @@ public final class UnifiedDock {
             info.blankCandidates++;
             if (best == null) best = iv;
         }
+        if (info.icon == null) {
+            // 藏层图标兜底（2026-12-27 19:33 日志小红书：格内
+            // 有 ImageView 但可见候选一个都没有、裁格也无墨迹，
+            // 有图格子 1/5 挂载失败恢复原生栏）：图标层被宿主
+            // alpha 压低/藏起来交叉淡入淡出时，可见候选为空。
+            // 直接画它的 drawable 验墨迹，有墨就认它（角标命名
+            // 排除，面积不许整格大图冒充）。
+            for (ImageView iv : images) {
+                if (iv.getDrawable() == null || badgeNamed(iv)) {
+                    continue;
+                }
+                if (cell.getWidth() > 0 && cell.getHeight() > 0
+                        && iv.getWidth() >= cell.getWidth() * 0.85f
+                        && iv.getHeight() >= cell.getHeight() * 0.85f) {
+                    continue;
+                }
+                Bitmap bmp = drawableBitmap(iv.getDrawable(), px);
+                if (bitmapHasInk(bmp)) {
+                    best = iv;
+                    info.icon = bmp;
+                    info.iconSource = "藏层图标 " + viewName(iv)
+                            + " vis=" + iv.getVisibility()
+                            + " alpha=" + iv.getAlpha();
+                    break;
+                }
+                info.blankCandidates++;
+            }
+        }
         Drawable iconDrawable = best != null ? best.getDrawable() : null;
+        TextView compoundTv = null;
+        for (TextView tv : texts) {
+            if (compoundTop(tv) != null) { compoundTv = tv; break; }
+        }
         if (info.icon == null) {
             for (TextView tv : texts) {
                 Drawable top = compoundTop(tv);
@@ -3471,11 +3940,37 @@ public final class UnifiedDock {
                         info.icon = bmp;
                         info.iconSource = "复合图 " + viewName(tv);
                         iconDrawable = top;
+                        compoundTv = tv;
                         break;
                     }
                     info.blankCandidates++;
                 }
             }
+        }
+        info.iconResourceId = imageResourceId(best);
+        if (info.iconResourceId == 0) {
+            // 裁格型格子 best 可能为空/无资源 id（2026-12-27
+            // 19:33 日志微信/QQ/抖音/快手实心诚实未学到）：
+            // 格内任一非角标 ImageView 的资源 id 也能走资源名
+            // 找选中版，面积最大的优先。
+            ImageView resBest = null;
+            int resArea = -1;
+            for (ImageView iv : images) {
+                if (badgeNamed(iv)) continue;
+                int rid = imageResourceId(iv);
+                if (rid == 0) continue;
+                int area = imageArea(iv);
+                if (area > resArea) {
+                    resArea = area;
+                    resBest = iv;
+                    info.iconResourceId = rid;
+                }
+            }
+            if (resBest != null && best == null) best = resBest;
+        }
+        if (info.iconResourceId == 0 && compoundTv != null) {
+            Integer topRes = COMPOUND_TOP_RES.get(compoundTv);
+            if (topRes != null) info.iconResourceId = topRes.intValue();
         }
         if (info.icon == null && !light) {
             info.icon = cropCellIcon(cell, labelTopPx);
@@ -3488,25 +3983,73 @@ public final class UnifiedDock {
                 : System.identityHashCode(iconDrawable);
 
         if (!light && (wantLine || wantFill)) {
+            StringBuilder learnDiag = new StringBuilder();
+            learnDiag.append("图标层=").append(best == null ? "无"
+                    : best.getClass().getSimpleName())
+                    .append("/drawable=").append(iconDrawable == null
+                            ? "无" : iconDrawable.getClass().getSimpleName()
+                                    + (iconDrawable.isStateful()
+                                            ? "(stateful)" : "(非stateful)"))
+                    .append("/资源id=").append(info.iconResourceId)
+                    .append("/格尺寸=").append(cell.getWidth())
+                    .append('x').append(cell.getHeight())
+                    .append("/状态=").append(info.stateKnown
+                            ? (info.stateSelected ? "选中" : "未选中")
+                            : "量不到");
+            if (info.icon == null) {
+                // 图标没认到时逐层记清（小红书 1/5 挂载失败
+                // 那种）：下一轮日志能判图标层是藏了、没
+                // drawable 还是类不对，不靠猜。
+                learnDiag.append("/格内图层=[");
+                for (ImageView iv : images) {
+                    learnDiag.append(iv.getClass().getSimpleName())
+                            .append('#').append(idName(iv))
+                            .append(' ').append(iv.getWidth())
+                            .append('x').append(iv.getHeight())
+                            .append(" vis=").append(iv.getVisibility())
+                            .append(" alpha=").append(iv.getAlpha())
+                            .append(" drawable=").append(
+                                    iv.getDrawable() == null ? "无"
+                                    : iv.getDrawable().getClass()
+                                            .getSimpleName())
+                            .append(';');
+                }
+                learnDiag.append(']');
+            }
             // selector 直接取两态：同一 drawable 只试一次，
-            // 学不到不许每帧重栅格拖慢动画。
+            // 学不到不许每帧重栅格拖慢动画。带 tint 状态色取：
+            // 只换 tint 的 selector 不带 tint 两态同图学不到。
+            android.content.res.ColorStateList iconTint = null;
+            try {
+                if (best != null) iconTint = best.getImageTintList();
+                if (iconTint == null && compoundTv != null) {
+                    iconTint = compoundTv.getCompoundDrawableTintList();
+                }
+            } catch (Throwable ignored) {}
             if (iconDrawable != null
                     && selectorTriedHash != info.iconDrawableHash) {
                 info.selectorTried = true;
                 if (wantLine) {
                     info.lineIcon = drawableStateBitmap(iconDrawable,
-                            false, px, info.icon);
+                            false, px, info.icon, iconTint);
                     if (info.lineIcon != null) {
                         info.lineSource = "selector未选中态";
                     }
                 }
                 if (wantFill) {
                     info.fillIcon = drawableStateBitmap(iconDrawable,
-                            true, px, info.icon);
+                            true, px, info.icon, iconTint);
                     if (info.fillIcon != null) {
                         info.fillSource = "selector选中态";
                     }
                 }
+                learnDiag.append("/selector=")
+                        .append(info.fillIcon != null
+                                || info.lineIcon != null ? "学到" : "没学到");
+            } else {
+                learnDiag.append("/selector=")
+                        .append(iconDrawable == null ? "无drawable"
+                                : "已试过");
             }
             // 隐藏层另一态：两张图标切换显隐的底栏，藏着那张
             // 就是另一态（面积和主图标相近、非角标命名）。
@@ -3533,37 +4076,74 @@ public final class UnifiedDock {
                     Bitmap bmp = drawableBitmap(other.getDrawable(), px);
                     if (bitmapHasInk(bmp)
                             && (info.icon == null
-                                    || !sameBitmap(bmp, info.icon))) {
+                                    || !bitmapsVisuallySame(bmp,
+                                            info.icon))) {
                         info.otherIcon = bmp;
                         info.otherSource = "隐藏层另一态 "
                                 + viewName(other);
                     }
                 }
             }
-            // 状态探针：selector/隐藏层都学不到才探，同一
-            // drawable 只探一次，恢复原状态。
             stillWantLine = wantLine && info.lineIcon == null
                     && !(info.otherIcon != null && info.stateKnown
                             && info.stateSelected);
             stillWantFill = wantFill && info.fillIcon == null
                     && !(info.otherIcon != null && info.stateKnown
                             && !info.stateSelected);
-            // 探针记账键=图标身份+格尺寸+标签：首帧没布局/图标
-            // 还没加载时探失败不许一锤定音，尺寸或图标变了重探。
-            // 裁格型格子 iconDrawableHash=0，旧版被 hash!=0 闸门
-            // 整条挡掉、只能点过才学（2026-12-27 山口：20 家拖动
-            // 要先点一下高亮才记住），闸门删掉，裁格探针照探。
+            // 资源名找另一态：宿主代码换图的家翻状态不换图，
+            // 当前图资源名找同名选中版（见 resourceSiblingIcon）。
+            // 一格一资源只查一次，命中/没命中都记 learnDiag。
+            if ((stillWantLine || stillWantFill)
+                    && info.iconResourceId != 0
+                    && resourceTriedHash != info.iconResourceId) {
+                info.resourceTried = true;
+                String[] resDiag = new String[1];
+                if (stillWantFill
+                        && !(info.stateKnown && info.stateSelected)) {
+                    Bitmap bmp = resourceSiblingIcon(cell,
+                            info.iconResourceId, true, px, info.icon,
+                            resDiag);
+                    if (bmp != null) {
+                        info.fillIcon = bmp;
+                        info.fillSource = "资源名选中版";
+                        stillWantFill = false;
+                    }
+                }
+                if (stillWantLine
+                        && !(info.stateKnown && !info.stateSelected)) {
+                    Bitmap bmp = resourceSiblingIcon(cell,
+                            info.iconResourceId, false, px, info.icon,
+                            resDiag);
+                    if (bmp != null) {
+                        info.lineIcon = bmp;
+                        info.lineSource = "资源名未选中版";
+                        stillWantLine = false;
+                    }
+                }
+                learnDiag.append('/').append(resDiag[0] == null ? "资源名:当前态跳过" : resDiag[0]);
+            }
+            // 状态探针：selector/隐藏层/资源名都学不到才探。
+            // 记账键=图标身份+格尺寸+标签；键没变但上次探失败
+            // 超过 1.5 秒、次数没到 3 次也重探（图标异步加载、
+            // 首帧没布局探失败不许一锤定音）。格尺寸为 0 时
+            // 不探也不记账，等布局落定。
             info.probeKey = info.iconDrawableHash * 31
                     + cell.getWidth() * 131 + cell.getHeight() * 137
                     + info.label.hashCode();
-            if ((stillWantLine || stillWantFill)
-                    && probeTriedHash != info.probeKey) {
+            boolean probeDue = (stillWantLine || stillWantFill)
+                    && cell.getWidth() > 0 && cell.getHeight() > 0
+                    && (probeTriedHash != info.probeKey
+                            || probeRetryDue);
+            if (probeDue) {
                 info.probeTried = true;
                 if (stillWantFill
                         && !(info.stateKnown && info.stateSelected)) {
                     String[] kind = new String[1];
-                    Bitmap bmp = probeStateIcon(cell, all, images,
-                            texts, true, px, info.icon, labelTopPx, kind);
+                    String[] diag = new String[1];
+                    Bitmap bmp = probeStateIcon(cell, all, best,
+                            compoundTv, true, px, labelTopPx, kind,
+                            diag);
+                    learnDiag.append("/探针选中:").append(diag[0]);
                     if (bmp != null) {
                         info.fillIcon = bmp;
                         info.fillSource = "状态探针选中态(" + kind[0] + ")";
@@ -3572,14 +4152,22 @@ public final class UnifiedDock {
                 if (stillWantLine
                         && !(info.stateKnown && !info.stateSelected)) {
                     String[] kind = new String[1];
-                    Bitmap bmp = probeStateIcon(cell, all, images,
-                            texts, false, px, info.icon, labelTopPx, kind);
+                    String[] diag = new String[1];
+                    Bitmap bmp = probeStateIcon(cell, all, best,
+                            compoundTv, false, px, labelTopPx, kind,
+                            diag);
+                    learnDiag.append("/探针未选中:").append(diag[0]);
                     if (bmp != null) {
                         info.lineIcon = bmp;
                         info.lineSource = "状态探针未选中态(" + kind[0] + ")";
                     }
                 }
+            } else if (stillWantLine || stillWantFill) {
+                learnDiag.append("/探针=未到重试时机或格没布局");
             }
+            info.learnDiag = learnDiag.toString();
+        } else if (!light) {
+            info.learnDiag = "两态已学到不探";
         }
         if (light) return info;
 
@@ -3679,7 +4267,9 @@ public final class UnifiedDock {
 
     private static void collect(View v, List<ImageView> images,
                                 List<TextView> texts, List<View> all, int depth) {
-        if (v == null || depth > 4) return;
+        // 格内层级深的家图标在 5-6 层，旧版只收 4 层认不到
+        // 图标层、只能裁格，探针也翻不到图标层状态。
+        if (v == null || depth > 6) return;
         all.add(v);
         if (v instanceof ImageView) images.add((ImageView) v);
         if (v instanceof TextView) texts.add((TextView) v);
@@ -3809,7 +4399,8 @@ public final class UnifiedDock {
      * 返回 null 靠选中/未选中分别捕获学，不假装学到了。
      */
     private static Bitmap drawableStateBitmap(Drawable dr, boolean selected,
-            int px, Bitmap current) {
+            int px, Bitmap current,
+            android.content.res.ColorStateList tintList) {
         try {
             if (dr == null || !dr.isStateful()) return null;
             Drawable.ConstantState cs = dr.getConstantState();
@@ -3838,9 +4429,16 @@ public final class UnifiedDock {
                 if (copy == null) continue;
                 copy = copy.mutate();
                 copy.setState(state);
-                Bitmap bmp = drawableBitmap(copy, px);
+                Integer tint = null;
+                if (tintList != null) {
+                    int c = tintList.getColorForState(state,
+                            tintList.getDefaultColor());
+                    if ((c >>> 24) != 0) tint = c;
+                }
+                Bitmap bmp = drawableBitmap(copy, px, tint);
                 if (!bitmapHasInk(bmp)) continue;
-                if (current != null && sameBitmap(bmp, current)) {
+                if (current != null
+                        && bitmapsVisuallySame(bmp, current)) {
                     continue;
                 }
                 return bmp;
@@ -3884,6 +4482,45 @@ public final class UnifiedDock {
             int x = Math.max(0, (w - cropW) / 2);
             if (cropW <= 0 || cropH <= 0) return full;
             Bitmap icon = Bitmap.createBitmap(full, x, 0, cropW, cropH);
+            if (!bitmapHasInk(icon)) {
+                // 中心裁区无墨迹（2026-12-27 19:33 日志小红书
+                // 四格裁格无图）：图标可能不在格子正中上方。
+                // 扫整格标签上方墨迹包围盒，有墨就裁包围盒，
+                // 不许整格有图却报没认到。标签区以下不扫，
+                // 免得把文字裁进图标。
+                int scanBottom = labelTopPx > 12 * d
+                        ? Math.min(hgt, labelTopPx) : hgt;
+                int minX = w, minY = scanBottom, maxX = -1, maxY = -1;
+                for (int yy = 0; yy < scanBottom; yy += 2) {
+                    for (int xx = 0; xx < w; xx += 2) {
+                        if ((full.getPixel(xx, yy) >>> 24) > 24) {
+                            if (xx < minX) minX = xx;
+                            if (xx > maxX) maxX = xx;
+                            if (yy < minY) minY = yy;
+                            if (yy > maxY) maxY = yy;
+                        }
+                    }
+                }
+                if (maxX >= minX && maxY >= minY
+                        && maxX - minX < w * 0.9f) {
+                    int pad = (int) (2 * d);
+                    int bx = Math.max(0, minX - pad);
+                    int by = Math.max(0, minY - pad);
+                    int bw = Math.min(w - bx, maxX - minX + 1 + pad * 2);
+                    int bh = Math.min(scanBottom - by,
+                            maxY - minY + 1 + pad * 2);
+                    if (bw > 0 && bh > 0) {
+                        Bitmap boxed = Bitmap.createBitmap(
+                                full, bx, by, bw, bh);
+                        if (bitmapHasInk(boxed)) {
+                            icon.recycle();
+                            icon = boxed;
+                        } else {
+                            boxed.recycle();
+                        }
+                    }
+                }
+            }
             if (icon != full) full.recycle();
             return icon;
         } catch (Throwable t) {

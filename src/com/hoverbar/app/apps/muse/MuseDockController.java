@@ -711,6 +711,24 @@ public final class MuseDockController {
         });
     }
 
+    /**
+     * 对话框实测 offset 变了请宿主重排一帧：offset 布局 lambda
+     * 重排时读新值，对话框下一帧修正到 Dock 顶边上方 4dp，
+     * 不等下一次重组（19:09 截图抬太高就是修正没触发）。
+     */
+    static void requestHostRelayout() {
+        Holder h = CURRENT;
+        if (h == null || h.act == null || h.act.getWindow() == null) return;
+        final View decor = h.act.getWindow().getDecorView();
+        if (decor == null) return;
+        decor.post(new Runnable() {
+            @Override public void run() {
+                decor.requestLayout();
+                decor.invalidate();
+            }
+        });
+    }
+
     private static final java.util.concurrent.atomic.AtomicInteger
             NAV_WRITEBACKS = new java.util.concurrent.atomic.AtomicInteger();
 
