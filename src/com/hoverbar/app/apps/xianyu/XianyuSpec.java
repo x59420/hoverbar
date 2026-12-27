@@ -31,6 +31,43 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     }
     @Override public boolean popupSlot(int index) { return index == 2; }
 
+    // 闲鱼选中动画（FishReplaceableImage 逐帧换图/转摆）比通用
+    // 42 帧长：120Hz 屏上 42 帧只有约 350ms，跟随结束时动画
+    // 还没播完，落定全量刷把中间帧当最终图钉住，画面就像动画
+    // 卡住/播一半停。本家跟随加到 110 帧盖住全程。
+    @Override public int animFollowFrames() { return 110; }
+
+    // 闲鱼动画帧只认格内 #tab_icon 本体（FishReplaceableImage）：
+    // 通用轻帧按面积挑最大 ImageView，角标层出现时格内多一个
+    // ImageView 会挑错图、动画帧闪成角标。认不到 tab_icon 返回
+    // null 退通用轻帧，不假装。
+    @Override public android.graphics.Bitmap animIcon(int index, View cell) {
+        android.widget.ImageView iv = findTabIcon(cell, 0);
+        return iv == null ? null : UnifiedDock.captureIconView(iv);
+    }
+
+    private static android.widget.ImageView findTabIcon(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof android.widget.ImageView) {
+            try {
+                if ("tab_icon".equals(v.getResources()
+                        .getResourceEntryName(v.getId()))) {
+                    return (android.widget.ImageView) v;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.ImageView found =
+                        findTabIcon(g.getChildAt(i), depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     // 闲鱼角标本家读法：读格子 tag 的 unreadView 字段（不调
     // getUnreadView()，那会 inflate 隐藏层造假红点）；父层可见
     // 且 count>0 才数字、父层可见无数字才红点，其余无。

@@ -52,6 +52,9 @@ public final class MuseDockController {
     static int screenW() { return screenW; }
     static int screenH() { return screenH; }
     static float density() { return density; }
+    /** Dock 胶囊顶边窗口坐标 px（applyGeometry 实测登记，对话框停位用）。 */
+    private static volatile int dockTopPx = -1;
+    static int dockTopPx() { return dockTopPx; }
 
     private static void noteScreen(Activity act) {
         try {
@@ -513,6 +516,39 @@ public final class MuseDockController {
         applySelected(CURRENT, idx);
     }
 
+
+    /** 侧栏右移量（px，原生 X/1Je.A00()）：Dock+挡板同步右移，不消失。 */
+    private static volatile float panelOffsetPx = 0f;
+
+    static void notePanelOffset(final float px) {
+        if (Math.abs(px - panelOffsetPx) < 0.5f) return;
+        boolean wasZero = Math.abs(panelOffsetPx) < 0.5f;
+        panelOffsetPx = px;
+        final Holder h = CURRENT;
+        if (wasZero || Math.abs(px) < 0.5f) {
+            Glass.log("Muse:侧栏" + (Math.abs(px) < 0.5f ? "关闭" : "打开")
+                    + " 偏移=" + Math.round(px) + "px Dock同步右移=" + Math.round(px) + "px");
+        }
+        if (h == null || h.layer == null) return;
+        applyPanelOffset(h, px);
+    }
+
+    /** 把当前侧栏右移量应用到 Dock+挡板（挂载/回前台时补应用）。 */
+    private static void applyPanelOffset(final Holder h, final float px) {
+        if (h == null || h.layer == null) return;
+        final View v = h.layer.view();
+        Runnable apply = new Runnable() {
+            @Override public void run() {
+                try {
+                    v.setTranslationX(px);
+                    if (h.shield != null) h.shield.setTranslationX(px);
+                } catch (Throwable ignored) {}
+            }
+        };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) apply.run();
+        else v.post(apply);
+    }
+
     // ------------------------------------------------------------------ attach
 
     public static void attach(final Activity act) {
@@ -533,6 +569,7 @@ public final class MuseDockController {
                 // 回前台宿主可能把导航栏/窗口底色写回：每次 resume 重压，
                 // 旧代码这里直接 return 不重压，写回后底色就一直留着。
                 applyTransparentNav(act);
+                applyPanelOffset(existing, panelOffsetPx);
                 pushTabs(existing);
                 return;
             }
@@ -610,6 +647,7 @@ public final class MuseDockController {
             synchronized (ALL) { ALL.put(act, h); }
             CURRENT = h;
             if (visKnown) applyVisibility(h);
+            applyPanelOffset(h, panelOffsetPx);
 
             // 布局没出来前先 post 一次；decor 尺寸变了也重算。
             root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -761,6 +799,7 @@ public final class MuseDockController {
             }
 
             int top = bottom - gapPx - pill;
+            dockTopPx = top + overlayLoc[1];
             Rect tabsRect = new Rect(left, top, left + tabsWidth, top + pill);
             int pad = (int) (40f * density);
             Rect region = new Rect(
@@ -772,8 +811,13 @@ public final class MuseDockController {
 
             if (h.shield != null) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) h.shield.getLayoutParams();
-                int shTop = Math.max(0, top - gapPx);
-                int shHeight = Math.min(overlayH - shTop, pill + gapPx * 2);
+                // 挡板只盖 Dock 胶囊带本身，不许再往上盖 8dp：
+                // 底色去除后内容铺到屏底，对话框（输入框）下沿贴
+                // 着 Dock 顶边，挡板往上盖的那条正好压住对话框
+                // 露出部分、整框点不到（2026-12-27 山口真机：底色
+                // 去除了但对话框点不到）。底色去除那处不动。
+                int shTop = Math.max(0, top);
+                int shHeight = Math.min(overlayH - shTop, pill + gapPx);
                 if (lp.width != overlayW || lp.height != shHeight
                         || lp.topMargin != shTop || lp.leftMargin != 0) {
                     lp.width = overlayW;

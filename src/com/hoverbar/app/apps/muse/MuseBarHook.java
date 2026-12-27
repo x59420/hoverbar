@@ -19,10 +19,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  *     角标, 长按Function0, Function0, Function0, alpha, II, selected)。
  *     原生点击 = C0OE.Anw(26) 后调 X/1Fu.A07(导航, tab, fn, fn2, selected, false)。
  *   · X/1Fu.A04 是 space 格；X/2UG.A03(Modifier, Shape, 颜色) 是 pill 背景 modifier。
- *   · X/10V pill 宿主 lambda 捕获 pillVisible(3)，Dock 显隐跟它走。
+ *   · X/10V pill 宿主 lambda 捕获 pillVisible(3)/sidePanelController(4)/
+ *     parkedOffsetPx(5)/sidePanelHidesPill(10)/isSidePanelShowing(11)；
+ *     侧栏打开时原生 pill 不是消失，是随 X/1Je.A00() 的偏移量右移
+ *     （X/10W offset lambda：pillVisible 时 x=controller.A00()）。
  *
  * 做法：整条栏照常 compose（拿每格真回调/选中/角标参数），只压掉单格绘制
  * 与 pill/宿主背景（去底色），玻璃 Dock 接替显示；点 Dock 调原生 A07 切页。
+ * 侧栏：钩 X/1Je.A00() 读原生右移量，Dock 同步右移，不消失
+ * （旧成功路子恢复：远端 v0.2.187 hookPanelOffset，0.2.192 旧特殊
+ * 全删时误删，山口 2026-12-27 点名恢复）。
  */
 public final class MuseBarHook {
 
@@ -32,6 +38,7 @@ public final class MuseBarHook {
     private static final String CLS_BAR_HOST = "X.19G";
     private static final String CLS_PILL_LAMBDA = "X.10V";
     private static final String CLS_BG = "X.2UG";
+    private static final String CLS_PANEL = "X.1Je";
     private static final String KEY_PARAM = "AuraTabRootNavKey";
 
     private static final AtomicInteger BAR_HITS = new AtomicInteger();
@@ -113,18 +120,21 @@ public final class MuseBarHook {
         n += hookBar(cl);
         n += hookCells(cl);
         n += hookBackground(cl);
+        n += hookPanelOffset(cl);
         hookPillVisibility(cl);
         hookHostScope(cl);
         hookExtraBackgroundPaths(cl);
+        hookComposerBox(cl);
         hookTabRootContentPadding(cl);
         hookContentPaddingMeasure(cl);
+        hookLazyContentClearance(cl);
         hookBottomBaseNode(cl);
         hookNavColor();
         hooked = n;
-        Glass.log("Muse:底栏钩子 挂上 " + n + "/3（整条栏/单格/背景）");
+        Glass.log("Muse:底栏钩子 挂上 " + n + "/4（整条栏/单格/背景/侧栏偏移）");
         if (n == 0) {
             Glass.warnOnce("muse-bar-hook-miss",
-                    "Muse:底栏钩子 挂上 0/3 锚点类没找到（版本可能变了） 包=" + MuseAssets.PKG);
+                    "Muse:底栏钩子 挂上 0/4 锚点类没找到（版本可能变了） 包=" + MuseAssets.PKG);
             Evidence.fail("认栏", 0L, "钩子", "锚点类没找到 " + CLS_BAR);
         }
         return n;
@@ -368,7 +378,41 @@ public final class MuseBarHook {
         }
     }
 
-    /** pill 宿主 lambda 构造器：pillVisible 决定显隐，Dock 跟原生走。 */
+
+    /** 侧栏控制器 X/1Je.A00()：原生 pill 右移量（px），Dock 同步右移。 */
+    private static int hookPanelOffset(ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName(CLS_PANEL, false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 0 && m.getReturnType() == float.class) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-panel-nomethod", "Muse:侧栏偏移钩子 找不到A00 类=" + CLS_PANEL);
+                return 0;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object r = chain.proceed(chain.getArgs().toArray());
+                try {
+                    if (r instanceof Number) {
+                        MuseDockController.notePanelOffset(((Number) r).floatValue());
+                    }
+                } catch (Throwable ignored) {
+                }
+                return r;
+            });
+            return 1;
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-panel-fail", "Muse:侧栏偏移钩子 挂不上 类=" + CLS_PANEL + " " + t);
+            return 0;
+        }
+    }
+
+    /** pill 宿主 lambda 构造器：pillVisible 决定显隐；侧栏只右移不消失。 */
     private static void hookPillVisibility(ClassLoader cl) {
         try {
             Class<?> c = Class.forName(CLS_PILL_LAMBDA, false, cl);
@@ -391,8 +435,11 @@ public final class MuseBarHook {
                 try {
                     Object[] args = chain.getArgs().toArray();
                     boolean pillVisible = Boolean.TRUE.equals(args[3]);
+                    boolean hidesPill = Boolean.TRUE.equals(args[10]);
+                    boolean panelShowing = Boolean.TRUE.equals(args[11]);
                     MuseDockController.noteNativeVisible(pillVisible,
-                            "pillVisible=" + pillVisible);
+                            "pillVisible=" + pillVisible + " 侧栏=" + panelShowing
+                                    + " 侧栏藏pill=" + hidesPill + "（侧栏只右移不藏）");
                 } catch (Throwable ignored) {
                 }
                 return chain.proceed(chain.getArgs().toArray());
@@ -544,6 +591,176 @@ public final class MuseBarHook {
     }
 
 
+
+    // ------------------------------------------------------------------ 对话框抬高
+    // 来源：旧成功路子恢复（远端 v0.2.187 MuseBarHook.hookComposerBox，
+    // 0.2.152 真机日志对话框抬高命中 2 次；后在基础五件清理里被删）。
+    // 钩通用 Box X/11v.A03，只认内容是对话框整列 X/1E0（或简化版
+    // X/1E7，被 X/84W 包装时解 A01 字段）的那一次，offset 放 modifier
+    // 链最外层整框抬，形状/背景/内部布局不动。
+    // 与旧版差别只在抬高量：旧版固定 -4dp（当时骨架留白还在、对话框
+    // 本就在底栏上方）；现在第 30 参 drawBehindNavigationBars=true
+    // 已真机确认底色去除、内容铺到屏底，对话框跟着落到 Dock 带里
+    // 点不到。抬高量按实测算：对话框底边停到 Dock 顶边上方 4dp。
+    // 第 30 参那处绝不动、不恢复内容留白，底色不会因为抬高回来：
+    // offset 只挪对话框自己的绘制/触摸停位，不改骨架 spacer、
+    // 不改内容层高度，内容仍铺到屏底从 Dock 后面过。
+    private static final AtomicInteger COMPOSER_RAISED = new AtomicInteger();
+    /** 实测的对话框原生底边 px（不含本模块 offset）；-1 还没量到。 */
+    private static volatile int composerNativeBottomPx = -1;
+    /** 当前已应用的 offset dp（负数向上），实测换算原生底边用。 */
+    private static volatile float composerOffsetDp = -64f;
+
+    static int composerRaised() { return COMPOSER_RAISED.get(); }
+
+    /** 对话框 offset dp：底边停 Dock 顶边上方 4dp；没量到先按 -64dp。 */
+    private static float composerOffsetDp() {
+        int dockTop = MuseDockController.dockTopPx();
+        float density = MuseDockController.density();
+        int nativeBottom = composerNativeBottomPx;
+        if (dockTop > 0 && nativeBottom > 0 && density > 0f) {
+            float target = dockTop - 4f * density;
+            float off = (target - nativeBottom) / density;
+            if (off < -140f) off = -140f;
+            if (off > 0f) off = 0f;
+            composerOffsetDp = off;
+        }
+        return composerOffsetDp;
+    }
+
+    private static void hookComposerBox(final ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("X.11v", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A03".equals(m.getName()) && pt.length == 5
+                        && pt[1].getName().equals("X.3du")) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-composer-box-nomethod",
+                        "Muse:对话框整框抬高钩子 找不到A03 类=X.11v 对话框可能点不到");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                try {
+                    if (args != null && args.length > 2 && args[2] != null
+                            && isComposerContent(args[2])
+                            && MuseDockController.suppressNative()) {
+                        float offDp = composerOffsetDp();
+                        Object raised = offsetOuter(args[1], cl, offDp);
+                        if (raised != null) {
+                            args[1] = raised;
+                            if (COMPOSER_RAISED.incrementAndGet() == 1) {
+                                Glass.log("Muse:对话框整框已抬高 offset="
+                                        + offDp + "dp（整列offset最外层，"
+                                        + "底边停Dock顶边上方4dp，形状不变；"
+                                        + "第30参drawBehindNavigationBars未动，"
+                                        + "底色复查看内容层底/骨架留白行）");
+                            }
+                        } else {
+                            Glass.warnOnce("muse-composer-box-offset",
+                                    "Muse:对话框整框抬高 offset构造失败 对话框可能点不到");
+                        }
+                    }
+                } catch (Throwable t) {
+                    Glass.warnOnce("muse-composer-box",
+                            "Muse:对话框整框抬高失败 " + t);
+                }
+                return chain.proceed(args);
+            });
+            Glass.log("Muse:对话框整框抬高钩子 已挂 类=X.11v");
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-composer-box-hook",
+                    "Muse:对话框整框抬高钩子挂不上 " + t);
+        }
+    }
+
+    /** Box 内容是不是对话框：直接是 X/1E0/X/1E7，或被 X/84W 包装（A01 字段）。 */
+    private static boolean isComposerContent(Object content) {
+        try {
+            Object o = content;
+            for (int i = 0; i < 3 && o != null; i++) {
+                String n = o.getClass().getName();
+                if ("X.1E0".equals(n) || "X.1E7".equals(n)) return true;
+                if (!"X.84W".equals(n)) return false;
+                java.lang.reflect.Field f = o.getClass().getField("A01");
+                f.setAccessible(true);
+                o = f.get(o);
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** offset(0,offDp) 放链最外层：整框一起抬，不只抬里面的文字。 */
+    private static Object offsetOuter(Object modifier, ClassLoader cl,
+                                      float offDp) {
+        try {
+            Class<?> mod = Class.forName("X.3du", false, cl);
+            Object empty = mod.getField("A00").get(null);
+            Class<?> offset = Class.forName("X.3SE", false, cl);
+            Method a01 = null;
+            for (Method m : offset.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 3 && pt[0].getName().equals("X.3du")
+                        && pt[1] == float.class && pt[2] == float.class
+                        && "A01".equals(m.getName())) {
+                    a01 = m;
+                    break;
+                }
+            }
+            if (a01 == null) return null;
+            a01.setAccessible(true);
+            Object off = a01.invoke(null, empty, 0f, offDp);
+            Method then = mod.getMethod("B0u", mod);
+            then.setAccessible(true);
+            return then.invoke(off, modifier == null ? empty : modifier);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-offset-outer",
+                    "Muse:offset最外层构造失败 " + t);
+            return null;
+        }
+    }
+
+    /**
+     * 对话框底边实测（背景节点 AEO 绘制时）：宽占屏宽八成以上、
+     * 高 36..160dp、底边落在 Dock 带附近的节点认对话框外框，
+     * 原生底边=实测底边-offset，登记后下一次 compose 的 offset
+     * 按停位公式算。只登记不改节点颜色，底色压透明判据不变。
+     */
+    private static void noteComposerRect(android.graphics.Rect rect,
+                                         int screenW, int screenH,
+                                         float density) {
+        try {
+            int dockTop = MuseDockController.dockTopPx();
+            if (dockTop <= 0 || density <= 0f) return;
+            if (rect.width() < screenW * 0.8f) return;
+            if (rect.height() < 36f * density
+                    || rect.height() > 160f * density) return;
+            if (rect.bottom < dockTop - 40f * density
+                    || rect.bottom > screenH) return;
+            int nativeBottom = rect.bottom
+                    - Math.round(composerOffsetDp * density);
+            if (Math.abs(nativeBottom - composerNativeBottomPx) > 2) {
+                composerNativeBottomPx = nativeBottom;
+                Glass.log("Muse:对话框实测底边=" + rect.bottom
+                        + " 原生底边=" + nativeBottom
+                        + " Dock顶边=" + dockTop
+                        + " 目标底边=" + Math.round(dockTop - 4f * density)
+                        + " 下次offset=" + composerOffsetDp() + "dp"
+                        + "（抬高只挪对话框停位，骨架留白/底色未动，"
+                        + "复查看骨架留白=0与内容层底行）");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * 五页底色真层（2026-12-27 拆官方包 21.0.0.28.138 定准）：
      * 内容层底停在 2577/2512、屏高 2772，差 195px（60dp）后变
@@ -691,6 +908,210 @@ public final class MuseBarHook {
             Glass.warnOnce("muse-padding-measure-hook",
                     "Muse:骨架留白实测钩子挂不上 " + t
                             + " 留白是否清零量不到");
+        }
+    }
+
+    /**
+     * 其它界面内容最下面让开 Dock（2026-12-27 18:43 山口真机点名：
+     * 底色去除后内容铺到屏底，最下面一截被 Dock 挡住点不到）。
+     * 旧代码没有成功路子：v0.2.187 时骨架留白还在、内容本就停在
+     * 原生栏上方，没有内容让开代码；第 30 参改 true 后留白变 0，
+     * 这是新问题，用新路子。
+     * 路子（拆官方包 21.0.0.28.138 核对）：各页滚动容器是
+     * LazyColumn X/3PQ.A01 / LazyVerticalGrid X/3PT.A00，页面自己
+     * 传 contentPadding（动态页实测 PaddingValues(0,顶栏让开,0,16)）。
+     * 只把 contentPadding 的 bottom 抬到 Dock 让开量（屏底到 Dock
+     * 顶边 + 4dp，约 76dp），start/top/end 原样；列表视口仍满高、
+     * 内容照样从 Dock 后面过，滑到底最后一项停在 Dock 上方点得到。
+     * 不恢复骨架 spacer、不动第 30 参，底色不回来。反向列表
+     * （聊天消息 reverseLayout=true）不碰，对话框抬高保持。
+     * 参数位（dex 实测顺序）：LazyColumn 13 参 contentPadding=3、
+     * $default=10（padding 默认位=4）、reverse=11；
+     * LazyVerticalGrid 15 参 contentPadding=4、$default=12
+     * （padding 默认位=8）、reverse=13。
+     * PaddingValues 实现 X/2yB 字段：A02=start、A03=top、
+     * A01=end、A00=bottom，构造器 (start,top,end,bottom)。
+     */
+    private static final java.util.Set<String> CLEARANCE_SEEN =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    /** Dock 让开量 dp：屏底到 Dock 顶边 + 4dp 间隔；量不到按 76dp。 */
+    private static float dockClearanceDp() {
+        int dockTop = MuseDockController.dockTopPx();
+        int screenH = MuseDockController.screenH();
+        float density = MuseDockController.density();
+        if (dockTop > 0 && screenH > dockTop && density > 0f) {
+            float dp = (screenH - dockTop) / density + 4f;
+            if (dp >= 40f && dp <= 140f) return dp;
+        }
+        return 76f;
+    }
+
+    /** modifier 链元素类名摘要（日志判哪条列表被让开，防误伤菜单/弹层列表）。 */
+    private static String modifierChainDesc(Object modifier, int depth) {
+        if (modifier == null || depth > 6) return "";
+        try {
+            StringBuilder sb = new StringBuilder();
+            boolean combined = false;
+            for (java.lang.reflect.Field f
+                    : modifier.getClass().getDeclaredFields()) {
+                if ("X.3du".equals(f.getType().getName())) {
+                    f.setAccessible(true);
+                    Object child = f.get(modifier);
+                    if (child != null && child != modifier) {
+                        combined = true;
+                        if (sb.length() > 0) sb.append('+');
+                        sb.append(modifierChainDesc(child, depth + 1));
+                    }
+                }
+            }
+            if (combined) return sb.toString();
+            return modifier.getClass().getSimpleName();
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    /**
+     * 把一条列表的 contentPadding bottom 抬到让开量。
+     * 返回改后的 args 下标值已就地写入；日志每页每链每原值记一行。
+     */
+    private static void applyContentClearance(Object[] args, int padIdx,
+                                              int defaultIdx, int defaultBit,
+                                              int modifierIdx, String kind,
+                                              ClassLoader cl) {
+        try {
+            if (!MuseDockController.suppressNative()) return;
+            float clearance = dockClearanceDp();
+            int def = args[defaultIdx] instanceof Integer
+                    ? ((Integer) args[defaultIdx]).intValue() : 0;
+            boolean isDefault = (def & defaultBit) != 0;
+            Object pad = args[padIdx];
+            float start = 0f, top = 0f, end = 0f, bottom = 0f;
+            if (!isDefault && pad != null) {
+                Class<?> pc = pad.getClass();
+                java.lang.reflect.Field fs = pc.getField("A02");
+                java.lang.reflect.Field ft = pc.getField("A03");
+                java.lang.reflect.Field fe = pc.getField("A01");
+                java.lang.reflect.Field fb = pc.getField("A00");
+                fs.setAccessible(true); ft.setAccessible(true);
+                fe.setAccessible(true); fb.setAccessible(true);
+                start = fs.getFloat(pad); top = ft.getFloat(pad);
+                end = fe.getFloat(pad); bottom = fb.getFloat(pad);
+            }
+            String chain = modifierChainDesc(args[modifierIdx], 0);
+            String page = CURRENT_PAGE;
+            if (bottom >= clearance) {
+                if (CLEARANCE_SEEN.add(page + "|" + kind + "|" + chain
+                        + "|keep" + bottom)) {
+                    Glass.log("Muse:内容底部让开 页=" + page + " " + kind
+                            + " 原bottom=" + bottom + "dp 已够让开量"
+                            + clearance + "dp 不改 modifier链=" + chain);
+                }
+                return;
+            }
+            Class<?> impl = Class.forName("X.2yB", false, cl);
+            Object raised = impl.getConstructor(float.class, float.class,
+                    float.class, float.class)
+                    .newInstance(start, top, end, clearance);
+            args[padIdx] = raised;
+            args[defaultIdx] = Integer.valueOf(def & ~defaultBit);
+            if (CLEARANCE_SEEN.add(page + "|" + kind + "|" + chain
+                    + "|" + bottom + ">" + clearance)) {
+                Glass.log("Muse:内容底部让开 页=" + page + " " + kind
+                        + " contentPadding bottom " + bottom + "dp→"
+                        + clearance + "dp（Dock顶边="
+                        + MuseDockController.dockTopPx() + " 屏高="
+                        + MuseDockController.screenH()
+                        + "，滑到底最后一项停Dock上方4dp点得到；"
+                        + "第30参未动、骨架留白仍0、内容仍从Dock后面过）"
+                        + " modifier链=" + chain);
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-content-clearance",
+                    "Muse:内容底部让开失败 " + kind
+                            + " 最下面可能仍被Dock挡住 " + t);
+        }
+    }
+
+    private static void hookLazyContentClearance(final ClassLoader cl) {
+        // LazyColumn X/3PQ.A01
+        try {
+            Class<?> c = Class.forName("X.3PQ", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A01".equals(m.getName()) && pt.length == 13
+                        && "X.2YB".equals(pt[3].getName())
+                        && pt[4].getName().endsWith("LazyListState")
+                        && "X.3FT".equals(pt[5].getName())
+                        && "X.3du".equals(pt[7].getName())
+                        && pt[11] == boolean.class
+                        && pt[12] == boolean.class) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-lazycolumn-nomethod",
+                        "Muse:内容底部让开钩子找不到LazyColumn X.3PQ.A01"
+                                + " 其它界面最下面可能仍被Dock挡住");
+            } else {
+                target.setAccessible(true);
+                Hooks.hook(target).intercept(chain -> {
+                    Object[] args = chain.getArgs().toArray();
+                    // args[11]=reverseLayout，聊天消息反向列表不碰
+                    if (args != null && args.length == 13
+                            && !Boolean.TRUE.equals(args[11])) {
+                        applyContentClearance(args, 3, 10, 4, 7,
+                                "LazyColumn", cl);
+                    }
+                    return chain.proceed(args);
+                });
+                Glass.log("Muse:内容底部让开钩子 已挂 LazyColumn X.3PQ.A01");
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-lazycolumn-hook",
+                    "Muse:内容底部让开钩子挂不上 LazyColumn " + t);
+        }
+        // LazyVerticalGrid X/3PT.A00
+        try {
+            Class<?> c = Class.forName("X.3PT", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A00".equals(m.getName()) && pt.length == 15
+                        && "X.2YB".equals(pt[4].getName())
+                        && pt[6].getName().endsWith("LazyGridState")
+                        && "X.3FT".equals(pt[7].getName())
+                        && "X.3du".equals(pt[8].getName())
+                        && pt[13] == boolean.class
+                        && pt[14] == boolean.class) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-lazygrid-nomethod",
+                        "Muse:内容底部让开钩子找不到LazyVerticalGrid X.3PT.A00"
+                                + " 网格页最下面可能仍被Dock挡住");
+            } else {
+                target.setAccessible(true);
+                Hooks.hook(target).intercept(chain -> {
+                    Object[] args = chain.getArgs().toArray();
+                    // args[13]=reverseLayout，反向网格不碰
+                    if (args != null && args.length == 15
+                            && !Boolean.TRUE.equals(args[13])) {
+                        applyContentClearance(args, 4, 12, 8, 8,
+                                "LazyVerticalGrid", cl);
+                    }
+                    return chain.proceed(args);
+                });
+                Glass.log("Muse:内容底部让开钩子 已挂 LazyVerticalGrid X.3PT.A00");
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-lazygrid-hook",
+                    "Muse:内容底部让开钩子挂不上 LazyVerticalGrid " + t);
         }
     }
 
@@ -1135,6 +1556,7 @@ public final class MuseBarHook {
         android.graphics.Rect nodeRect = new android.graphics.Rect(
                 Math.round(x), Math.round(y), Math.round(x) + w,
                 Math.round(y) + h);
+        noteComposerRect(nodeRect, screenW, screenH, density);
         // 只认底部底色带：整宽贴边落在 Dock 带才压透明。
         pressBottomBaseNode(node, nodeRect, screenW, screenH, density);
     }
