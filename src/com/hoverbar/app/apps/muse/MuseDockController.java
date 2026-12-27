@@ -633,7 +633,10 @@ public final class MuseDockController {
                     if (ok) {
                         // 玻璃真画出来后再推一遍图标。
                         pushTabs(h);
-                        Glass.log("Muse:Dock 已挂上(验真通过) 玻璃=" + fl.getClass().getSimpleName()
+                        // 挂载成功是关键行：绕详细/按家过滤，整家零行
+                        // 时至少能确认 Dock 到底挂没挂上（验真后记）。
+                        Glass.keyOnce("muse-dock-mounted",
+                                "Muse:Dock 已挂上(验真=玻璃层已挂窗口/可见/有尺寸，不代表底色去净，底色看五页复查行) 玻璃=" + fl.getClass().getSimpleName()
                                 + " 格数=" + MuseAssets.tabs() + " 回调已记=" + cellsRecorded() + "/5"
                                 + " pill背景剥=" + MuseBarHook.bgStripped() + "次"
                                 + " 宿主背景剥=" + MuseBarHook.hostBgStripped() + "次"

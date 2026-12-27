@@ -2,6 +2,7 @@ package com.hoverbar.app.apps.unicom;
 
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import com.hoverbar.app.UnifiedDock;
 
@@ -28,6 +29,29 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     }
     @Override public void onTeardown(View bar) {
         UnicomBaseColor.onTeardown(bar);
+    }
+    /**
+     * 格2「商城」标签兜底（2026-12-27 日志：选中格3/4/0 时格2
+     * 原生文字读成空、标签变(无)，其余时刻读到「商城」）。
+     * 格内真有文字时返回 null 用原生读法，只有读空才补实测名。
+     */
+    @Override public String cellLabel(int index, View cell) {
+        if (index != 2 || cell == null) return null;
+        return hasText(cell, 0) ? null : "商城";
+    }
+    private static boolean hasText(View v, int depth) {
+        if (v == null || depth > 4) return false;
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && t.toString().trim().length() > 0) return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (hasText(g.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
     }
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "LT"; }

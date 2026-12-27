@@ -23,7 +23,8 @@ import java.util.List;
  * YouTube 第四格（「你」）头像抓取，只服务本家。
  *
  * <p>原生格子结构（旧版真机日志实证）：ConstraintLayout 里有
- * ClippedCircularImageView（头像）+ AppCompatImageView（角标/占位实心圆）。
+ * ClippedCircularImageView#pivot_bar_thumbnail（头像）+
+ * AppCompatImageView#you_tab_border（头像边框，不是角标）。
  * 统一取图按面积挑最大的 ImageView 再把 drawable 往软件 Canvas 上画，
  * 两处都踩雷：可能挑中占位圆；头像多是硬件位图，draw 直接抛
  * IllegalArgumentException，于是第四格一直没头像。
@@ -56,6 +57,7 @@ public final class YoutubeAvatar {
             }
             // ② 没有圆形 View：只认照片型位图叶子（多色），不认纯色/线框占位。
             for (ImageView iv : images) {
+                if ("you_tab_border".equals(idName(iv))) continue;
                 Drawable d = iv.getDrawable();
                 if (d == null) continue;
                 Bitmap leaf = bitmapLeaf(d);
@@ -95,7 +97,11 @@ public final class YoutubeAvatar {
                 .append(' ');
         if (d != null) {
             Bitmap leaf = bitmapLeaf(d);
-            if (leaf != null && filled(leaf)) return circleCrop(leaf);
+            // 圆形头像 View 里的位图叶子就是真头像（照片/字母头像
+            // 不透明覆盖率可能不到 filled 线，2026-12-27 先误拒
+            // 警告、布局后直绘才抓到）；person 线框占位是矢量图，
+            // 不走 BitmapDrawable 叶子，不会被这里误收。
+            if (leaf != null) return circleCrop(leaf);
             Bitmap raw = rasterOriginal(d);
             if (raw != null && filled(raw)) return circleCrop(raw);
         }
@@ -251,6 +257,16 @@ public final class YoutubeAvatar {
         c.drawBitmap(src, new Rect(dx, dy, dx + side, dy + side),
                 new Rect(0, 0, side, side), p);
         return out;
+    }
+
+    private static String idName(View v) {
+        try {
+            int id = v.getId();
+            return id == View.NO_ID ? null
+                    : v.getResources().getResourceEntryName(id);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static void collect(View v, List<ImageView> images, int depth) {

@@ -75,7 +75,7 @@ public final class MomoBaseColor {
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State state, int gen, int framesLeft) {
         if (gen != state.generation || !bar.isAttachedToWindow()) return;
-        apply(bar, state);
+        apply(bar, decor, state);
         if (framesLeft <= 1) {
             logTruth(bar, selected, state);
             return;
@@ -84,7 +84,7 @@ public final class MomoBaseColor {
                 recheck(bar, decor, selected, state, gen, framesLeft - 1));
     }
 
-    private static void apply(View bar, State state) {
+    private static void apply(View bar, ViewGroup decor, State state) {
         try {
             float density = bar.getResources().getDisplayMetrics().density;
             // 包装层 maintab_bottom_container：背景 + 分隔线一起清。
@@ -106,8 +106,21 @@ public final class MomoBaseColor {
                     }
                 }
             }
+            // 2026-12-27 日志真层：包装层/分隔线已清，还在画的是
+            // DecorView/窗口背景纯白 0xffffffff，露出185px。压 decor
+            // 背景（即窗口背景）透明；只压背景，不铺底不改内容位置。
+            if (decor != null
+                    && UnifiedDock.pressTransparentExternal(bar, decor)) {
+                countCleared(state, decor);
+            }
             UnifiedDock.reapplyTransparentNavExternal(bar);
         } catch (Throwable ignored) {}
+    }
+
+    private static int exposedGap(String truth) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("露出底条=(\\d+)px").matcher(truth);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
     }
 
     /** 每页实测一行：只报量到的数，底色没去净就明说。 */
@@ -118,6 +131,8 @@ public final class MomoBaseColor {
             boolean wrapperClear = wrapper == null || wrapper.getBackground() == null;
             int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
             boolean navClear = nav == Color.TRANSPARENT;
+            String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+            int gap = exposedGap(truth);
             String detail = "格=" + selected
                     + " 包装层=" + (wrapper == null ? "无" : layerName(wrapper))
                     + " 包装背景=" + (wrapperClear ? "已清" : "还在")
@@ -126,12 +141,16 @@ public final class MomoBaseColor {
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
                     + " 本次清唯一层=" + state.cleared + "层["
                     + state.names + "] "
-                    + UnifiedDock.ancestorWindowTruthExternal(bar);
+                    + truth;
             if (wrapperClear && navClear && bar.getAlpha() <= 0.01f
-                    && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                    && truth.endsWith("还在画的层=无")
+                    && gap >= 0 && gap <= 2) {
                 Glass.log("陌陌:底色复查实测 " + detail);
             } else {
-                Glass.warn("陌陌:底色复查没去净 " + detail);
+                Glass.warn("陌陌:底色复查没去净 " + detail
+                        + (gap > 2 ? " 原因=真层已清但内容底未到屏底露出"
+                                + gap + "px，露出条为透明窗，"
+                                + "不铺底不改内容位置" : ""));
             }
         } catch (Throwable ignored) {}
     }

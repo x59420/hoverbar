@@ -2,6 +2,7 @@ package com.hoverbar.app.apps.alipay;
 
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import com.hoverbar.app.UnifiedDock;
 
@@ -29,6 +30,37 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     }
     @Override public void onTeardown(View bar) {
         AlipayBaseColor.onTeardown(bar);
+    }
+    // 支付宝首页格选中时原生把标签层藏起来（2026-12-27 日志：
+    // 选中格=0 时格0标签=(无) 5/5，未选中时标签=首页），通用读法
+    // 只读可见 TextView，Dock 首页标签会跟着消失。只对格0在格内
+    // 限深找带字的 TextView（含被藏的标签层），读原生文字本身，
+    // 不写死文案；找不到返回 null 走通用读法。纯数字是角标不算。
+    @Override public String cellLabel(int index, View cell) {
+        if (index != 0 || cell == null) return null;
+        return hiddenLabel(cell, 0, true);
+    }
+    private static String hiddenLabel(View v, int depth, boolean parentVisible) {
+        if (v == null || depth > 4) return null;
+        boolean visible = parentVisible && v.getVisibility() == View.VISIBLE;
+        // 只认被藏起来的标签层；可见文字通用读法已读对，不覆盖。
+        if (!visible && v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null) {
+                String text = t.toString().trim();
+                if (!text.isEmpty() && !text.matches("[0-9]+\\+?")) {
+                    return text;
+                }
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                String found = hiddenLabel(g.getChildAt(i), depth + 1, visible);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "ZFB"; }

@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class DewuBaseColor {
     private DewuBaseColor() {}
-    private static final class State { int generation; int cleared; int alphaRepressed; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; int alphaRepressed; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,7 +28,7 @@ public final class DewuBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.alphaRepressed = 0; st.note = ""; st.seen.clear();
+        st.cleared = 0; st.alphaRepressed = 0; st.note = ""; st.seen.clear(); st.names.setLength(0);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -44,17 +44,27 @@ public final class DewuBaseColor {
     }
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
-        String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+        int gap = exposedGap(truth);
+        String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层[" + st.names + "]"
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
-                + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
+                + " " + truth;
         detail += " alpha压回次数=" + st.alphaRepressed;
+        // 2026-12-27 日志假通过：露出227px却报复查通过（I级），因为
+        // 父链/窗口已无背景。内容底未到屏底就明说没去净并记原因：
+        // 无真层可清，不铺底、不改内容位置。
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
-                && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                && truth.endsWith("还在画的层=无") && gap>=0 && gap<=2) {
             Glass.log("得物:底色复查 " + detail);
+        } else if (bar.getBackground()==null && nav==0 && gap>2
+                && truth.endsWith("还在画的层=无")) {
+            Glass.warn("得物:底色复查没去净 原因=父链/窗口背景已清，但内容底"
+                    + "未到屏底露出"+gap+"px透明条，无真层可清，"
+                    + "不铺底不改内容位置 " + detail);
         } else if (bar.getBackground()==null && nav==0
                 && bar.getAlpha()>0.01f) {
             Glass.warn("得物:底色复查没去净 原因=底色层已清，但宿主切格动画"
@@ -74,7 +84,10 @@ public final class DewuBaseColor {
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         try{ v.setForeground(null); }catch(Throwable ignored){}
         try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
-        if(ok && st.seen.add(v)) st.cleared++;
+        if(ok && st.seen.add(v)) { st.cleared++;
+            if(st.names.length()>0) st.names.append(';');
+            st.names.append(simple(v)); String id=idName(v);
+            if(id!=null) st.names.append('#').append(id); }
         return ok;
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
@@ -102,10 +115,30 @@ public final class DewuBaseColor {
         return sb.toString();
     }
 
+    private static int exposedGap(String truth){
+        java.util.regex.Matcher m=java.util.regex.Pattern
+                .compile("露出底条=(\\d+)px").matcher(truth);
+        return m.find()?Integer.parseInt(m.group(1)):-1;
+    }
+    // 得物具名底色层（2026-12-27 日志实测，切格宿主写回 VectorDrawable/
+    // 分隔线色）：在栏的父层子树限深找这四层逐帧压，写回同窗口内清掉。
+    private static void namedLayers(View bar, View v, State st, int depth){
+        if(v==null||depth>3) return;
+        String id=idName(v);
+        if(v!=bar && ("llHomeBackgroundColor".equals(id)
+                ||"llHomeForegroundColor".equals(id)
+                ||"viewDivider".equals(id)
+                ||"flBottomFloatingContainer".equals(id))) press(bar,v,st);
+        if(v instanceof ViewGroup){ ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++)
+                namedLayers(bar,g.getChildAt(i),st,depth+1); }
+    }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
         // 切格动画写回原生栏 alpha：60 帧窗口内每帧压回 0（钩子若走
         // ViewPropertyAnimator 内部属性拦不到，这条不依赖钩子）。
         if (bar.getAlpha() > 0.01f) { bar.setAlpha(0f); st.alphaRepressed++; }
+        Object po=bar.getParent();
+        if(po instanceof View) namedLayers(bar,(View)po,st,0);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
         UnifiedDock.reapplyTransparentNavExternal(bar);

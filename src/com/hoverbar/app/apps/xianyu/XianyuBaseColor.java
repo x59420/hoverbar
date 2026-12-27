@@ -22,7 +22,7 @@ import java.util.WeakHashMap;
  */
 public final class XianyuBaseColor {
     private XianyuBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -30,7 +30,17 @@ public final class XianyuBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
+        // 切格太快上一格60帧复查还没跑完就被新一代取消，那格复查行
+        // 会直接丢（2026-12-27 日志本家复查缺格）。取消前先把上一格
+        // 实测落日志，并写明是提前判定，不冒充跑满60帧。
+        if (st.pendingSelected >= 0 && !st.pendingLogged
+                && st.pendingSelected != selected) {
+            st.note = (st.note.isEmpty() ? "" : st.note + " ")
+                    + "复查被切格提前判定(60帧未跑满)";
+            logTruth(bar, st.pendingSelected, st);
+        }
         st.cleared = 0; st.note = ""; st.seen.clear();
+        st.pendingSelected = selected; st.pendingLogged = false;
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -41,7 +51,7 @@ public final class XianyuBaseColor {
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
         try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
-        if (left <= 1) { logTruth(bar, selected, st); return; }
+        if (left <= 1) { st.pendingLogged = true; logTruth(bar, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {

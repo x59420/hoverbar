@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class DouyinBaseColor {
     private DouyinBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,7 +28,17 @@ public final class DouyinBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
+        // 切格太快上一格60帧复查还没跑完就被新一代取消，那格复查行
+        // 会直接丢（2026-12-27 日志本家复查缺格）。取消前先把上一格
+        // 实测落日志，并写明是提前判定，不冒充跑满60帧。
+        if (st.pendingSelected >= 0 && !st.pendingLogged
+                && st.pendingSelected != selected) {
+            st.note = (st.note.isEmpty() ? "" : st.note + " ")
+                    + "复查被切格提前判定(60帧未跑满)";
+            logTruth(bar, st.pendingSelected, st);
+        }
         st.cleared = 0; st.note = ""; st.seen.clear();
+        st.pendingSelected = selected; st.pendingLogged = false;
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -39,7 +49,7 @@ public final class DouyinBaseColor {
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
         try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
-        if (left <= 1) { logTruth(bar, selected, st); return; }
+        if (left <= 1) { st.pendingLogged = true; logTruth(bar, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {
@@ -74,13 +84,6 @@ public final class DouyinBaseColor {
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
         if(h<=0)h=(int)(56*bar.getResources().getDisplayMetrics().density); return h; }
-    private static View findByIdName(View root,String name,int[] budget){
-        if(root==null||budget[0]--<=0)return null;
-        if(name.equals(idName(root)))return root;
-        if(root instanceof ViewGroup){ ViewGroup g=(ViewGroup)root;
-            for(int i=0;i<g.getChildCount();i++){ View r=findByIdName(g.getChildAt(i),name,budget); if(r!=null)return r; } }
-        return null;
-    }
     private static String chain(View bar){
         StringBuilder sb=new StringBuilder(); View cur=bar;
         for(int i=0;i<5&&cur!=null;i++){ if(i>0)sb.append('<'); sb.append(simple(cur));

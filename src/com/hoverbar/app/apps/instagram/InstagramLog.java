@@ -41,6 +41,10 @@ final class InstagramLog {
 
     /** 入口安装后调用：Application 还没建好就有限重试，建好立刻发心跳。 */
     static void onEntryInstalled() {
+        // 子进程（如 :fbns）没有底栏，不记心跳也不报 10 秒没实测
+        // 警告（2026-12-27 日志 fbns 心跳+误报警告各一条）。
+        String proc = Hooks.processName();
+        if (proc != null && proc.contains(":")) return;
         installAt = SystemClock.uptimeMillis();
         for (long delay : HEARTBEAT_DELAYS) {
             MAIN.postDelayed(() -> tryHeartbeat("入口重试"), delay);

@@ -37,7 +37,14 @@ public final class LogStore {
      *
      * 实测用户导出的日志里同一行会连着出现十几遍（同一条广播被多个进程/多次钩子收到），
      * 几百行全是重复，真正有用的「收起 / 重装 / 接管」全被挤掉。这里按行文本去个重，
-     * 只去掉 800ms 内的重复，不影响正常的连续事件。
+     * 只去掉 5 秒内的重复，不影响正常的连续事件。
+     *
+     * 长行分片靠 LogBus 分片标记里的「#进程号-序号」区分不同原行：
+     * 不同原行一字不差的尾巴分片文本不再相同，不会被这里误吞
+     * （2026-12-27 0.2.193 日志尾巴分片被吞、看着像交错粘连，
+     * 根因就是旧分片标记没有序号）；同一批广播真重复时序号相同，
+     * 仍在这里挡掉。不要把分片行整类豁出去重——真重复广播会把
+     * 整批分片再落一遍。
      */
     private static final long DEDUPE_MS = 5000L;
     private static final java.util.LinkedHashMap<String, Long> RECENT =
@@ -55,8 +62,12 @@ public final class LogStore {
         return new File(ctx.getFilesDir(), FILE);
     }
 
-    /** 追加并打时间戳，接收端调用。 */
-    public static void append(Context ctx, String lines) {
+    /**
+     * 追加并打时间戳，接收端调用。整批原子落盘：宿主批次和设置
+     * 进程崩溃行可能从不同线程进来，不加锁两批会交错写进文件，
+     * 分片行就真的粘连了。
+     */
+    public static synchronized void append(Context ctx, String lines) {
         try {
             File f = file(ctx);
             if (f.isFile() && f.length() > MAX_BYTES) {

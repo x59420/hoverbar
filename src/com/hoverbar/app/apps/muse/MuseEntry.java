@@ -26,12 +26,26 @@ public final class MuseEntry {
         if (!MuseAssets.PKG.equals(pkg)) return;
         if (done) return;
         done = true;
+        // 入口心跳走关键行通道（2026-12-27 0.2.193 整份日志 Muse
+        // 零行）：旧入口行是 Glass.log，装载期详细开关还没同步
+        // （verbose=false）、按家名单也可能不含 Muse，这一行必被
+        // 吞；后面 resume/挂载行同理受过滤，整家零行分不清是没进
+        // 进程、被过滤还是挂载失败。关键行绕详细/按家过滤、不绕
+        // 总开关，写清进程和总开关实测，下一轮零行也能定位。
         try {
-            Glass.log("Muse:入口 装载 pkg=" + pkg + " 版本=" + Glass.ver());
+            Glass.keyOnce("muse-entry", "Muse:入口心跳 装载 pkg=" + pkg
+                    + " 进程=" + Hooks.processName()
+                    + " 版本=" + Glass.ver()
+                    + " 记录日志总开关=" + (DockPrefs.logEnabled()
+                            ? "开" : "关或入口期读不到远程配置")
+                    + " 详细开关已同步=" + Glass.verbose());
         } catch (Throwable ignored) {
         }
         try {
-            MuseBarHook.install(cl);
+            int n = MuseBarHook.install(cl);
+            Glass.keyOnce("muse-hooks", "Muse:底栏钩子安装结果 挂上=" + n
+                    + "/3（整条栏/单格/背景） installed="
+                    + MuseBarHook.installed());
         } catch (Throwable t) {
             Glass.warn("Muse:底栏钩子安装失败 " + t);
         }
@@ -77,8 +91,33 @@ public final class MuseEntry {
                         + " " + (decor == null ? "0x0" : decor.getWidth() + "x" + decor.getHeight())
                         + " 钩子=" + (MuseBarHook.installed() ? "已挂" : "未挂"));
             }
+            // 装载期心跳若因远程配置读不到没发出去，这里补发同一
+            // key（发出去过就被 keyOnce 挡掉，不重复）。
+            Glass.keyOnce("muse-entry", "Muse:入口心跳 resume补发"
+                    + " 进程=" + Hooks.processName()
+                    + " 版本=" + Glass.ver());
+            // 首个 resume 关键行：同步开关之后实测总开关/按家名单/
+            // 详细开关，零行问题下一轮能分清卡在哪一层过滤。
+            java.util.Set<String> apps = DockPrefs.logApps(a);
+            Glass.keyOnce("muse-resume", "Muse:首个Activity resume " + name
+                    + " 进程=" + Hooks.processName()
+                    + " 钩子=" + (MuseBarHook.installed() ? "已挂" : "未挂")
+                    + " 记录日志总开关=" + (DockPrefs.logEnabled(a)
+                            ? "开" : "关")
+                    + " 详细开关已同步=" + Glass.verbose()
+                    + " 按家名单=" + (apps == null || apps.isEmpty()
+                            ? "不限" : apps.contains(MuseAssets.PKG)
+                                    ? "含Muse" : "不含Muse(I级流水被过滤)"));
             // 钩子探针已挂上 → 给前台页铺 Dock（钩子驱动的底栏替换）。
-            if (MuseBarHook.installed()) MuseDockController.attach(a);
+            if (MuseBarHook.installed()) {
+                MuseDockController.attach(a);
+            } else {
+                // 旧代码这里静默跳过：钩子没挂上时 Dock 不铺、日志
+                // 也一行没有。现在明说原因，不许静默失败。
+                Glass.warnOnce("muse-attach-skip",
+                        "Muse:Dock没铺，原因=底栏钩子未挂上(installed=false)，"
+                                + "Activity=" + name);
+            }
         } catch (Throwable ignored) {
         }
     }

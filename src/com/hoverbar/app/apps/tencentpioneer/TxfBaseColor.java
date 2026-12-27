@@ -56,6 +56,9 @@ public final class TxfBaseColor {
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
         final Map<View, Integer> lastGap =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+        // 长高前原 lp.height，顶走顶部时还原，不留位移。
+        final Map<View, Integer> origLpHeight =
+                Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     }
 
     private static final Map<View, State> STATES =
@@ -240,25 +243,45 @@ public final class TxfBaseColor {
                 int gap = screenH - bottom;
                 Integer bad = st.topBad.get(v);
                 Integer prevGap = st.lastGap.get(v);
-                if (gap > 2 && gap <= maxGap && (bad == null || bad < 2)
+                // 2026-12-27 日志：长高扫到屏外 Pager 页（x=1280..5120）
+                // 和已顶到 -188 的层，9行顶走顶部警告、内容位置被改。
+                // 只长当前屏内、顶未被顶走的层；顶走一次就停并还原。
+                int left = leftInDecor(v, decor);
+                int topNow = topInDecor(v, decor);
+                if (gap > 2 && gap <= maxGap && (bad == null || bad < 1)
+                        && left >= -8 && left < screenW
+                        && topNow >= 0
                         && (prevGap == null || Math.abs(prevGap - gap) > 2)
                         && !isAncestorOf(v, bar)) {
                     st.lastGap.put(v, gap);
                     int topBefore = topInDecor(v, decor);
                     Integer base = st.topBaseline.get(v);
                     if (base == null) st.topBaseline.put(v, topBefore);
+                    if (!st.origLpHeight.containsKey(v)
+                            && v.getLayoutParams() != null) {
+                        st.origLpHeight.put(v, v.getLayoutParams().height);
+                    }
                     if (UnifiedDock.growHeightToScreenExternal(bar, v, screenH)) {
                         final View grown = v;
                         final int baseTop = base == null ? topBefore : base;
                         decor.postDelayed(() -> {
                             int topAfter = topInDecor(grown, decor);
                             if (Math.abs(topAfter - baseTop) > 4) {
-                                Integer n = st.topBad.get(grown);
-                                st.topBad.put(grown, n == null ? 1 : n + 1);
+                                st.topBad.put(grown, 1);
+                                // 还原长高前高度，内容回原生位置，
+                                // 不许顶走后还留着长高。
+                                Integer orig = st.origLpHeight.get(grown);
+                                ViewGroup.LayoutParams lp =
+                                        grown.getLayoutParams();
+                                if (orig != null && lp != null
+                                        && lp.height != orig) {
+                                    lp.height = orig;
+                                    grown.setLayoutParams(lp);
+                                }
                                 Glass.warn("腾讯先锋:老办法长高顶走顶部 层="
                                         + grown.getClass().getName()
                                         + " 顶=" + baseTop + ">" + topAfter
-                                        + "，这一层停长");
+                                        + "，这一层停长并还原原高度");
                             }
                         }, 140L);
                     }
@@ -307,6 +330,13 @@ public final class TxfBaseColor {
         int[] loc = new int[2]; v.getLocationInWindow(loc);
         int[] dloc = new int[2]; decor.getLocationInWindow(dloc);
         return loc[1] - dloc[1] + v.getHeight();
+    }
+
+    private static int leftInDecor(View v, ViewGroup decor) {
+        if (v == null) return -1;
+        int[] loc = new int[2]; v.getLocationInWindow(loc);
+        int[] dloc = new int[2]; decor.getLocationInWindow(dloc);
+        return loc[0] - dloc[0];
     }
 
     private static int topInDecor(View v, ViewGroup decor) {
@@ -361,12 +391,21 @@ public final class TxfBaseColor {
                     + " 导航栏=" + (nav == Color.TRANSPARENT
                             ? "透明" : "未透明0x" + Integer.toHexString(nav))
                     + UnifiedDock.ancestorWindowTruthExternal(bar);
-            if (exposed <= 2 && nav == Color.TRANSPARENT
+            int displaced = 0;
+            synchronized (st.topBad) {
+                for (Integer n : st.topBad.values())
+                    if (n != null && n > 0) displaced++;
+            }
+            detail += " 长高顶走层数=" + displaced;
+            // 露出1px也曾报实测通过，但9层顶被顶走 -188：有顶走层
+            // 就明说没去净，不拿露出小冒充内容位置正常。
+            if (exposed <= 2 && nav == Color.TRANSPARENT && displaced == 0
                     && (root == null || root.getBackground() == null)) {
                 Glass.log("腾讯先锋:底色复查实测 " + detail);
             } else {
                 Glass.warn("腾讯先锋:底色复查没去净 " + detail
                         + " 卡在哪:露出底条=" + exposed + "px"
+                        + " 长高顶走层数=" + displaced
                         + "（逐层名见底色动作行）");
             }
         } catch (Throwable ignored) {}

@@ -243,6 +243,58 @@ public final class Glass {
         LogBus.write("I " + tagged(message));
     }
 
+    /**
+     * 关键入口行（2026-12-27 Muse 整份零行）：入口装载、钩子挂没挂、
+     * Dock 挂没挂这类行不许被「记录详细日志」和「只记录这几家」按家
+     * 名单过滤掉——整家零行时分不清是没进进程、开关没同步、被按家
+     * 名单过滤还是挂载失败没记。绕过详细/按家过滤，但不绕用户总
+     * 开关：总开关关（且本进程还没同步到开）就不发，接收端也仍按
+     * 总开关决定落不落盘。走 writeCritical 队列而不是立即广播：
+     * 入口期 Application 还没建好、拿不到 Context 立即发会丢，队列
+     * 会等 Context 就绪后补发（LogBus.flush 无 Context 时重试）。
+     *
+     * @return 是否已入队（总开关关/读不到时 false，keyOnce 不占名额）
+     */
+    public static boolean key(String message) {
+        try {
+            Log.i(TAG, tagged(message));
+        } catch (Throwable ignored) {
+        }
+        boolean master;
+        try {
+            // verbose 已同步成开 = 总开关开；还没同步时直接读远程配置。
+            master = verbose || DockPrefs.logEnabled();
+        } catch (Throwable t) {
+            master = verbose;
+        }
+        if (!master) return false;
+        LogBus.writeCritical("I " + tagged(message));
+        return true;
+    }
+
+    /** 关键入口行只记一次；总开关没开时不占名额，开了以后还能记。 */
+    public static void keyOnce(String key, String message) {
+        synchronized (SAID) {
+            if (SAID.contains("key:" + key)) return;
+        }
+        if (!key(message)) return;
+        synchronized (SAID) {
+            SAID.add("key:" + key);
+        }
+    }
+
+    /**
+     * I 级流水只记一次（预期内的优化路径、每进程记一行就够的诊断）。
+     * 详细/按家过滤关着时不占名额，验证轮打开详细日志还能看到。
+     */
+    public static void logOnce(String key, String message) {
+        if (!verbose || !appVerbose()) return;
+        synchronized (SAID) {
+            if (!SAID.add("log:" + key)) return;
+        }
+        log(message);
+    }
+
     public static void warn(String message) {
         try {
             Log.w(TAG, tagged(message));

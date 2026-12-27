@@ -39,6 +39,12 @@ public final class LogBus {
 
     private static volatile boolean scheduled;
     private static volatile Context app;
+    /** 分片序号：每条被切开的原行一个号（见 splitLine）。 */
+    private static final java.util.concurrent.atomic.AtomicInteger SPLIT_SEQ =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 无 Context 时补发重试次数上限（入口期 Application 建好就停）。 */
+    private static final int MAX_FLUSH_RETRY = 50;
+    private static volatile int flushRetries;
     /**
      * 默认是「关」。只有在宿主进程里读过设置、确认用户打开了「记录日志」，
      * 才会被 setEnabled(true) 打开 —— 这样设置里没开的时候一条日志都不会被收集。
@@ -52,8 +58,17 @@ public final class LogBus {
     /**
      * 长行分行不截断（2026-12-27 山口日志：160 行在 900 字被截，
      * 认栏明细最后一格看不全）。超过上限的行按上限切成多行，
-     * 每行带「(续i/n)」标记，拼回就是原文，一字不丢。
+     * 每行带「(续i/n#进程号-序号)」标记，拼回就是原文，一字不丢。
      * 首行保留原级别前缀，续行同前缀，接收端按行落盘不受影响。
+     *
+     * 序号不能省（2026-12-27 0.2.193 日志实证）：切格/复查行的尾巴
+     * 分片在不同原行之间一字不差，接收端 LogStore 的 5 秒同行去重
+     * 把后到原行的尾巴分片当重复吞掉，日志里就只剩续1、尾巴混进
+     * 下一条明细，看着像分片交错，其实是被去重吃了（实测：相同
+     * 分片文本只在 ≥5 秒后才再出现，5 秒内一条不剩）。带上进程号+
+     * 序号后，不同原行的分片文本不再相同、不会被误吞；同一批广播
+     * 真重复时序号相同，仍能被去重挡掉。拼行时按同一序号收齐
+     * 续1..续n 即可还原，缺哪片也一眼看得出。
      */
     private static List<String> splitLine(String line) {
         List<String> out = new ArrayList<String>();
@@ -66,12 +81,14 @@ public final class LogBus {
         String prefix = line.length() > 2 && line.charAt(1) == ' '
                 ? line.substring(0, 2) : "";
         String body = line.substring(prefix.length());
-        int room = MAX_LINE - prefix.length() - 12; // 留「(续99/99) 」位置
+        String tag = "#" + android.os.Process.myPid()
+                + "-" + SPLIT_SEQ.incrementAndGet();
+        int room = MAX_LINE - prefix.length() - 12 - tag.length();
         int parts = (body.length() + room - 1) / room;
         for (int i = 0; i < parts; i++) {
             int from = i * room;
             int to = Math.min(body.length(), from + room);
-            out.add(prefix + "(续" + (i + 1) + "/" + parts + ") "
+            out.add(prefix + "(续" + (i + 1) + "/" + parts + tag + ") "
                     + body.substring(from, to));
         }
         return out;
@@ -81,9 +98,8 @@ public final class LogBus {
     static void setEnabled(boolean enabled) {
         disabled = !enabled;
         if (!enabled) {
-            synchronized (PENDING) { PENDING.clear(); }
+            synchronized (PENDING) { PENDING.clear(); scheduled = false; }
             MAIN.removeCallbacks(FLUSH);
-            scheduled = false;
         }
     }
 
@@ -122,19 +138,30 @@ public final class LogBus {
      * 详细日志管的是 I 级流水（每拍诊断），关掉它不该把真正的错误一起吞掉。
      */
     public static void writeCritical(String line) {
+        enqueue(line);
+    }
+
+    /**
+     * 整行原子入队：一条原行的全部分片在同一把锁里进队列，任何
+     * 线程写的另一行都插不进分片中间；调度标记也在锁里翻，多线程
+     * 同时写不会排两份 FLUSH 把同一批拆成两条广播乱序送达。
+     */
+    private static void enqueue(String line) {
         if (line == null) return;
+        boolean post;
         synchronized (PENDING) {
             for (String part : splitLine(line)) {
                 if (PENDING.size() >= MAX_PENDING) PENDING.remove(0);
                 PENDING.add(part);
             }
+            post = !scheduled;
+            if (post) scheduled = true;
         }
-        if (scheduled) return;
-        scheduled = true;
+        if (!post) return;
         try {
             MAIN.postDelayed(FLUSH, 1200L);
         } catch (Throwable t) {
-            scheduled = false;
+            synchronized (PENDING) { scheduled = false; }
         }
     }
 
@@ -155,19 +182,7 @@ public final class LogBus {
     /** 日志统一入口：普通流程、警告、错误都从这里进。 */
     static void write(String line) {
         if (disabled || line == null) return;
-        synchronized (PENDING) {
-            for (String part : splitLine(line)) {
-                if (PENDING.size() >= MAX_PENDING) PENDING.remove(0);
-                PENDING.add(part);
-            }
-        }
-        if (scheduled) return;
-        scheduled = true;
-        try {
-            MAIN.postDelayed(FLUSH, 1200L);
-        } catch (Throwable t) {
-            scheduled = false;
-        }
+        enqueue(line);
     }
 
     /**
@@ -182,14 +197,15 @@ public final class LogBus {
         }
         synchronized (PENDING) {
             PENDING.clear();
+            scheduled = false;
         }
-        scheduled = false;
+        flushRetries = 0;
     }
 
     private static final Runnable FLUSH = new Runnable() {
         @Override
         public void run() {
-            scheduled = false;
+            synchronized (PENDING) { scheduled = false; }
             flush();
         }
     };
@@ -203,15 +219,29 @@ public final class LogBus {
         }
         Context ctx = context();
         if (ctx == null) {
-            // 入口早期 Application 还没建好拿不到 Context：别永久关掉，
-            // 把这批塞回缓冲，下一批日志触发时再发。
+            // 入口早期 Application 还没建好拿不到 Context：塞回缓冲并
+            // 自己排重试，不等下一批日志触发——入口关键行/警告可能
+            // 是这一进程唯一几行，没下一批就永远 stranded 在队列里，
+            // 整家零行还查不出走到哪一步（2026-12-27 Muse 零行）。
+            // 重试有界：Application 正常几秒内就绪，超限丢弃不常驻。
+            boolean retry;
             synchronized (PENDING) {
                 for (int i = lines.length - 1; i >= 0; i--) {
                     if (PENDING.size() < MAX_PENDING) PENDING.add(0, lines[i]);
                 }
+                retry = ++flushRetries <= MAX_FLUSH_RETRY && !scheduled;
+                if (retry) scheduled = true;
+            }
+            if (retry) {
+                try {
+                    MAIN.postDelayed(FLUSH, 1200L);
+                } catch (Throwable t) {
+                    synchronized (PENDING) { scheduled = false; }
+                }
             }
             return;
         }
+        flushRetries = 0;
         try {
             StringBuilder sb = new StringBuilder();
             for (String line : lines) {

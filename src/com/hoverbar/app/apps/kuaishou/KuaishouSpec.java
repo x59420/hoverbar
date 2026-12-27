@@ -34,7 +34,7 @@ public final class KuaishouSpec implements UnifiedDock.Spec {
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public String category() { return "视频"; }
     @Override public String shortName() { return "KS"; }
-    @Override public String desc() { return "底部五格"; }
+    @Override public String desc() { return "底部四格"; }
     @Override public String sortKey() { return "KS"; }
     @Override public int accent() { return 0; }
 }

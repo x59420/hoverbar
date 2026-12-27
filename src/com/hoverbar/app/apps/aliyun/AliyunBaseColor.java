@@ -49,6 +49,7 @@ public final class AliyunBaseColor {
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
+                + " 判定=露出底条待山口定铺底，未擅自铺"
                 + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
                 && UnifiedDock.ancestorWindowCleanExternal(bar)) {

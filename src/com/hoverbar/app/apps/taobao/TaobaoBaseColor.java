@@ -21,7 +21,7 @@ import java.util.WeakHashMap;
  */
 public final class TaobaoBaseColor {
     private TaobaoBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -29,7 +29,7 @@ public final class TaobaoBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.seen.clear();
+        st.cleared = 0; st.note = ""; st.seen.clear(); st.names.setLength(0);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -45,18 +45,22 @@ public final class TaobaoBaseColor {
     }
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
-        String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+        int gap = exposedGap(truth);
+        String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层[" + st.names + "]"
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
-                + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
+                + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
-                && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                && truth.endsWith("还在画的层=无") && gap>=0 && gap<=2) {
             Glass.log("淘宝:底色复查 " + detail);
         } else {
-            Glass.warn("淘宝:底色复查没去净 " + detail);
+            Glass.warn("淘宝:底色复查没去净 " + detail
+                    + (gap>2 ? " 原因=真层已清但内容底未到屏底露出"+gap
+                            +"px，露出条为透明窗，不铺底不改内容位置" : ""));
         }
     }
 
@@ -70,15 +74,22 @@ public final class TaobaoBaseColor {
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         try{ v.setForeground(null); }catch(Throwable ignored){}
         try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
-        if(ok && st.seen.add(v)) st.cleared++;
+        if(ok && st.seen.add(v)) { st.cleared++;
+            if(st.names.length()>0) st.names.append(';');
+            st.names.append(simple(v)); String id=idName(v);
+            if(id!=null) st.names.append('#').append(id); }
         return ok;
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
         if(h<=0)h=(int)(56*bar.getResources().getDisplayMetrics().density); return h; }
-    private static void ancestors(View bar, State st, int levels, float maxBarMul){
-        View cur=bar; int bh=barH(bar);
-        for(int i=0;i<levels;i++){ Object p=cur.getParent(); if(!(p instanceof View))break;
-            View a=(View)p; if(a.getHeight()>0 && a.getHeight()<=bh*maxBarMul) press(bar,a,st); cur=a; }
+    // 2026-12-27 日志真层：TBFragmentFrameLayout#tbFragment 整页高
+    // 背景 0xfff2f2f2，旧高度门槛（≤2.5栏高）把它挡掉，复查每格没去净、
+    // 露出156px。父链逐层压到 decor 为止（含 decor 透明色 drawable，
+    // 不清它复查永远报还在画）；只压背景不动高度/内容位置。
+    private static void ancestors(View bar, ViewGroup decor, State st){
+        View cur=bar;
+        for(int i=0;i<12;i++){ Object p=cur.getParent(); if(!(p instanceof View))break;
+            View a=(View)p; press(bar,a,st); if(a==decor)break; cur=a; }
     }
     private static void siblings(View bar, State st, float maxBarMul){
         Object p=bar.getParent(); if(!(p instanceof ViewGroup))return; ViewGroup g=(ViewGroup)p; int bh=barH(bar);
@@ -115,9 +126,14 @@ public final class TaobaoBaseColor {
         }
     }
 
+    private static int exposedGap(String truth){
+        java.util.regex.Matcher m=java.util.regex.Pattern
+                .compile("露出底条=(\\d+)px").matcher(truth);
+        return m.find()?Integer.parseInt(m.group(1)):-1;
+    }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
         if (bar instanceof ViewGroup) namedLayers(bar, (ViewGroup) bar, st, 0);
-        ancestors(bar, st, 4, 2.5f);
+        ancestors(bar, decor, st);
         siblings(bar, st, 3.2f);
         UnifiedDock.reapplyTransparentNavExternal(bar);
     }

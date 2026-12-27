@@ -1507,25 +1507,68 @@ public final class UnifiedDock {
      * 这里逐层实测父链全部层（到 decor 为止）+ decor 背景 + 窗口
      * 背景，名字/位置/背景色/alpha 全写出来；还在画的层单独列。
      * 只量不改，清哪层仍是本家自己的事。
+     *
+     * 「还在画」判据（2026-12-27 0.2.193 日志修正，旧判据过严）：
+     * 旧判据是父链任一层有背景就算还在画，结果十几家内容已铺满
+     * 2772、露出底条 0px，只因全屏页背景层（微信 FirstScreen
+     * #ededed、拼多多 MainFrameContainer 白、快手 KCubeContainer
+     * 黑，全是 1280x2772 页背景，在内容后面）或透明色 0x0 的
+     * DecorView 背景就报没去净——那是假警告，画面上没有底色带。
+     * 新判据只认真能看见的底色带，三条任一成立才算还在画：
+     *   ① 栏带层：层顶落在原生栏带附近（层顶 ≥ 栏顶−栏高）且与
+     *      栏带重叠、整宽、不透明背景、可见——这种层就是底栏包装/
+     *      色带，内容容器底边铺满不证明它被不透明内容盖住（卡片
+     *      间隙里照样露），QQ 假清防的就是这一类，不许放过；
+     *   ② 露出底条：内容底没到屏底（露出 &gt;2px），全屏页背景层/
+     *      decor/窗口背景的底边盖到露出区——露出那截就是它在画
+     *      （陌陌露出 185px 白、淘宝 156px #f2f2f2 是真底条）；
+     *   ③ 内容底量不到：没量到就不报干净，全屏层先算还在画，
+     *      日志写明判据，下一轮靠实测数判，不靠猜。
+     * 全屏页背景层在内容铺满、露出 0px 时不算底色带；透明背景
+     * （纯色 alpha=0 或 drawable alpha=0）、0 尺寸、不可见、
+     * alpha≈0 的层不画，不算。没算的带背景层逐层写进
+     * 「不算底色带的层」并写原因，判据对不对下一轮日志能核。
      */
     public static String ancestorWindowTruthExternal(View bar) {
         Holder h = HOLDERS.get(bar);
+        int contentBottom = h != null ? measureContentBottom(h) : -1;
+        int screenH = h != null ? h.decor.getHeight() : 0;
+        int screenW = h != null ? h.decor.getWidth() : 0;
+        int gap = contentBottom >= 0 && screenH > 0
+                ? Math.max(0, screenH - contentBottom) : -1;
+        int[] decorLoc = new int[2];
+        if (h != null) {
+            try { h.decor.getLocationInWindow(decorLoc); }
+            catch (Throwable ignored) {}
+        }
+        int barTop = topInDecor(bar, decorLoc);
+        int barH = bar.getHeight() > 0 ? bar.getHeight()
+                : bar.getMeasuredHeight();
         StringBuilder sb = new StringBuilder("父链逐层=[");
         StringBuilder drawn = new StringBuilder();
+        StringBuilder notStrip = new StringBuilder();
         View cur = bar;
         boolean first = true;
         for (int i = 0; i < 12 && cur != null; i++) {
             if (!first) sb.append(';');
             first = false;
             sb.append(describeLayer(cur));
-            if (cur != bar && cur.getBackground() != null
-                    && cur.getAlpha() > 0.01f
-                    && cur.getVisibility() == View.VISIBLE) {
-                if (drawn.length() > 0) drawn.append(';');
-                drawn.append(cur.getClass().getSimpleName())
-                        .append(idName(cur) == null ? "" : "#" + idName(cur))
+            if (cur != bar && cur.getBackground() != null) {
+                String name = cur.getClass().getSimpleName()
+                        + (idName(cur) == null ? "" : "#" + idName(cur));
+                int top = topInDecor(cur, decorLoc);
+                int bottom = top + cur.getHeight();
+                String why = stripVerdict(cur, top, bottom, barTop, barH,
+                        screenW, contentBottom, gap);
+                StringBuilder dst = why.startsWith("算:") ? drawn : notStrip;
+                if (dst.length() > 0) dst.append(';');
+                dst.append(name).append(" @").append(top)
+                        .append(' ').append(cur.getWidth())
+                        .append('x').append(cur.getHeight())
                         .append("背景=").append(drawableDesc(cur.getBackground()))
-                        .append(" alpha=").append(cur.getAlpha());
+                        .append(" alpha=").append(cur.getAlpha())
+                        .append(" 判据=")
+                        .append(why.substring(why.indexOf(':') + 1));
             }
             if (h != null && cur == h.decor) break;
             Object p = cur.getParent();
@@ -1539,22 +1582,67 @@ public final class UnifiedDock {
         } catch (Throwable ignored) {
         }
         sb.append(" 窗口背景=").append(drawableDesc(winBg));
-        int contentBottom = h != null ? measureContentBottom(h) : -1;
-        int screenH = h != null ? h.decor.getHeight() : 0;
-        int gap = contentBottom >= 0 && screenH > 0
-                ? screenH - contentBottom : -1;
         sb.append(" 内容底=").append(contentBottom >= 0
                 ? contentBottom + "/" + screenH : "量不到")
                 .append(" 露出底条=").append(gap >= 0 ? gap + "px" : "量不到");
-        // 窗口背景只在内容没铺满、露出底条时才看得见；铺满时只记不判。
-        if (gap > 2 && winBg != null && !(winBg instanceof ColorDrawable
-                && ((ColorDrawable) winBg).getColor()
-                        == android.graphics.Color.TRANSPARENT)) {
+        // 窗口背景只在露出底条时才看得见；它和 decor 背景是同一
+        // 个 drawable 时上面父链里已判过，不重复列一遍充数。
+        if (gap > 2 && opaqueBg(winBg)
+                && (h == null || winBg != h.decor.getBackground())) {
             if (drawn.length() > 0) drawn.append(';');
-            drawn.append("窗口背景=").append(drawableDesc(winBg));
+            drawn.append("窗口背景=").append(drawableDesc(winBg))
+                    .append(" 判据=露出底条").append(gap).append("px它在画");
         }
+        sb.append(" 不算底色带的层=")
+                .append(notStrip.length() == 0 ? "无" : notStrip);
         sb.append(" 还在画的层=").append(drawn.length() == 0 ? "无" : drawn);
         return sb.toString();
+    }
+
+    /** 层顶在 decor 坐标里的位置（和内容底同一坐标系）。 */
+    private static int topInDecor(View v, int[] decorLoc) {
+        int[] loc = new int[2];
+        try { v.getLocationInWindow(loc); } catch (Throwable ignored) {}
+        return loc[1] - decorLoc[1];
+    }
+
+    /** 背景真会画出颜色：空、纯色 alpha=0、drawable alpha=0 都不画。 */
+    private static boolean opaqueBg(Drawable d) {
+        if (d == null) return false;
+        if (d instanceof ColorDrawable
+                && (((ColorDrawable) d).getColor() >>> 24) == 0) return false;
+        try {
+            if (d.getAlpha() == 0) return false;
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    /**
+     * 一层带背景的父链层算不算还在画的底色带，返回「算:原因」或
+     * 「不算:原因」，原因原样进日志。判据见 ancestorWindowTruthExternal。
+     */
+    private static String stripVerdict(View v, int top, int bottom,
+            int barTop, int barH, int screenW, int contentBottom, int gap) {
+        if (!opaqueBg(v.getBackground())) return "不算:背景透明不画";
+        if (v.getVisibility() != View.VISIBLE) return "不算:不可见";
+        if (v.getAlpha() <= 0.01f) return "不算:alpha≈0不画";
+        if (v.getWidth() <= 0 || v.getHeight() <= 0) return "不算:0尺寸不画";
+        if (screenW > 0 && v.getWidth() < screenW * 0.5f) {
+            return "不算:宽度不到半屏不是底色带";
+        }
+        int bandTop = barH > 0 ? barTop - barH : barTop;
+        if (top >= bandTop && bottom > barTop) {
+            return "算:栏带层(层顶" + top + "在栏顶" + barTop
+                    + "附近，内容铺满也不证明被盖住)";
+        }
+        if (gap < 0) {
+            return "算:全屏页背景层但内容底量不到，没量到不报干净";
+        }
+        if (gap > 2 && bottom > contentBottom) {
+            return "算:全屏页背景层盖到露出底条(露出" + gap + "px)";
+        }
+        return "不算:全屏页背景层在内容后面(露出" + gap + "px)";
     }
 
     /** 父链+窗口是否真干净：还在画的层为空才算（与上面同一实测）。 */
@@ -2681,7 +2769,10 @@ public final class UnifiedDock {
         boolean selectedChanged = selected != h.lastPushedSelected;
         h.lastIcons = icons;
         if (!dataChanged && !selectedChanged) {
-            Glass.warnOnce("low-refresh-skip-" + spec.pkg(),
+            // 预期内的优化路径，不是警告：0.2.193 日志每家一条 W
+            // 「数据没变不推Dock」是假警告，把真警告淹了。降 I 级、
+            // 每进程记一次，验证轮开详细日志仍能确认冻结生效。
+            Glass.logOnce("low-refresh-skip-" + spec.pkg(),
                     spec.label() + ":数据没变不推Dock"
                             + "（图标复用旧图，拖动不被重组打断）");
             return;

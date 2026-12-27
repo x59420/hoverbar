@@ -31,7 +31,7 @@ public final class AliyunSpec implements UnifiedDock.Spec {
     }
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "ALI"; }
-    @Override public String desc() { return "底部四格"; }
+    @Override public String desc() { return "底部三格"; }
     @Override public String sortKey() { return "ALYP"; }
     @Override public int accent() { return -14782465; }
 }

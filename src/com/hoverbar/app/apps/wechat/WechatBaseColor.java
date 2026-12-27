@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class WechatBaseColor {
     private WechatBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); int pending=-1; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,6 +28,12 @@ public final class WechatBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
+        // 快速切格顶掉未到帧的复查时先报上一格实测，不缺格
+        // （2026-12-27 日志选中 0/1/2/3/0，复查只有 0/1/3/0）。
+        if (st.pending >= 0 && st.pending != selected) {
+            try { logTruth(bar, st.pending, st); } catch (Throwable ignored) {}
+        }
+        st.pending = selected;
         st.cleared = 0; st.note = ""; st.seen.clear();
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -39,24 +45,50 @@ public final class WechatBaseColor {
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
         try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
-        if (left <= 1) { logTruth(bar, selected, st); return; }
+        if (left <= 1) { st.pending = -1; logTruth(bar, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
         String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
-                + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
+                + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
-                && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                && onlyFullscreenAncestorsDrawn(bar, truth)) {
             Glass.log("微信:底色复查 " + detail);
         } else {
             Glass.warn("微信:底色复查没去净 " + detail);
         }
+    }
+
+
+    // 本家判定（2026-12-27 日志：露出底条=0、原生栏/导航栏已清，
+    // 还在画的只有整屏祖先层——那是整页底色不是底条，共用验真把
+    // 整屏祖先也算没去净是误报。露出>2px 或还有矮层在画仍判没去净。）
+    private static boolean onlyFullscreenAncestorsDrawn(View bar, String truth) {
+        int i = truth.indexOf("露出底条=");
+        if (i < 0) return false;
+        int j = i + "露出底条=".length(), gap = 0; boolean any = false;
+        while (j < truth.length() && Character.isDigit(truth.charAt(j))) {
+            gap = gap * 10 + (truth.charAt(j++) - '0'); any = true;
+        }
+        if (!any || gap > 2) return false;
+        View root = bar.getRootView();
+        int screenH = root == null ? 0 : root.getHeight();
+        View cur = bar;
+        while (cur.getParent() instanceof View) {
+            View a = (View) cur.getParent();
+            if (a.getBackground() != null && a.getAlpha() > 0.01f
+                    && a.getVisibility() == View.VISIBLE
+                    && (screenH <= 0 || a.getHeight() < screenH * 0.9f)) return false;
+            cur = a;
+        }
+        return true;
     }
 
     private static String idName(View v) {

@@ -75,8 +75,6 @@ public final class SimuBaseColor {
                 UnifiedDock.stretchToParentBottomExternal(bar, a);
                 cur = a.getParent();
             }
-            // 旧版预登记整棵底栏子树：切格后宿主才写上的底色同帧吞。
-            if (st.frames == 1) registerBarTree(bar, bar, new int[]{200});
             View container = containerOf(bar);
             if (container != null) {
                 float density = bar.getResources().getDisplayMetrics().density;
@@ -212,7 +210,7 @@ public final class SimuBaseColor {
                             : "0x" + Integer.toHexString(containerBg))
                     + " container背景透明=" + fillPainted
                     + " 导航栏=" + (nav == Color.TRANSPARENT ? "透明" : "未透明")
-                    + UnifiedDock.ancestorWindowTruthExternal(bar);
+                    + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
             if (paved && exposed <= 2 && padOk && margin == 0 && fillPainted
                     && nav == Color.TRANSPARENT) {
                 Glass.log("丝目:底色复查实测(老铺底) " + detail);

@@ -40,44 +40,12 @@ public final class MuseBarHook {
     private static final AtomicInteger HOST_BG_STRIPPED = new AtomicInteger();
     private static final AtomicInteger BRUSH_STRIPPED = new AtomicInteger();
     private static final AtomicInteger HOST_CHAIN_STRIPPED = new AtomicInteger();
-    private static final AtomicInteger BG_IDENTIFIED = new AtomicInteger();
     private static final AtomicInteger BOTTOM_BASE_PRESSED = new AtomicInteger();
     private static final AtomicInteger BOTTOM_BASE_WRITEBACKS = new AtomicInteger();
     private static final java.util.Set<String> BOTTOM_BASE_SEEN =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
     private static final java.util.Set<String> BG_SEEN =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
-
-    /**
-     * 底色日志识别（用户定：实在不行弄个日志识别）：范围外每种背景
-     * （路径+颜色+调用方）只记一行，日志直接指出底色是哪条路径、
-     * 哪个类画的，不再靠猜范围。最多记 40 种，防刷屏。
-     */
-    private static String callerDesc() {
-        StringBuilder caller = new StringBuilder();
-        int shown = 0;
-        for (StackTraceElement e : new Throwable().getStackTrace()) {
-            String cn = e.getClassName();
-            if (!cn.startsWith("X.") && !cn.startsWith("X/")) continue;
-            if (caller.length() > 0) caller.append(" <- ");
-            caller.append(cn).append('.').append(e.getMethodName());
-            if (++shown >= 4) break;
-        }
-        return caller.length() == 0 ? "无X帧" : caller.toString();
-    }
-
-    private static void identifyBg(String path, String colorDesc) {
-        try {
-            String caller = callerDesc();
-            String key = path + "|" + colorDesc + "|" + caller;
-            if (!BG_SEEN.add(key)) return;
-            if (BG_IDENTIFIED.incrementAndGet() > 40) return;
-            Glass.log("Muse:底色识别 路径=" + path + " 颜色=" + colorDesc
-                    + " 范围=栏" + inBar() + "/宿主" + inScope(IN_HOST)
-                    + " 调用方=" + caller);
-        } catch (Throwable ignored) {
-        }
-    }
 
     /** Compose Color(long) 转 #AARRGGBB（sRGB 打包时），否则报原值。 */
     private static String colorDesc(Object v) {
@@ -149,6 +117,7 @@ public final class MuseBarHook {
         hookHostScope(cl);
         hookExtraBackgroundPaths(cl);
         hookTabRootContentPadding(cl);
+        hookContentPaddingMeasure(cl);
         hookBottomBaseNode(cl);
         hookNavColor();
         hooked = n;
@@ -275,7 +244,7 @@ public final class MuseBarHook {
     /**
      * 背景 modifier：X/2UG.A03(Modifier,Shape,long) 纯色背景 +
      * X/2UG.A02(Modifier,Brush,Shape) 渐变背景。
-     * 栏内/宿主期间剥掉（底色不画）；范围外只记底色识别日志不乱压。
+     * 栏内/宿主期间剥掉（底色不画）；范围外不压，不动页面其它背景。
      * 认方法必须带名字+首参 Modifier：同类 A00(Composer,Modifier,long)
      * 第三参也是 long，只按参数个数认会钩错。
      */
@@ -303,9 +272,6 @@ public final class MuseBarHook {
                                 }
                                 return args[0];
                             }
-                            if (!inBar() && !inScope(IN_HOST)) {
-                                identifyBg("2UG.A03纯色", colorDesc(args[2]));
-                            }
                         }
                         return chain.proceed(args);
                     });
@@ -320,12 +286,6 @@ public final class MuseBarHook {
                                 Glass.log("Muse:渐变背景已剥（底色不画）");
                             }
                             return args[0];
-                        }
-                        if (MuseDockController.suppressNative()
-                                && !inBar() && !inScope(IN_HOST)) {
-                            identifyBg("2UG.A02渐变",
-                                    args[1] == null ? "null"
-                                            : args[1].getClass().getName());
                         }
                         return chain.proceed(args);
                     });
@@ -500,8 +460,7 @@ public final class MuseBarHook {
                 if (sb.length() > 0) sb.append(',');
                 sb.append(e == null ? "null" : e.getClass().getName());
             }
-            if (BG_SEEN.add("chain|" + sb)
-                    && BG_IDENTIFIED.incrementAndGet() <= 40) {
+            if (BG_SEEN.add("chain|" + sb) && BG_SEEN.size() <= 4) {
                 Glass.log("Muse:底色识别 modifier链元素=[" + sb + "]");
             }
             java.util.List<Object> keep = new java.util.ArrayList<Object>();
@@ -529,7 +488,7 @@ public final class MuseBarHook {
     /**
      * 其它背景路径：X/18J.A04(Modifier,Shape,颜色) 是 background+clip，
      * X/001.A0E(Modifier,颜色) 是纯色 background。栏内/宿主期间一并剥
-     * （底色也可能走这两条）；范围外只记底色识别日志不乱压。
+     * （底色也可能走这两条）；范围外不压，不动页面其它背景。
      */
     private static void hookExtraBackgroundPaths(ClassLoader cl) {
         try {
@@ -549,10 +508,6 @@ public final class MuseBarHook {
                                 Glass.log("Muse:宿主背景已剥（18J路径，底色不画）");
                             }
                             return args[0];
-                        }
-                        if (MuseDockController.suppressNative()
-                                && !inBar() && !inScope(IN_HOST)) {
-                            identifyBg("18J.A04纯色", colorDesc(args[2]));
                         }
                         return chain.proceed(args);
                     });
@@ -578,10 +533,6 @@ public final class MuseBarHook {
                             }
                             return args[0];
                         }
-                        if (MuseDockController.suppressNative()
-                                && !inBar() && !inScope(IN_HOST)) {
-                            identifyBg("001.A0E纯色", colorDesc(args[1]));
-                        }
                         return chain.proceed(args);
                     });
                     break;
@@ -594,23 +545,30 @@ public final class MuseBarHook {
 
 
     /**
-     * 五页底色真层（0.2.191，山口 23:45 纠正「五个界面的底色都在」）：
-     * 23:42 日志内容层矩形 0,0-1280,2577、屏高 2772，差 195px，
-     * 密度 3.25 正好 60dp——不是哪层颜色没压，是五页内容被原生
-     * 底部留白挡在屏底上方 60dp，Dock 下方露出的就是整页层那条。
-     * 整页层刷成页面同色只是把条刷得和页面一样，条还在，旧日志
-     * 「复查通过（与页面同色）」是假话，已删。
-     * 官方包 21.0.0.28.138 核对链：X/1Jm.A03 给组合局部
-     * X/19G.A01 提供 60dp（栈里有非 A02 页时），根层原样转给
-     * X/19G.A00，五页共用骨架 X/190.A00 读它作 contentBottomPadding
-     * 传给页面骨架 X/15Y；X/190.A00 第 31 参（8 个 boolean 里第 6 个；34 参，旧版把 long 占的寄存器数 35 当参数个数，钩子永远挂不上）为
-     * true 时骨架自己把 contentBottomPadding 置 0。只钩这一处、
-     * 只在 Muse 替换生效时把该参置 true，内容铺到屏底、从 Dock
-     * 后面过去；内容位置/高度算法不动，其它家不碰。日志记每页
-     * 原值→true，真层复查在绘制节点实测里量内容层底（见下）。
+     * 五页底色真层（2026-12-27 拆官方包 21.0.0.28.138 定准）：
+     * 内容层底停在 2577/2512、屏高 2772，差 195px（60dp）后变
+     * 260px（80dp），不是哪层颜色没压，是页面骨架底部留白 spacer
+     * 把内容 Surface 挡在屏底上方，Dock 下方露出的就是整屏背景层
+     * 那条（页面色 #FFFCFCFC，整屏层实测铺满 2772）。
+     * 链：五页共用骨架 X/190.A00（34 参）算 contentBottomPadding
+     * = 第 30 参 drawBehindNavigationBars 为 true 时 0，否则
+     * 组合局部 X/19G.A00 的值（实测 60dp）+ 导航栏 inset
+     * （实测后到 20dp，60+20=80dp 正好对上露出条从 195 变
+     * 260px）；传给页面骨架 lambda X/15Y 作 $contentBottomPadding，
+     * X/15Y 在内容 Surface 下放等高 spacer（X/0EL.A01）。
+     * 旧版改的是第 31 参 showStatusPill——原生本就 true，日志
+     * 「原值=true→true 已清零」是假话，留白根本没动；参数名由
+     * 重启 lambda X/15m 字段核对（z5=drawBehindNavigationBars
+     * 第 30 参、z6=showStatusPill 第 31 参）。
+     * 只钩这一处、只在 Muse 替换生效时把第 30 参置 true，spacer
+     * 变 0、内容铺到屏底从 Dock 后面过；内容顶部位置/卡片不动。
+     * 是否真生效看 X/15Y 构造实测的 contentBottomPadding 和绘制
+     * 节点复查的露出条，不靠这一行自称清零。
      */
     private static final java.util.Set<String> TAB_ROOT_SEEN =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    /** 当前五页页名（骨架钩子记），复查行按页记露出，不跨页去重吞行。 */
+    private static volatile String CURRENT_PAGE = "未知页";
 
     private static void hookTabRootContentPadding(ClassLoader cl) {
         try {
@@ -620,6 +578,7 @@ public final class MuseBarHook {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A00".equals(m.getName()) && pt.length == 34
                         && pt[7].getName().endsWith(KEY_PARAM)
+                        && pt[30] == boolean.class
                         && pt[31] == boolean.class) {
                     target = m;
                     break;
@@ -628,7 +587,8 @@ public final class MuseBarHook {
             if (target == null) {
                 Glass.warnOnce("muse-tabroot-nomethod",
                         "Muse:五页内容底部留白钩子找不到X.190.A00"
-                                + "（34参/第7参AuraTabRootNavKey/第31参boolean）"
+                                + "（34参/第7参AuraTabRootNavKey"
+                                + "/第30参drawBehindNavigationBars）"
                                 + " 五页底色还在");
                 return;
             }
@@ -636,29 +596,101 @@ public final class MuseBarHook {
             Hooks.hook(target).intercept(chain -> {
                 Object[] args = chain.getArgs().toArray();
                 try {
-                    if (args != null && args.length == 34
-                            && MuseDockController.suppressNative()) {
-                        Object was = args[31];
-                        args[31] = Boolean.TRUE;
+                    if (args != null && args.length == 34) {
                         String page = args[7] == null ? "null"
-                                : args[7].getClass().getSimpleName()
-                                        + ":" + args[7];
-                        if (TAB_ROOT_SEEN.add(page + "|" + was)) {
-                            Glass.log("Muse:五页内容底部留白已清零 页=" + page
-                                    + " 原值=" + was + "→true"
-                                    + "（内容铺到屏底从Dock后面过）");
+                                : args[7].getClass().getSimpleName();
+                        CURRENT_PAGE = page;
+                        if (MuseDockController.suppressNative()) {
+                            Object was = args[30];
+                            args[30] = Boolean.TRUE;
+                            if (TAB_ROOT_SEEN.add(page + "|" + was)) {
+                                if (Boolean.TRUE.equals(was)) {
+                                    Glass.log("Muse:五页底部留白 页=" + page
+                                            + " drawBehindNavigationBars原值已true未改"
+                                            + "（骨架留白本应为0，露出与否看复查行）");
+                                } else {
+                                    Glass.log("Muse:五页底部留白 页=" + page
+                                            + " drawBehindNavigationBars "
+                                            + was + "→true"
+                                            + "（骨架据此把contentBottomPadding置0，"
+                                            + "实测见骨架留白行与复查行）");
+                                }
+                            }
                         }
                     }
                 } catch (Throwable t) {
                     Glass.warnOnce("muse-tabroot-set",
-                            "Muse:五页内容底部留白清零失败 五页底色还在 " + t);
+                            "Muse:五页底部留白改参失败 五页底色还在 " + t);
                 }
                 return chain.proceed(args);
             });
-            Glass.log("Muse:五页内容底部留白钩子 已挂 类=X.190.A00");
+            Glass.log("Muse:五页底部留白钩子 已挂 类=X.190.A00 第30参");
         } catch (Throwable t) {
             Glass.warnOnce("muse-tabroot-hook",
-                    "Muse:五页内容底部留白钩子挂不上 五页底色还在 " + t);
+                    "Muse:五页底部留白钩子挂不上 五页底色还在 " + t);
+        }
+    }
+
+    /**
+     * 骨架留白实测：X/15Y 构造器第 6 参就是 $contentBottomPadding
+     * （dp float，第 3 参页面色 long、第 7 参 X/15s 内容角色，
+     * 拆包核对）。每页每值记一行：0 才算留白真清，>0 警告露出
+     * 条约此高，不靠改参行自称。
+     */
+    private static final java.util.Set<String> PADDING_SEEN =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    private static void hookContentPaddingMeasure(ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("X.15Y", false, cl);
+            java.lang.reflect.Constructor<?> target = null;
+            for (java.lang.reflect.Constructor<?> ctor
+                    : c.getDeclaredConstructors()) {
+                Class<?>[] pt = ctor.getParameterTypes();
+                if (pt.length == 31 && pt[3] == long.class
+                        && pt[6] == float.class
+                        && "X.15s".equals(pt[7].getName())) {
+                    target = ctor;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-padding-measure-nomethod",
+                        "Muse:骨架留白实测钩子找不到X.15Y构造器"
+                                + "（31参/第6参float）留白是否清零量不到");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                try {
+                    Object[] args = chain.getArgs().toArray();
+                    if (args != null && args.length == 31
+                            && args[6] instanceof Float
+                            && MuseDockController.suppressNative()) {
+                        float pad = ((Float) args[6]).floatValue();
+                        String page = CURRENT_PAGE;
+                        if (PADDING_SEEN.add(page + "|" + pad)) {
+                            String line = "Muse:五页骨架留白实测 页=" + page
+                                    + " contentBottomPadding=" + pad + "dp"
+                                    + " 页面色=" + colorDesc(args[3]);
+                            if (pad > 0.5f) {
+                                Glass.warn(line + "（留白还在，内容停在屏底上方约"
+                                        + Math.round(pad) + "dp，底色没去净）");
+                            } else {
+                                Glass.log(line + "（留白为0，内容铺到屏底；"
+                                        + "露出与否仍看复查行）");
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                return chain.proceed(chain.getArgs().toArray());
+            });
+            Glass.log("Muse:骨架留白实测钩子 已挂 类=X.15Y");
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-padding-measure-hook",
+                    "Muse:骨架留白实测钩子挂不上 " + t
+                            + " 留白是否清零量不到");
         }
     }
 
@@ -728,6 +760,9 @@ public final class MuseBarHook {
                             new java.util.WeakHashMap<Object, Boolean>()));
     /** 当前页面内容层实测纯色（Compose Color long），真层日志对照用。 */
     private static volatile long LAST_PAGE_COLOR;
+    /** 最近实测的整屏层/渐变带描述，复查行写清还在画的层。 */
+    private static volatile String LAST_FULLPAGE_DESC = "未测到";
+    private static volatile String LAST_GRADIENT_DESC = "未测到";
     private static final java.util.Map<Object, Object> NODE_ORIG_BRUSH =
             java.util.Collections.synchronizedMap(
                     new java.util.WeakHashMap<Object, Object>());
@@ -735,9 +770,8 @@ public final class MuseBarHook {
     /**
      * 底部底色带节点级压透明（0.2.184）：真机日志证明 pill 背景和
      * 宿主容器背景都找到并剥了、导航栏实测透明，底色还在；剩下的是
-     * 栏/宿主范围外的页面底部底色层——旧代码对它只记底色识别日志
-     * 不压，所以是找到调用、没压掉，不是找不到位置，也没证据是
-     * 压了被写回。这里按绘制节点实测几何认：整宽贴边、落在屏幕
+     * 栏/宿主范围外的页面底部渐变带。这里按绘制节点实测几何认：
+     * 整宽贴边、落在屏幕
      * 底部 Dock 带、高度是底色带量级（整页大层不进），只压 alpha，
      * 不动高度位置。压后下一帧复查：仍透明记验真，被写回不透明
      * 记写回次数并重压，日志说真话。
@@ -877,7 +911,7 @@ public final class MuseBarHook {
             // 就是 Dock 下方露出的底色带；旧代码把整页层刷成页面
             // 同色就记「复查通过」，山口纠正五页底色都在——同色
             // 不算去除，刷色整套已删。真去除靠 X/190.A00 清零
-            // contentBottomPadding（见 hookTabRootContentPadding），
+            // contentBottomPadding（第30参，见 hookTabRootContentPadding），
             // 这里只验真：内容层底停在屏底上方就警告没去净并报
             // 露出条高；整屏不透明层出现第 2 个（内容层铺满）才
             // 记复查通过。整页层本身不压不刷（压了露窗口）。
@@ -892,9 +926,12 @@ public final class MuseBarHook {
                     // 整屏节点就报复查通过露出0，紧接着内容层实测底
                     // 2577 露出195px）。只记实测：这一层铺满整屏；
                     // 底色去没去净只看内容层底停不停在屏底上方。
-                    if (BOTTOM_BASE_SEEN.add("fullpage|" + desc)) {
-                        Glass.log("Muse:整屏不透明层实测 底="
-                                + rect.bottom + "/" + screenH
+                    LAST_FULLPAGE_DESC = "底=" + rect.bottom + "/"
+                            + screenH + " " + desc;
+                    if (BOTTOM_BASE_SEEN.add(
+                            "fullpage|" + CURRENT_PAGE + "|" + desc)) {
+                        Glass.log("Muse:整屏不透明层实测 页=" + CURRENT_PAGE
+                                + " 底=" + rect.bottom + "/" + screenH
                                 + "（不作底色去净判据） " + desc);
                     }
                     return true;
@@ -903,15 +940,17 @@ public final class MuseBarHook {
                         && rect.bottom <= screenH - 20f * density) {
                     LAST_PAGE_COLOR = c;
                     int strip = screenH - rect.bottom;
-                    if (BOTTOM_BASE_SEEN.add(
-                            "content-short|" + rect.bottom + "|" + c)) {
-                        Glass.warn("Muse:五页底色没去净 内容层底="
-                                + rect.bottom + "/" + screenH
+                    if (BOTTOM_BASE_SEEN.add("content-short|"
+                            + CURRENT_PAGE + "|" + rect.bottom + "|" + c)) {
+                        Glass.warn("Muse:五页底色没去净 页=" + CURRENT_PAGE
+                                + " 内容层底=" + rect.bottom + "/" + screenH
                                 + " 露出底条=" + strip + "px（约"
                                 + Math.round(strip / density) + "dp）"
                                 + " 页面色=" + colorDesc(Long.valueOf(c))
                                 + " 内容层矩形=" + rect.left + "," + rect.top
-                                + "-" + rect.right + "," + rect.bottom);
+                                + "-" + rect.right + "," + rect.bottom
+                                + " 还在画的层[整屏层 " + LAST_FULLPAGE_DESC
+                                + "；渐变带 " + LAST_GRADIENT_DESC + "]");
                     }
                     return true;
                 }
@@ -926,6 +965,8 @@ public final class MuseBarHook {
         boolean changed = false;
         if (brush == null && color instanceof Long
                 && ((Long) color).longValue() == 0L) {
+            LAST_GRADIENT_DESC = "已透明 " + desc
+                    + " 底距屏底=" + (screenH - rect.bottom) + "px";
             if (known && BOTTOM_BASE_SEEN.add("verified-strip|" + desc)) {
                 Glass.log("Muse:渐变节点仍透明（只这一节点，不代表底色去净） "
                         + desc);
@@ -946,6 +987,8 @@ public final class MuseBarHook {
                 }
             } else if (known && brushColorsAllZero(brush)) {
                 // 已压过的渐变色标已全透明，不再改动=复查通过。
+                LAST_GRADIENT_DESC = "已透明 " + desc
+                        + " 底距屏底=" + (screenH - rect.bottom) + "px";
                 if (BOTTOM_BASE_SEEN.add("verified-brush|" + desc)) {
                     Glass.log("Muse:渐变节点仍透明（只这一节点，不代表底色去净） " + desc);
                 }
@@ -993,6 +1036,8 @@ public final class MuseBarHook {
             }
         }
         if (changed) {
+            LAST_GRADIENT_DESC = "刚压透明 " + desc
+                    + " 底距屏底=" + (screenH - rect.bottom) + "px";
             BOTTOM_BASE_NODES.add(node);
             int n = BOTTOM_BASE_PRESSED.incrementAndGet();
             if (known) {
@@ -1000,8 +1045,10 @@ public final class MuseBarHook {
                 Glass.log("Muse:底部底色带被写回不透明 已重压透明 写回第"
                         + wb + "次 " + desc);
             } else {
-                Glass.log("Muse:底部底色带已压透明 第" + n + "个节点 "
-                        + desc + "（只压透明 高度位置未改）");
+                Glass.log("Muse:底部底色带已压透明 第" + n + "个节点 页="
+                        + CURRENT_PAGE + " " + desc
+                        + " 底距屏底=" + (screenH - rect.bottom) + "px"
+                        + "（只压透明 高度位置未改，不代表底色去净）");
             }
             MuseDockController.requestHostRedraw();
         }

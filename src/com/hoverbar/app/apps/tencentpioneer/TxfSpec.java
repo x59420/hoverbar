@@ -27,7 +27,7 @@ public final class TxfSpec implements UnifiedDock.Spec {
     // 底色老办法（负边距让位+孪生层+长高）在 TxfBaseColor；press 只停统一层归零/铺底。
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "TXF"; }
-    @Override public String desc() { return "底部四格"; }
+    @Override public String desc() { return "底部五格"; }
     @Override public String sortKey() { return "TXXF"; }
     @Override public int accent() { return 0xFFCCFE4F; }
     // 选中读原生 getCurrentTab，图标/文字色取原生实测。

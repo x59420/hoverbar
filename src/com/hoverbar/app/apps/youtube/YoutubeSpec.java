@@ -3,6 +3,7 @@ package com.hoverbar.app.apps.youtube;
 import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import com.hoverbar.app.UnifiedDock;
 
@@ -94,6 +95,49 @@ public final class YoutubeSpec implements UnifiedDock.Spec {
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /**
+     * 格3（「你」）角标本家读法：排除头像边框
+     * AppCompatImageView#you_tab_border——通用读法把它读成
+     * 图片角标（2026-12-27 日志格3角标=图片ImageView
+     * #you_tab_border 78x78），那是边框不是角标。只认格内
+     * 可见的数字文字和具名角标层（badge_top_anchor 是锚点
+     * Space，不算）；其余格返回 null 用通用读法。
+     */
+    @Override public Integer cellBadge(int index, View cell) {
+        if (index != 3 || cell == null) return null;
+        int[] found = {0};
+        scanBadge(cell, 0, found);
+        return found[0];
+    }
+    private static void scanBadge(View v, int depth, int[] found) {
+        if (v == null || depth > 5 || found[0] > 0) return;
+        String name = idName(v);
+        if ("you_tab_border".equals(name)) return;
+        if (v.getVisibility() == View.VISIBLE) {
+            if (v instanceof TextView) {
+                CharSequence t = ((TextView) v).getText();
+                if (t != null) {
+                    String s = t.toString().trim();
+                    if (s.matches("\\d+")) {
+                        try { found[0] = Integer.parseInt(s); return; }
+                        catch (Throwable ignored) {}
+                    }
+                }
+            }
+            if (name != null && name.contains("badge")
+                    && !name.contains("anchor") && found[0] == 0
+                    && v.getWidth() > 0 && v.getHeight() > 0) {
+                found[0] = -1;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                scanBadge(g.getChildAt(i), depth + 1, found);
+            }
         }
     }
 
