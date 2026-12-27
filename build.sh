@@ -68,7 +68,7 @@ set -e
 cat /tmp/gradle-build.log
 if [ "$GRADLE_RC" -ne 0 ]; then
   # 把失败关键行打成 annotation，仓库外也能从 API/页面看到根因，不用登录看日志
-  EXCERPT=$(grep -m1 -A15 'What went wrong' /tmp/gradle-build.log | head -16)
+  EXCERPT=$( { grep -E '^e: |error:' /tmp/gradle-build.log | head -20; grep -m1 -A15 'What went wrong' /tmp/gradle-build.log | head -16; } )
   ENC=$(printf '%s' "$EXCERPT" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   echo "::error::${ENC}"
   exit "$GRADLE_RC"
