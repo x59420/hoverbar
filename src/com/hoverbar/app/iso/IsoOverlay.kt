@@ -1056,8 +1056,7 @@ private fun GlassSurface(
                             // 高亮格用宿主原生的「实心」版，其余格用原生「线性」版；
                             // 实心版没取到才退回线性版。长按拖动高亮经过的那一格，
                             // 显示的就是它「点击时」的那套图标。图标恒 24dp。
-                            val iconDp = iconDisplayDps.getOrNull(i)
-                    ?.takeIf { it > 0f } ?: iconDisplayDps.getOrNull(index)
+                            val iconDp = iconDisplayDps.getOrNull(index)
                                 ?.takeIf { it > 0f } ?: iconDisplayDp
                             // 收起时格宽只剩约 8dp，Modifier.size 会被父约束
                             // 压到格宽，24dp 图标实际只画约 8dp；
@@ -1165,6 +1164,7 @@ private fun GlassSurface(
                                         .then(
                                             if (revealClip) {
                                                 Modifier.drawWithContent {
+                                                    val contentScope = this
                                                     clipRect(
                                                         left = size.width *
                                                             revealLeft
@@ -1174,7 +1174,7 @@ private fun GlassSurface(
                                                             revealRight
                                                                 .coerceIn(0f, 1f),
                                                         bottom = size.height
-                                                    ) { drawContent() }
+                                                    ) { contentScope.drawContent() }
                                                 }
                                             } else Modifier
                                         )
