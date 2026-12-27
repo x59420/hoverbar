@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
@@ -106,6 +107,17 @@ public final class DewuIcons {
             new HashMap<>();
 
     public static Bitmap selectedIcon(int index, View cell) {
+        return stateIcon(index, cell, true);
+    }
+
+    public static Bitmap lineIcon(int index, View cell) {
+        return stateIcon(index, cell, false);
+    }
+
+    private static Bitmap stateIcon(int index, View cell,
+                                    boolean wantSelected) {
+        int slot = index * 2 + (wantSelected ? 1 : 0);
+        String stateName = wantSelected ? "实心" : "线框";
         if (cell == null) return null;
         List<ImageView> images = new ArrayList<>();
         collect(cell, images, 0);
@@ -135,35 +147,24 @@ public final class DewuIcons {
             }
         }
         if (visible == null) {
-            return fail(index, "没认到可见的 dynamic 图标层",
+            return fail(slot, "没认到可见的 dynamic 图标层",
                     layers.toString(), null, null);
         }
         boolean dark = idName(visible) != null
                 && idName(visible).endsWith("_dynamic_dark");
-        Bitmap visibleBmp = layerBitmap(visible);
-        if (visibleBmp == null || !hasInk(visibleBmp)) {
-            // 动态图还没加载完（drawable 空/空图）：签名变了
-            // （drawable 换了）立刻重试，同签名 3 秒内不重记。
-            return fail(index,
-                    "可见层=" + layerName(visible)
-                            + " 当前图为空（动态图未加载完）",
-                    layers.toString(), visible, hidden);
-        }
-        float visibleInk = inkRatio(visibleBmp);
         int drawableId = System.identityHashCode(visible.getDrawable());
-        // 快路：可见层 drawable 没换（同一张图）时成功直接
-        // 返回缓存、失败 3 秒内不重跑 16 图比对；动态图加载
-        // 完换 drawable 身份变了立刻重判。
+        // 快路在栅格前：可见层 drawable 没换直接回缓存/失败
+        // 冷却，两态每轮刷新不重复栅格+16 图比对拖慢认栏。
         synchronized (CACHE) {
-            Entry e = CACHE.get(index);
+            Entry e = CACHE.get(slot);
             if (e != null && e.fill != null
                     && e.drawableId == drawableId) {
                 return e.fill;
             }
         }
         synchronized (FAIL_SIG) {
-            Integer failed = FAIL_DRAWABLE.get(index);
-            Long at = FAIL_AT.get(index);
+            Integer failed = FAIL_DRAWABLE.get(slot);
+            Long at = FAIL_AT.get(slot);
             if (failed != null && failed.intValue() == drawableId
                     && at != null
                     && SystemClock.uptimeMillis() - at.longValue()
@@ -171,26 +172,38 @@ public final class DewuIcons {
                 return null;
             }
         }
+        Bitmap visibleBmp = layerBitmap(visible);
+        if (visibleBmp == null || !hasInk(visibleBmp)) {
+            return fail(slot,
+                    "可见层=" + layerName(visible)
+                            + " 当前图为空（动态图未加载完）",
+                    layers.toString(), visible, hidden);
+        }
+        float visibleInk = inkRatio(visibleBmp);
         Match match = matchLocal(cell, visibleBmp);
         String hiddenDiag = hiddenDiag(cell, hidden);
         if (match != null && match.diff <= MATCH_MAX_DIFF) {
-            int selId = dark ? match.tab.selDark : match.tab.selLight;
+            int selId = wantSelected
+                    ? (dark ? match.tab.selDark : match.tab.selLight)
+                    : (dark ? match.tab.unselDark
+                            : match.tab.unselLight);
             String key = idName(cell) + "|" + idName(visible) + "|"
-                    + match.tab.name + "|" + (dark ? "深" : "浅")
+                    + match.tab.name + "|" + stateName
+                    + "|" + (dark ? "深" : "浅")
                     + "|" + selId;
             synchronized (CACHE) {
-                Entry e = CACHE.get(index);
+                Entry e = CACHE.get(slot);
                 if (e != null && key.equals(e.key) && e.fill != null) {
                     return e.fill;
                 }
             }
             Bitmap fill = localFill(cell, selId);
             if (fill == null || !hasInk(fill)) {
-                return fail(index,
+                return fail(slot,
                         "可见层=" + layerName(visible) + " 对上本地"
                                 + match.tab.name + match.state
                                 + "（差异=" + pct(match.diff)
-                                + "）但选中图资源 id=0x"
+                                + "）但" + stateName + "图资源 id=0x"
                                 + Integer.toHexString(selId)
                                 + " 取不到（宿主更新 id 漂移）",
                         layers.toString(), visible, hidden);
@@ -200,35 +213,39 @@ public final class DewuIcons {
                 e.key = key;
                 e.fill = fill;
                 e.drawableId = drawableId;
-                CACHE.put(index, e);
+                CACHE.put(slot, e);
             }
-            Glass.logOnce("dewu-fill-" + index + "-" + key,
-                    "得物:实心直取 格" + index
-                            + " 来源=官方包本地选中图（" + match.tab.name
-                            + (dark ? "选中深色" : "选中浅色")
+            Glass.logOnce("dewu-state-" + slot + "-" + key,
+                    "得物:" + stateName + "直取 格" + index
+                            + " 来源=官方包本地" + stateName + "图（"
+                            + match.tab.name
+                            + (dark ? stateName + "深色"
+                                    : stateName + "浅色")
                             + " id=0x" + Integer.toHexString(selId)
                             + "） 可见层=" + layerName(visible)
                             + " 当前态对上本地" + match.state
                             + " 差异=" + pct(match.diff)
                             + " 可见墨迹框=" + inkBox(visibleBmp)
                             + " 墨迹=" + pct(visibleInk)
-                            + " 实心墨迹框=" + inkBox(fill)
+                            + " " + stateName + "墨迹框=" + inkBox(fill)
                             + " 取图=" + fill.getWidth() + "x"
                             + fill.getHeight()
                             + " 隐藏层=" + hiddenDiag
                             + " 格内图层=[" + layers + "]");
             return fill;
         }
-        if (visibleInk >= SOLID_MIN_INK) {
-            // 本地四图对不上但可见层已是实心：活动动态选中
-            // 图，可见层本身就是原生选中图，直接取它。
+        if (wantSelected ? visibleInk >= SOLID_MIN_INK
+                : visibleInk < SOLID_MIN_INK) {
+            // 本地四图对不上但可见层已是所要状态：活动动态图，
+            // 可见层本身就是原生该态图，直接取它。
             Bitmap fill = drawViewScaled(visible);
             if (fill != null && hasInk(fill)) {
-                Glass.logOnce("dewu-fill-visible-" + index + "-"
+                Glass.logOnce("dewu-state-visible-" + slot + "-"
                                 + System.identityHashCode(
                                         visible.getDrawable()),
-                        "得物:实心直取 格" + index
-                                + " 来源=可见层实心直取（本地四图没对上，"
+                        "得物:" + stateName + "直取 格" + index
+                                + " 来源=可见层" + stateName
+                                + "直取（本地四图没对上，"
                                 + "活动动态图） 可见层="
                                 + layerName(visible)
                                 + " 可见墨迹框=" + inkBox(visibleBmp)
@@ -239,13 +256,15 @@ public final class DewuIcons {
                 return fill;
             }
         }
-        return fail(index,
+        return fail(slot,
                 "可见层=" + layerName(visible)
-                        + " 是线框（墨迹=" + pct(visibleInk)
+                        + " 不是所要" + stateName + "（墨迹="
+                        + pct(visibleInk)
                         + "）且本地四图没对上（最佳比对="
                         + matchDiag(match)
                         + "），活动动态未选中图或宿主更新 id 漂移，"
-                        + "实心学不到不冒充，隐藏层=" + hiddenDiag,
+                        + stateName + "学不到不冒充，隐藏层="
+                        + hiddenDiag,
                 layers.toString(), visible, hidden);
     }
 
@@ -316,7 +335,7 @@ public final class DewuIcons {
                 + "|" + why.hashCode();
         long now = SystemClock.uptimeMillis();
         synchronized (FAIL_SIG) {
-            Long at = FAIL_AT.get(index);
+            Long at = FAIL_AT.get(slot);
             if (sig.equals(FAIL_SIG.get(index)) && at != null
                     && now - at.longValue() < 3000L) {
                 return null;
@@ -329,10 +348,9 @@ public final class DewuIcons {
             }
         }
         Glass.warnOnce("dewu-fill-none-" + sig.hashCode(),
-                "得物:实心直取 格" + index + " 没学到：" + why
+                "得物:两态直取 槽" + index + " 没学到：" + why
                         + " 格内图层=[" + layers + "]"
-                        + "（签名变了或 3 秒后重试，拖动暂用线框，"
-                        + "点一下选中捕获/动画帧仍可学到）");
+                        + "（签名变了或 3 秒后重试，不拿错态冒充）");
         return null;
     }
 
@@ -347,22 +365,76 @@ public final class DewuIcons {
         return drawViewScaled(iv);
     }
 
-    /** 本地选中图：长边栅格到显示框 30dp 的 2 倍保比例。 */
+    /** 本地两态图：同一固定画布 252x192，两态尺寸对齐不跳。 */
     private static Bitmap localFill(View cell, int resId) {
         try {
             Drawable dr = cell.getResources().getDrawable(resId,
                     cell.getContext().getTheme());
             if (dr == null) return null;
-            float density = cell.getResources()
-                    .getDisplayMetrics().density;
-            int px = Math.round(60f * density);
-            int iw = Math.max(1, dr.getIntrinsicWidth());
-            int ih = Math.max(1, dr.getIntrinsicHeight());
-            float scale = px / (float) Math.max(iw, ih);
-            return raster(dr, Math.max(1, Math.round(iw * scale)),
-                    Math.max(1, Math.round(ih * scale)));
+            return raster(dr, MATCH_W * 2, MATCH_H * 2);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** 文字两态色：读选中/未选中格原生标签当前色实测。 */
+    public static int[] labelColors(List<View> cells, int selected) {
+        if (cells == null || selected < 0
+                || selected >= cells.size()) return null;
+        Integer sel = labelColor(cells.get(selected));
+        Integer unsel = null;
+        for (int i = 0; i < cells.size(); i++) {
+            if (i == selected) continue;
+            Integer c = labelColor(cells.get(i));
+            if (c != null) { unsel = c; break; }
+        }
+        if (sel == null || unsel == null
+                || sel.intValue() == unsel.intValue()) {
+            Glass.logOnce("dewu-label-colors-none",
+                    "得物:文字两态色没读到不同色 选中="
+                            + sel + " 未选中=" + unsel
+                            + "，不假推");
+            return null;
+        }
+        Glass.logOnce("dewu-label-colors-" + sel + "-" + unsel,
+                "得物:文字两态色实测 选中=0x"
+                        + Integer.toHexString(sel)
+                        + " 未选中=0x"
+                        + Integer.toHexString(unsel));
+        return new int[]{sel, unsel};
+    }
+
+    private static Integer labelColor(View cell) {
+        List<TextView> texts = new ArrayList<>();
+        collectTexts(cell, texts, 0);
+        for (TextView tv : texts) {
+            CharSequence t = tv.getText();
+            if (t == null || t.length() == 0 || t.length() > 6) {
+                continue;
+            }
+            String id = idName(tv);
+            if (id != null && (id.contains("badge")
+                    || id.contains("count"))) continue;
+            boolean digits = true;
+            for (int i = 0; i < t.length(); i++) {
+                if (!Character.isDigit(t.charAt(i))
+                        && t.charAt(i) != '+') digits = false;
+            }
+            if (digits) continue;
+            return tv.getCurrentTextColor();
+        }
+        return null;
+    }
+
+    private static void collectTexts(View v, List<TextView> out,
+                                     int depth) {
+        if (v == null || depth > 6) return;
+        if (v instanceof TextView) out.add((TextView) v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectTexts(g.getChildAt(i), out, depth + 1);
+            }
         }
     }
 

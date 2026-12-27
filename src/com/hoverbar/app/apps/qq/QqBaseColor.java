@@ -13,11 +13,16 @@ import java.util.WeakHashMap;
 
 /**
  * QQ底色：压透明，不动高度、不动内容位置。
- * 旧扫描证据（aurora-dock QqDockController/QqSweep）：底色层无具名 id/类名，
- * 靠几何清扫——包住底栏的祖先容器、整宽裸兄弟色带、导航栏占位层，
- * 切页宿主会把导航栏底色写回。官方包 QQ 9.5.0 核对：classes4.dex 有
- * QQTabLayout 锚点类，底色层仍无具名证据。故本家具名层无从优先，
- * 按祖先链/整宽兄弟色带清，日志打出父链名字，下次日志能定真层。
+ * 旧扫描版真层（aurora-dock QqDockController 头注释+findBlur/
+ * maskLayer）：DragFrameLayout 里 ViewPager2 内容、
+ * QQBlurViewWrapper 底栏下面那层原生模糊底（底栏兄弟层）、
+ * QQTabLayout 底栏本体；老办法 findBlur 按类名在父容器
+ * 兄弟里认、maskLayer 整层 alpha 归零。现行兄弟清扫跳过
+ * 带子层的容器、复查只验父链不验兄弟，模糊底漏清漏验，
+ * 日志报干净画面实色带还在（山口 2026-12-28 01:40
+ * 真机截图：底色未去除）。本家按老办法认兄弟模糊底
+ * alpha 归零，复查把它的位置/尺寸/alpha 写进日志，
+ * alpha 没归零不报去净。祖先链/整宽裸兄弟色带照旧清。
  * 认栏锚点 QQTabLayout 不动，只补去底色。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
@@ -26,7 +31,7 @@ import java.util.WeakHashMap;
  */
 public final class QqBaseColor {
     private QqBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); View blur; float blurOrigAlpha=1f; boolean blurSaved; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -39,7 +44,13 @@ public final class QqBaseColor {
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            if (st.blur != null && st.blurSaved) {
+                try { st.blur.setAlpha(st.blurOrigAlpha); }
+                catch (Throwable ignored) {}
+            }
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -57,15 +68,20 @@ public final class QqBaseColor {
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
+                + " 模糊底=" + blurDesc(bar, st)
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " " + truth;
         // 同一份实测判：父链/窗口还在画的层为空且内容铺到屏底才算去净，
         // 不再二次量（两次量之间宿主写回会让日志自相矛盾）。
+        boolean blurClean = st.blur == null || st.blur.getAlpha() <= 0.01f;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
+                && blurClean
                 && truth.endsWith("还在画的层=无") && gap>=0 && gap<=2) {
             Glass.log("QQ:底色复查 " + detail);
         } else {
             Glass.warn("QQ:底色复查没去净 " + detail
+                    + (!blurClean ? " 原因=QQBlurViewWrapper模糊底alpha="
+                            + st.blur.getAlpha() + "还在画" : "")
                     + (gap>2 ? " 原因=内容底未到屏底露出"+gap+"px" : ""));
         }
     }
@@ -125,6 +141,41 @@ public final class QqBaseColor {
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
         ancestors(bar, decor, st);
         siblings(bar, st, 1.5f);
+        blurSibling(bar, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+    // 老扫描版 findBlur+maskLayer：父容器兄弟里按类名认
+    // QQBlurViewWrapper 原生模糊底，整层 alpha 归零
+    // （它靠子层/自绘画模糊，只清背景清不掉）。原 alpha
+    // 记账拆除还原；每轮复查重压，宿主切页写回当轮压回。
+    private static void blurSibling(View bar, State st) {
+        Object p = bar.getParent();
+        if (!(p instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) p;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c == null || c == bar) continue;
+            if (!c.getClass().getName().contains("QQBlurViewWrapper")) continue;
+            if (st.blur != c) {
+                st.blur = c;
+                st.blurOrigAlpha = c.getAlpha();
+                st.blurSaved = true;
+            }
+            press(bar, c, st);
+            if (c.getAlpha() > 0.01f) c.setAlpha(0f);
+        }
+    }
+    private static String blurDesc(View bar, State st) {
+        // 复查当刻再认一遍：认不到如实写没认到，不报干净假话。
+        if (st.blur == null) blurSibling(bar, st);
+        View b = st.blur;
+        if (b == null) return "父容器兄弟里没认到QQBlurViewWrapper";
+        int[] loc = new int[2];
+        try { b.getLocationOnScreen(loc); } catch (Throwable ignored) {}
+        return simple(b) + " @" + loc[0] + "," + loc[1] + " "
+                + b.getWidth() + "x" + b.getHeight()
+                + " alpha=" + b.getAlpha()
+                + " 背景=" + (b.getBackground()==null?"已清":"还在")
+                + " vis=" + b.getVisibility();
     }
 }

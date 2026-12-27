@@ -15,11 +15,28 @@ import java.util.WeakHashMap;
  * 旧版明确不清父层 MainFrameContainerView（整页容器，摘了闪烁露白），只清栏自身前景/tint、分隔线 alpha 压零、主内容 FrameLayout 铺满盖父层底。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
+ * 领券页一直闪（山口 2026-12-28 02:03 真机，假设标明：01:27
+ * 日志只有 Muse 一家，拼多多不在内，本批靠代码判）：格子
+ * setSelected 不分真假每次都回调本家，领券 RN 页渲染/动画
+ * 连环触发就把 60 帧复查一遍遍重启，apply 每帧重写分隔线
+ * alpha/前景/tint、重拉主内容高度，和宿主布局写回逐帧抢
+ * 同一属性，画面就是一直闪。断环只在本家：同选中格复查
+ * 进行中/刚结束不重启；同一层只写一次，宿主写回只记打架
+ * 次数不逐帧抢回；真切格才清已写登记重新复查。底色已
+ * 去除的清法本身不动。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class PddBaseColor {
     private PddBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State {
+        int generation; int cleared; String note="";
+        int lastSelected = -1; boolean running; long lastFinishMs;
+        int triggers; int skips; int fights;
+        final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        final java.util.Set<View> stretched=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        final java.util.Set<View> pressed=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        final java.util.Set<View> fightLogged=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+    }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -27,8 +44,25 @@ public final class PddBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.seen.clear();
-        recheck(bar, decor, selected, st, ++st.generation, 60);
+        synchronized (st) {
+            st.triggers++;
+            boolean sameSelected = selected == st.lastSelected;
+            long now = android.os.SystemClock.uptimeMillis();
+            // 同选中格连环触发（领券页 setSelected 刷屏）不重启
+            // 60 帧复查：进行中让它跑完，刚结束 3 秒内直接跳过。
+            if (sameSelected && (st.running || now - st.lastFinishMs < 3000L)) {
+                st.skips++;
+                return;
+            }
+            if (!sameSelected) {
+                // 真切格才清已写登记，新页的层重新清/拉一遍。
+                st.stretched.clear(); st.pressed.clear(); st.fightLogged.clear();
+            }
+            st.lastSelected = selected;
+            st.running = true;
+            st.cleared = 0; st.note = ""; st.seen.clear();
+            recheck(bar, decor, selected, st, ++st.generation, 60);
+        }
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
@@ -36,9 +70,19 @@ public final class PddBaseColor {
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
-        if (gen != st.generation || !bar.isAttachedToWindow()) return;
+        if (gen != st.generation || !bar.isAttachedToWindow()) {
+            synchronized (st) { if (gen == st.generation) st.running = false; }
+            return;
+        }
         try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
-        if (left <= 1) { logTruth(bar, selected, st); return; }
+        if (left <= 1) {
+            synchronized (st) {
+                st.running = false;
+                st.lastFinishMs = android.os.SystemClock.uptimeMillis();
+            }
+            logTruth(bar, selected, st);
+            return;
+        }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {
@@ -50,6 +94,8 @@ public final class PddBaseColor {
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
+                + " 复查触发=" + st.triggers + "次 同格跳过=" + st.skips
+                + "次 宿主写回打架=" + st.fights + "次(只记不抢)"
                 + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
                 && onlyFullscreenAncestorsDrawn(bar, truth)) {
@@ -92,10 +138,21 @@ public final class PddBaseColor {
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
-        try{ v.setForeground(null); }catch(Throwable ignored){}
-        try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
+        // 只在真有值时写：每帧无条件写 null 也会 invalidate，
+        // 和宿主动画叠在一起就是闪。
+        try{ if (v.getForeground() != null) v.setForeground(null); }catch(Throwable ignored){}
+        try{ if (v.getBackgroundTintList() != null) v.setBackgroundTintList(null); }catch(Throwable ignored){}
         if(ok && st.seen.add(v)) st.cleared++;
         return ok;
+    }
+    private static void noteFight(View v, State st, String what) {
+        st.fights++;
+        if (st.fightLogged.add(v)) {
+            Glass.warnOnce("pdd-base-fight-" + simple(v),
+                    "拼多多:底色复查宿主写回打架 层=" + simple(v)
+                    + (idName(v) == null ? "" : "#" + idName(v))
+                    + " " + what + "，本家只记不逐帧抢回，防领券页闪");
+        }
     }
     private static String chain(View bar){
         StringBuilder sb=new StringBuilder(); View cur=bar;
@@ -120,7 +177,14 @@ public final class PddBaseColor {
                 if (c.getClass() == View.class && c.getHeight() > 0
                         && c.getHeight() <= (int) (3 * density)
                         && g.getWidth() > 0 && c.getWidth() >= g.getWidth() * 0.9f) {
-                    press(bar, c, st);
+                    if (st.pressed.contains(c)) {
+                        // 已压过宿主又写回：记打架，不逐帧抢。
+                        if (c.getAlpha() > 0.01f || c.getBackground() != null) {
+                            noteFight(c, st, "分隔线alpha/背景被写回");
+                        }
+                        continue;
+                    }
+                    if (press(bar, c, st)) st.pressed.add(c);
                     if (c.getAlpha() > 0.01f) c.setAlpha(0f);
                     continue;
                 }
@@ -128,7 +192,24 @@ public final class PddBaseColor {
                 if (c instanceof android.widget.FrameLayout
                         && g.getWidth() > 0 && c.getWidth() >= g.getWidth() * 0.95f
                         && g.getHeight() > 0 && c.getHeight() >= g.getHeight() * 0.7f) {
-                    UnifiedDock.stretchToParentBottomExternal(bar, c);
+                    if (st.stretched.contains(c)) {
+                        // 已拉满宿主又改回高度/内边距/边距：记打架，
+                        // 不逐帧重拉，防主内容高度来回跳闪。
+                        ViewGroup.LayoutParams lp = c.getLayoutParams();
+                        boolean reset = c.getPaddingBottom() > 0
+                                || (lp != null && lp.height
+                                        != ViewGroup.LayoutParams.MATCH_PARENT)
+                                || (lp instanceof ViewGroup.MarginLayoutParams
+                                        && ((ViewGroup.MarginLayoutParams) lp)
+                                                .bottomMargin != 0);
+                        if (reset) noteFight(c, st, "主内容高度/内边距被写回");
+                        continue;
+                    }
+                    // 拉成功才登记：早期帧几何为 0 拉不动，下一帧重试，
+                    // 登记早了底条就没人拉了。
+                    if (UnifiedDock.stretchToParentBottomExternal(bar, c)) {
+                        st.stretched.add(c);
+                    }
                 }
             }
         }

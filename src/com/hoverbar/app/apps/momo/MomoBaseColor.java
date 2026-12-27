@@ -23,6 +23,17 @@ import java.util.WeakHashMap;
  * 导航栏非透明才重压、连续稳定 12 帧就停复查（写入钩子已登记
  * 拦截写回，不靠逐帧重清）。
  * 每页实测一行日志（包装背景/导航栏），说真话。
+ * 底色未去除（山口 2026-12-28 02:29 真机）：包装层/分隔线/
+ * decor 压透明后内容底停 2587/2772，露出 185px 透明窗就是
+ * Dock 后底色带（23:58 日志实测，包装层 maintab_bottom_container
+ * @0,2587 1280x185、父层 draggable_content 整屏）。老扫描版
+ * 陌陌让位是内容 sibling 负 bottomMargin 铺到屏底
+ * （MomoDockController.takeOverBandLegacy），干净重写只压
+ * 透明没铺。改只陌陌 paveContent：包装层父层里认整宽内容
+ * 层（直兄弟或其内最大滚动层），负下边距穿露出条到屏底、
+ * 下内边距补露出量保末项原生位、祖先 clip 打开；只写一次
+ * 稳定值不逐帧抢（底色闪前例），拆除还原记账；认不到如实
+ * 记日志不涂页色冒充。
  * 原值记在 UnifiedDock 账上，拆除时统一还原。
  */
 public final class MomoBaseColor {
@@ -38,6 +49,8 @@ public final class MomoBaseColor {
         final java.util.Set<View> seen =
                 Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
         final StringBuilder names = new StringBuilder();
+        String paveNote = "";
+        final Map<View, int[]> paveSaved = new WeakHashMap<>();
     }
 
     private static String layerName(View v) {
@@ -77,7 +90,36 @@ public final class MomoBaseColor {
 
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) { st.generation++; restorePave(st); }
+    }
+
+    private static void restorePave(State st) {
+        for (Map.Entry<View, int[]> e : st.paveSaved.entrySet()) {
+            View v = e.getKey();
+            int[] orig = e.getValue();
+            try {
+                if (orig[0] != Integer.MIN_VALUE
+                        && v.getLayoutParams()
+                                instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp =
+                            (ViewGroup.MarginLayoutParams)
+                                    v.getLayoutParams();
+                    if (mlp.bottomMargin != orig[0]) {
+                        mlp.bottomMargin = orig[0];
+                        v.setLayoutParams(mlp);
+                    }
+                }
+                if (orig[1] >= 0 && v.getPaddingBottom() != orig[1]) {
+                    v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                            v.getPaddingRight(), orig[1]);
+                }
+                if (orig[2] >= 0 && v instanceof ViewGroup) {
+                    ((ViewGroup) v).setClipChildren(orig[2] == 1);
+                    ((ViewGroup) v).setClipToPadding(orig[3] == 1);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.paveSaved.clear();
     }
 
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -138,6 +180,7 @@ public final class MomoBaseColor {
             if (decor != null && decor.getBackground() != null) {
                 clean = false;
             }
+            if (!paveContent(bar, decor, state)) clean = false;
             // 导航栏非透明才重压（宿主切页写回白 0xffffffff 实测），
             // 已透明不逐帧碰窗口标志/系统 UI 可见性。
             int nav = navColor(bar);
@@ -150,6 +193,168 @@ public final class MomoBaseColor {
             clean = false;
         }
         return clean;
+    }
+
+    /**
+     * 内容铺底：包装层父层（draggable_content）里认整宽内容
+     * 层，负下边距到屏底。返回露出条是否已铺满。
+     */
+    private static boolean paveContent(View bar, ViewGroup decor,
+                                       State state) {
+        try {
+            Object po = bar.getParent();
+            View wrapper = po instanceof View ? (View) po : null;
+            if (wrapper == null
+                    || !(wrapper.getParent() instanceof ViewGroup)) {
+                state.paveNote = "铺底=没认到包装层父层";
+                return false;
+            }
+            ViewGroup host = (ViewGroup) wrapper.getParent();
+            int[] dloc = new int[2];
+            decor.getLocationInWindow(dloc);
+            int decorBottom = dloc[1] + decor.getHeight();
+            int barH = Math.max(wrapper.getHeight(), bar.getHeight());
+            View content = null;
+            int contentBottom = -1;
+            for (int i = 0; i < host.getChildCount(); i++) {
+                View c = host.getChildAt(i);
+                if (c == null || c == wrapper
+                        || c.getVisibility() != View.VISIBLE) continue;
+                if (host.getWidth() > 0
+                        && c.getWidth() < host.getWidth() * 0.8f) {
+                    continue;
+                }
+                int[] loc = new int[2];
+                c.getLocationInWindow(loc);
+                int bottom = loc[1] + c.getHeight();
+                if (bottom <= decorBottom
+                        && decorBottom - bottom <= barH * 2
+                        && c.getHeight() > decor.getHeight() * 0.25f
+                        && (content == null
+                                || c.getHeight() > content.getHeight())) {
+                    content = c;
+                    contentBottom = bottom;
+                }
+            }
+            if (content == null) {
+                state.paveNote = "铺底=父层里没认到整宽内容层 父层="
+                        + layerName(host);
+                return false;
+            }
+            int gap = decorBottom - contentBottom;
+            if (gap <= 2) {
+                state.paveNote = "铺底=内容底已到屏底 内容="
+                        + layerName(content) + " 底=" + contentBottom
+                        + "/" + decorBottom;
+                return true;
+            }
+            // 内容层内有贴底滚动层就铺滚动层（末项保原生位），
+            // 没有就铺内容层本身。
+            View target = largestScroll(content, decor.getWidth(),
+                    decor.getHeight(), 0);
+            if (target != null) {
+                int[] loc = new int[2];
+                target.getLocationInWindow(loc);
+                int tb = loc[1] + target.getHeight();
+                if (contentBottom - tb > barH) target = null;
+                else gap = decorBottom - tb;
+            }
+            if (target == null) target = content;
+            if (gap <= 2) {
+                state.paveNote = "铺底=滚动层底已到屏底 层="
+                        + layerName(target);
+                return true;
+            }
+            if (!(target.getLayoutParams()
+                    instanceof ViewGroup.MarginLayoutParams)) {
+                state.paveNote = "铺底=内容层无边距参数 层="
+                        + layerName(target);
+                return false;
+            }
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams)
+                            target.getLayoutParams();
+            int[] orig = state.paveSaved.get(target);
+            if (orig == null) {
+                orig = new int[]{mlp.bottomMargin,
+                        target.getPaddingBottom(), -1, -1};
+                state.paveSaved.put(target, orig);
+            }
+            int wantMargin = orig[0] - gap;
+            if (mlp.bottomMargin != wantMargin) {
+                mlp.bottomMargin = wantMargin;
+                target.setLayoutParams(mlp);
+            }
+            int wantPad = orig[1] + gap;
+            if (target.getPaddingBottom() != wantPad) {
+                target.setPadding(target.getPaddingLeft(),
+                        target.getPaddingTop(),
+                        target.getPaddingRight(), wantPad);
+            }
+            View cur = target;
+            for (int i = 0; i < 10; i++) {
+                Object p = cur.getParent();
+                if (!(p instanceof ViewGroup)) break;
+                ViewGroup parent = (ViewGroup) p;
+                int[] porig = state.paveSaved.get(parent);
+                if (porig == null) {
+                    porig = new int[]{Integer.MIN_VALUE, -1,
+                            parent.getClipChildren() ? 1 : 0,
+                            parent.getClipToPadding() ? 1 : 0};
+                    state.paveSaved.put(parent, porig);
+                }
+                if (parent.getClipChildren()) {
+                    parent.setClipChildren(false);
+                }
+                if (parent.getClipToPadding()) {
+                    parent.setClipToPadding(false);
+                }
+                if (parent == decor) break;
+                cur = parent;
+            }
+            if (target instanceof ViewGroup
+                    && ((ViewGroup) target).getClipToPadding()) {
+                ((ViewGroup) target).setClipToPadding(false);
+            }
+            state.paveNote = "铺底=层" + layerName(target)
+                    + " " + target.getWidth() + "x"
+                    + target.getHeight() + " 露出" + gap
+                    + "px 负边距+内边距补回";
+            return true;
+        } catch (Throwable t) {
+            state.paveNote = "铺底=异常" + t;
+            return false;
+        }
+    }
+
+    private static View largestScroll(View v, int decorW,
+                                      int decorH, int depth) {
+        if (depth > 8 || v.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        View best = null;
+        String cn = v.getClass().getName();
+        if ((cn.contains("RecyclerView")
+                || cn.contains("NestedScrollView")
+                || cn.contains("ScrollView")
+                || cn.contains("ListView")
+                || cn.contains("GridView"))
+                && v.getWidth() >= decorW * 0.8f
+                && v.getHeight() >= decorH * 0.25f) {
+            best = v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = largestScroll(g.getChildAt(i), decorW,
+                        decorH, depth + 1);
+                if (hit != null && (best == null
+                        || hit.getHeight() > best.getHeight())) {
+                    best = hit;
+                }
+            }
+        }
+        return best;
     }
 
     private static int navColor(View bar) {
@@ -193,7 +398,7 @@ public final class MomoBaseColor {
                     + " 本次实际清=" + state.actualClears + "次"
                     + " 稳定帧=" + state.stableFrames
                     + " 本次清唯一层=" + state.cleared + "层["
-                    + state.names + "] "
+                    + state.names + "] " + state.paveNote + " "
                     + truth;
             if (wrapperClear && navClear && bar.getAlpha() <= 0.01f
                     && truth.endsWith("还在画的层=无")
@@ -203,7 +408,7 @@ public final class MomoBaseColor {
                 Glass.warn("陌陌:底色复查没去净 " + detail
                         + (gap > 2 ? " 原因=真层已清但内容底未到屏底露出"
                                 + gap + "px，露出条为透明窗，"
-                                + "不铺底不改内容位置" : ""));
+                                + "铺底明细见上" : ""));
             }
         } catch (Throwable ignored) {}
     }

@@ -45,6 +45,17 @@ import java.util.WeakHashMap;
  * 重复 press（背景写入钩子已拦宿主写回）。
  * 日志只报实测：外壳 alpha、两图层 drawable/alpha、父链、
  * 导航栏色、原生栏背景/alpha。
+ *
+ * 内容铺底（老扫描版 XianyuChrome.apply/releaseXy 位置名称
+ * 代码）：真页面容器是外壳兄弟 id_pager
+ * （MainNavigateTabViewPager），页面根把底栏高度 reserve
+ * （indicator_item_container 高）当下边距/下内边距留着，
+ * 只压外壳像素、内容停在栏上沿，Dock 后面透出窗口色就是
+ * 底色未去除（山口 2026-12-28 真机）。老办法 pager 子树
+ * 限深 3：下边距=reserve 归零、下内边距=reserve 归零、
+ * 消息页 FlutterSplashView 视口下边距=-reserve、首页
+ * home_container/home_swipe_refresh 边界在系统栏高度内
+ * 延到屏底。原值记账、拆除还原，内容位置原生、只延边界。
  */
 public final class XianyuBaseColor {
     private XianyuBaseColor() {}
@@ -69,6 +80,12 @@ public final class XianyuBaseColor {
         /** 摘掉的 src 原图/原 alpha，拆除时还原。 */
         final Map<ImageView, Drawable> savedSrc = new WeakHashMap<>();
         final Map<View, Float> savedAlpha = new WeakHashMap<>();
+        View pager;
+        int reserve;
+        int released;
+        String pagerDesc = "id_pager=没找到";
+        final Map<View, Integer> savedMargin = new WeakHashMap<>();
+        final Map<View, Integer> savedPadding = new WeakHashMap<>();
     }
 
     private static final Map<View, State> STATES =
@@ -107,6 +124,26 @@ public final class XianyuBaseColor {
         }
         st.savedSrc.clear();
         st.savedAlpha.clear();
+        // 还原内容铺底改过的下边距/下内边距。
+        for (Map.Entry<View, Integer> e : st.savedMargin.entrySet()) {
+            try {
+                ViewGroup.LayoutParams lp = e.getKey().getLayoutParams();
+                if (lp instanceof ViewGroup.MarginLayoutParams) {
+                    ((ViewGroup.MarginLayoutParams) lp).bottomMargin =
+                            e.getValue();
+                    e.getKey().setLayoutParams(lp);
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (Map.Entry<View, Integer> e : st.savedPadding.entrySet()) {
+            try {
+                View v = e.getKey();
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                        v.getPaddingRight(), e.getValue());
+            } catch (Throwable ignored) {}
+        }
+        st.savedMargin.clear();
+        st.savedPadding.clear();
     }
 
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -151,11 +188,13 @@ public final class XianyuBaseColor {
                 + " 原生栏背景=" + (bar.getBackground() == null ? "已清" : "还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav == 0 ? "透明" : "未透明(0x" + Integer.toHexString(nav) + ")")
+                + " " + st.pagerDesc
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
         if (bar.getBackground() == null && bar.getAlpha() <= 0.01f && nav == 0
                 && st.shell != null && st.shell.getAlpha() <= 0.01f
                 && imageCleared(st.bgImage) && shadowsClean
+                && st.pager != null
                 && UnifiedDock.ancestorWindowCleanExternal(bar)) {
             Glass.log("闲鱼:底色复查 " + detail);
         } else {
@@ -354,6 +393,133 @@ public final class XianyuBaseColor {
         }
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
+        releasePager(bar, decor, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+
+    /** 老扫描版 releaseXy：pager 子树限深 3 放 reserve 占位。 */
+    private static void releasePager(View bar, ViewGroup decor, State st) {
+        if (st.pager == null || !st.pager.isAttachedToWindow()) {
+            // id_pager 是外壳兄弟：从外壳父层子树找，不扫 decor 全树。
+            View root = st.shell != null
+                    && st.shell.getParent() instanceof View
+                    ? (View) st.shell.getParent() : decor;
+            st.pager = findByIdName(root, "id_pager", new int[]{400});
+        }
+        if (st.pager == null) {
+            st.pagerDesc = "id_pager=没找到(内容没铺底,不报去净)";
+            return;
+        }
+        View container = st.shell == null ? null
+                : findByIdName(st.shell, "indicator_item_container",
+                        new int[]{200});
+        int reserve = container != null && container.getHeight() > 0
+                ? container.getHeight() : barH(bar);
+        st.reserve = reserve;
+        st.released = 0;
+        View rootView = bar.getRootView();
+        int[] rootLoc = new int[2];
+        rootView.getLocationInWindow(rootLoc);
+        int screenBottom = rootLoc[1] + rootView.getHeight();
+        int gestureReserve = 0;
+        try {
+            android.view.WindowInsets wi = st.pager.getRootWindowInsets();
+            if (wi != null && android.os.Build.VERSION.SDK_INT >= 30) {
+                gestureReserve = wi.getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.navigationBars()).bottom;
+            }
+        } catch (Throwable ignored) {}
+        releaseXy(st.pager, 0, reserve, screenBottom, gestureReserve, st);
+        int[] loc = new int[2];
+        st.pager.getLocationInWindow(loc);
+        st.pagerDesc = "id_pager=" + simple(st.pager) + " "
+                + st.pager.getWidth() + "x" + st.pager.getHeight()
+                + "@" + loc[1] + " 底=" + (loc[1] + st.pager.getHeight())
+                + " 屏底=" + screenBottom + " reserve=" + reserve
+                + " 放占位层=" + st.released;
+    }
+
+    private static void releaseXy(View view, int depth, int reserve,
+            int screenBottom, int gestureReserve, State st) {
+        if (view == null || reserve <= 0) return;
+        ViewGroup.LayoutParams lp0 = view.getLayoutParams();
+        ViewGroup.MarginLayoutParams lp =
+                lp0 instanceof ViewGroup.MarginLayoutParams
+                        ? (ViewGroup.MarginLayoutParams) lp0 : null;
+        // 消息页 Flutter 视口往下拉一个底栏高度。
+        if (depth == 1 && lp != null
+                && view.getClass().getName().equals(
+                        "io.flutter.embedding.android.FlutterSplashView")
+                && lp.height == ViewGroup.LayoutParams.MATCH_PARENT
+                && lp.bottomMargin != -reserve) {
+            saveMargin(view, lp, st);
+            lp.bottomMargin = -reserve;
+            view.setLayoutParams(lp);
+            st.released++;
+        }
+        // 页面根把 reserve 当下内边距留着。
+        if (depth == 1 && Math.abs(view.getPaddingBottom() - reserve) <= 2
+                && view.getPaddingBottom() != 0) {
+            Object par = view.getParent();
+            if (par instanceof View && ((View) par).getWidth() > 0
+                    && view.getWidth() >= ((View) par).getWidth() * 0.9f) {
+                if (!st.savedPadding.containsKey(view)) {
+                    st.savedPadding.put(view, view.getPaddingBottom());
+                }
+                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(),
+                        view.getPaddingRight(), 0);
+                st.released++;
+            }
+        }
+        if (depth > 0 && lp != null
+                && lp.height == ViewGroup.LayoutParams.MATCH_PARENT
+                && Math.abs(lp.bottomMargin - reserve) <= 2
+                && lp.bottomMargin != 0) {
+            Object par = view.getParent();
+            if (par instanceof View && ((View) par).getWidth() > 0
+                    && view.getWidth() >= ((View) par).getWidth() * 0.9f) {
+                saveMargin(view, lp, st);
+                lp.bottomMargin = 0;
+                view.setLayoutParams(lp);
+                st.released++;
+            }
+        }
+        // 首页列表边界在系统栏高度内延到屏底。
+        String id = idName(view);
+        boolean homeBoundary = "home_container".equals(id)
+                || "home_swipe_refresh".equals(id);
+        Object homeParent = view.getParent();
+        boolean homeFullWidth = homeParent instanceof View
+                && ((View) homeParent).getWidth() > 0
+                && view.getWidth() >= ((View) homeParent).getWidth() * 0.9f;
+        if (homeBoundary && homeFullWidth && lp != null
+                && gestureReserve > 0 && view.isLaidOut()
+                && lp.height == ViewGroup.LayoutParams.MATCH_PARENT) {
+            int[] loc = new int[2];
+            view.getLocationInWindow(loc);
+            int baseBottom = loc[1] + view.getHeight() + lp.bottomMargin;
+            int gap = screenBottom - baseBottom;
+            if (gap >= 1 && gap <= gestureReserve
+                    && lp.bottomMargin != -gap) {
+                saveMargin(view, lp, st);
+                lp.bottomMargin = -gap;
+                view.setLayoutParams(lp);
+                st.released++;
+            }
+        }
+        if (view instanceof ViewGroup && depth < 3) {
+            ViewGroup g = (ViewGroup) view;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                releaseXy(g.getChildAt(i), depth + 1, reserve,
+                        screenBottom, gestureReserve, st);
+            }
+        }
+    }
+
+    private static void saveMargin(View view,
+            ViewGroup.MarginLayoutParams lp, State st) {
+        if (!st.savedMargin.containsKey(view)) {
+            st.savedMargin.put(view, lp.bottomMargin);
+        }
     }
 }

@@ -72,6 +72,16 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public boolean fillRevealByCapsuleClip() {
         return true;
     }
+    // 文字不跟手（山口 2026-12-28 01:55 真机）：图标已按
+    // 胶囊盖住区间裁剪一截截露，文字旧口径覆盖过半才
+    // 硬切选中色，胶囊照到图标文字还停未选中色。开共用
+    // 开关 labelRevealByCapsuleClip（默认关、只淘宝开，
+    // 微信/QQ/支付宝/闲鱼同开关各自开，其它家不变）：
+    // 文字未选中色打底、选中色只画胶囊盖住的那截，和
+    // 图标同一区间同步露。
+    @Override public boolean labelRevealByCapsuleClip() {
+        return true;
+    }
     // 胶囊不折射取样内容，只淘宝关（默认开，其它家
     // 不变）：取样行图标/文字经胶囊透镜折射再画一遍，
     // 和主层原位图标错位叠加是重影的第二层（丝目/陌陌

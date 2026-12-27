@@ -21,7 +21,8 @@ import java.util.WeakHashMap;
  */
 public final class TaobaoBaseColor {
     private TaobaoBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder();
+        final Map<View,int[]> paveSaved=new WeakHashMap<View,int[]>(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -34,7 +35,35 @@ public final class TaobaoBaseColor {
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) { st.generation++; restorePave(st); }
+    }
+    // 铺底记账还原：边距/内边距/clip 原值，拆除和进视频格时还回去。
+    private static void restorePave(State st) {
+        for (Map.Entry<View,int[]> e : st.paveSaved.entrySet()) {
+            View v = e.getKey(); int[] orig = e.getValue();
+            try {
+                if (orig[0] != Integer.MIN_VALUE
+                        && v.getLayoutParams()
+                                instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp =
+                            (ViewGroup.MarginLayoutParams)
+                                    v.getLayoutParams();
+                    if (mlp.bottomMargin != orig[0]) {
+                        mlp.bottomMargin = orig[0];
+                        v.setLayoutParams(mlp);
+                    }
+                }
+                if (orig[1] >= 0 && v.getPaddingBottom() != orig[1]) {
+                    v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                            v.getPaddingRight(), orig[1]);
+                }
+                if (orig[2] >= 0 && v instanceof ViewGroup) {
+                    ((ViewGroup) v).setClipChildren(orig[2] == 1);
+                    ((ViewGroup) v).setClipToPadding(orig[3] == 1);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.paveSaved.clear();
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -59,8 +88,8 @@ public final class TaobaoBaseColor {
             Glass.log("淘宝:底色复查 " + detail);
         } else {
             Glass.warn("淘宝:底色复查没去净 " + detail
-                    + (gap>2 ? " 原因=真层已清但内容底未到屏底露出"+gap
-                            +"px，露出条为透明窗，不铺底不改内容位置" : ""));
+                    + (gap>2 ? " 原因=内容底未到屏底露出"+gap
+                            +"px，露出条为透明窗，铺底没铺上见铺底明细" : ""));
         }
     }
 
@@ -135,6 +164,185 @@ public final class TaobaoBaseColor {
         if (bar instanceof ViewGroup) namedLayers(bar, (ViewGroup) bar, st, 0);
         ancestors(bar, decor, st);
         siblings(bar, st, 3.2f);
+        paveContent(bar, decor, selected, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+
+    // 底色未去除（山口 2026-12-28 01:57 真机截图：我的淘宝
+    // 页 Dock 后黑带、内容停 Dock 上方）：真层
+    // uik_navigation_tab_background@2616 1280x156 和祖先色
+    // 带压透明后，内容容器 tbTabFragment 底停 2616/2772，
+    // 露出 156px 透明窗透窗口黑。老扫描版淘宝内容铺底是
+    // 给内容负 bottomMargin 铺到屏底（TaobaoDockController
+    // takeOverBand），干净重写只压透明没铺。改只淘宝：认
+    // tbTabFragment 内最大整宽滚动层，负下边距穿过露出条
+    // 到屏底、下内边距补露出量保末项原生位、祖先 clip
+    // 打开免裁；底栏外控件（结算栏/悬浮钮）不在滚动层里
+    // 不动。视频格不铺（收圆+控件原生位），进视频还原。
+    // 认不到滚动层如实记日志不猜、不涂页色冒充。
+    private static void paveContent(View bar, ViewGroup decor,
+                                    int selected, State st) {
+        if (selected == 1) {
+            if (!st.paveSaved.isEmpty()) restorePave(st);
+            st.note = "铺底=视频格不铺保控件原生位";
+            return;
+        }
+        View content = findContent(bar);
+        if (content == null) {
+            st.note = "铺底=没认到tbTabFragment";
+            return;
+        }
+        int[] cloc = new int[2];
+        int[] dloc = new int[2];
+        content.getLocationInWindow(cloc);
+        decor.getLocationInWindow(dloc);
+        int contentBottom = cloc[1] + content.getHeight();
+        int decorBottom = dloc[1] + decor.getHeight();
+        int gap = decorBottom - contentBottom;
+        if (gap <= 2) {
+            st.note = "铺底=内容底已到屏底 内容=" + simple(content)
+                    + "#" + idName(content) + " 底=" + contentBottom
+                    + "/" + decorBottom;
+            return;
+        }
+        if (gap > barH(bar) * 2) {
+            st.note = "铺底=露出" + gap + "px过大不铺 内容底="
+                    + contentBottom + "/" + decorBottom;
+            return;
+        }
+        View scroll = largestScroll(content, decor.getWidth(),
+                decor.getHeight(), 0);
+        if (scroll == null) {
+            st.note = "铺底=tbTabFragment内没认到整宽滚动层 露出"
+                    + gap + "px";
+            return;
+        }
+        int[] sloc = new int[2];
+        scroll.getLocationInWindow(sloc);
+        int scrollBottom = sloc[1] + scroll.getHeight();
+        // 滚动层底离内容底太远（不是贴底那层）不铺，免误伤。
+        if (contentBottom - scrollBottom > barH(bar)) {
+            st.note = "铺底=滚动层底" + scrollBottom + "离内容底"
+                    + contentBottom + "太远不铺";
+            return;
+        }
+        try {
+            if (scroll.getLayoutParams()
+                    instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp =
+                        (ViewGroup.MarginLayoutParams)
+                                scroll.getLayoutParams();
+                int[] orig = st.paveSaved.get(scroll);
+                if (orig == null) {
+                    orig = new int[]{mlp.bottomMargin,
+                            scroll.getPaddingBottom(), -1, -1};
+                    st.paveSaved.put(scroll, orig);
+                }
+                int wantMargin = orig[0] - gap;
+                if (mlp.bottomMargin != wantMargin) {
+                    mlp.bottomMargin = wantMargin;
+                    scroll.setLayoutParams(mlp);
+                }
+                int wantPad = orig[1] + gap;
+                if (scroll.getPaddingBottom() != wantPad) {
+                    scroll.setPadding(scroll.getPaddingLeft(),
+                            scroll.getPaddingTop(),
+                            scroll.getPaddingRight(), wantPad);
+                }
+            }
+            // 祖先 clip 打开，滚动层延伸段不被容器底裁掉。
+            View cur = scroll;
+            for (int i = 0; i < 10; i++) {
+                Object po = cur.getParent();
+                if (!(po instanceof ViewGroup)) break;
+                ViewGroup parent = (ViewGroup) po;
+                int[] porig = st.paveSaved.get(parent);
+                if (porig == null) {
+                    porig = new int[]{Integer.MIN_VALUE, -1,
+                            parent.getClipChildren() ? 1 : 0,
+                            parent.getClipToPadding() ? 1 : 0};
+                    st.paveSaved.put(parent, porig);
+                }
+                if (parent.getClipChildren()) {
+                    parent.setClipChildren(false);
+                }
+                if (parent.getClipToPadding()) {
+                    parent.setClipToPadding(false);
+                }
+                if (parent == decor) break;
+                cur = parent;
+            }
+            if (scroll instanceof ViewGroup
+                    && ((ViewGroup) scroll).getClipToPadding()) {
+                ((ViewGroup) scroll).setClipToPadding(false);
+            }
+            st.note = "铺底=滚动层" + simple(scroll)
+                    + " " + scroll.getWidth() + "x"
+                    + scroll.getHeight() + " 底" + scrollBottom
+                    + "->屏底" + decorBottom + " 露出" + gap
+                    + "px 负边距+内边距补回";
+        } catch (Throwable t) {
+            st.note = "铺底=异常" + t;
+        }
+    }
+
+    private static View findContent(View bar) {
+        View cur = bar;
+        for (int level = 0; level < 4; level++) {
+            Object po = cur.getParent();
+            if (!(po instanceof ViewGroup)) break;
+            ViewGroup parent = (ViewGroup) po;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View c = parent.getChildAt(i);
+                if (c == null || c == cur) continue;
+                View hit = findById(c, "tbTabFragment", 0);
+                if (hit != null) return hit;
+            }
+            cur = parent;
+        }
+        return null;
+    }
+
+    private static View findById(View v, String id, int depth) {
+        if (depth > 3) return null;
+        if (id.equals(idName(v))) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = findById(g.getChildAt(i), id, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private static View largestScroll(View v, int decorW,
+                                      int decorH, int depth) {
+        if (depth > 8 || v.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        View best = null;
+        String cn = v.getClass().getName();
+        if ((cn.contains("RecyclerView")
+                || cn.contains("NestedScrollView")
+                || cn.contains("ScrollView")
+                || cn.contains("ListView")
+                || cn.contains("GridView"))
+                && v.getWidth() >= decorW * 0.8f
+                && v.getHeight() >= decorH * 0.25f) {
+            best = v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = largestScroll(g.getChildAt(i), decorW,
+                        decorH, depth + 1);
+                if (hit != null && (best == null
+                        || hit.getHeight() > best.getHeight())) {
+                    best = hit;
+                }
+            }
+        }
+        return best;
     }
 }

@@ -163,6 +163,11 @@ public final class FallbackDock implements DockLayer {
     }
 
     @Override
+    public void setLabelRevealByCapsuleClip(boolean enabled) {
+        glass.setLabelRevealByCapsuleClip(enabled);
+    }
+
+    @Override
     public void setIconDisplayDp(float dp) {
         glass.setIconDisplayDp(dp);
     }
@@ -247,6 +252,7 @@ public final class FallbackDock implements DockLayer {
         private boolean[] keepLines = new boolean[0];
         private boolean complementaryCrossfade;
         private boolean fillRevealByCapsuleClip;
+        private boolean labelRevealByCapsuleClip;
         private float iconDisplayDp = 24f;
         private float[] iconDisplayDps = new float[0];
         private int selectedLabelColor;
@@ -325,6 +331,11 @@ public final class FallbackDock implements DockLayer {
 
         public void setFillRevealByCapsuleClip(boolean enabled) {
             this.fillRevealByCapsuleClip = enabled;
+            invalidate();
+        }
+
+        public void setLabelRevealByCapsuleClip(boolean enabled) {
+            this.labelRevealByCapsuleClip = enabled;
             invalidate();
         }
 
@@ -646,7 +657,6 @@ public final class FallbackDock implements DockLayer {
                     if (fillInk == 0) fillInk = fallbackInk;
                     if (lineInk == 0) lineInk = fallbackInk;
                     int ink = blendColor(lineInk, fillInk, overlap);
-                    text.setColor(ink);
                     // 长标签省略号收在自己格内，不压邻格。
                     String shownLabel = label;
                     while (shownLabel.length() > 1
@@ -657,7 +667,32 @@ public final class FallbackDock implements DockLayer {
                     }
                     float baseline = groupTop + iconSize + gap
                             + labelLine * 0.78f;
-                    canvas.drawText(shownLabel, cx, baseline, text);
+                    if (labelRevealByCapsuleClip
+                            && dragIndex >= 0f) {
+                        // 文字跟手同玻璃层：未选中色打底、选中色
+                        // 只画胶囊盖住的那截，和图标同一区间。
+                        text.setColor(lineInk);
+                        canvas.drawText(shownLabel, cx, baseline,
+                                text);
+                        float cellLeft = tabs.left + cell * i;
+                        float capLeft = tabs.left
+                                + cell * dragIndex;
+                        int save = canvas.save();
+                        canvas.clipRect(
+                                Math.max(cellLeft, capLeft),
+                                tabs.top,
+                                Math.min(cellLeft + cell,
+                                        capLeft + cell),
+                                tabs.bottom);
+                        text.setColor(fillInk);
+                        canvas.drawText(shownLabel, cx, baseline,
+                                text);
+                        canvas.restoreToCount(save);
+                    } else {
+                        text.setColor(ink);
+                        canvas.drawText(shownLabel, cx, baseline,
+                                text);
+                    }
                 }
 
                 int badge = i < badges.length ? badges[i] : 0;

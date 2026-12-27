@@ -197,6 +197,13 @@ public final class UnifiedDock {
         // 真机说渐变不对，正确是胶囊盖多少露多少。开了的家
         // 主层实心 alpha=1、只画胶囊盖住的那截，线框打底。
         default boolean fillRevealByCapsuleClip() { return false; }
+        // 文字按胶囊覆盖区域裁剪露出选中色（默认关）：开了
+        // fillRevealByCapsuleClip 的家图标盖多少露多少，但文字
+        // 旧口径覆盖过半硬切，山口 2026-12-28 微信真机说文字
+        // 没有跟手——图标一截截露、文字等过半才跳。开了的家
+        // 文字未选中色打底、选中色只画胶囊盖住的那截横向区间，
+        // 和图标同一区间同步。默认关，只微信开，其它家不变。
+        default boolean labelRevealByCapsuleClip() { return false; }
         // 本家实心图是动态状态图（支付宝首页回顶部/视频 custom
         // 翻转）：默认关，只支付宝格0/格2开，每轮刷新重问本家
         // 实心并替换缓存，返回 null 保留旧图。
@@ -3497,6 +3504,8 @@ public final class UnifiedDock {
                 spec == null || spec.capsuleRefractsSampledContent());
         h.layer.setFillRevealByCapsuleClip(
                 spec != null && spec.fillRevealByCapsuleClip());
+        h.layer.setLabelRevealByCapsuleClip(
+                spec != null && spec.labelRevealByCapsuleClip());
         h.layer.setIconDisplayDp(
                 spec != null ? spec.iconDisplayDp() : 24f);
         float[] iconDps = new float[labels.length];

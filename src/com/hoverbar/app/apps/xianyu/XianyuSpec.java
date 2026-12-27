@@ -214,9 +214,31 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         // 画面就是静态图没动画（山口真机 20:17 动画没和原生
         // 一样）。Lottie 层可见时逐帧画它本身，藏起后退回
         // tab_icon 同图缓存。
-        View lottie = findLottie(cell, 0);
-        if (lottie != null && lottie.getVisibility() == View.VISIBLE
-                && lottie.getWidth() > 0 && lottie.getHeight() > 0) {
+        // 格内不止一层 Lottie（tabGuideLottie 等也在子树里）：
+        // 旧版深度优先认第一层，认到藏着的那层就整轮退回
+        // tab_icon 静态图，动画没了（山口 2026-12-28 真机）。
+        // 候选全收集：可见的优先；都藏着时正在播的那层也画
+        // （宿主显形方式变了也不丢帧）；都没有才退静态图。
+        java.util.List<View> lotties = new java.util.ArrayList<>();
+        findLotties(cell, 0, lotties);
+        View lottie = null;
+        for (View c : lotties) {
+            if (c.getVisibility() == View.VISIBLE
+                    && c.getWidth() > 0 && c.getHeight() > 0) {
+                lottie = c;
+                break;
+            }
+        }
+        if (lottie == null) {
+            for (View c : lotties) {
+                if (c.getWidth() > 0 && c.getHeight() > 0
+                        && isAnimating(c)) {
+                    lottie = c;
+                    break;
+                }
+            }
+        }
+        if (lottie != null) {
             Bitmap frame = drawView(lottie);
             if (frame != null && hasInk(frame)) {
                 // 动画时图标有背景（山口 2026-12-28 真机）：官方包
@@ -236,6 +258,9 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                                 + " 层background=" + backgroundDesc(lottie)
                                 + " 帧背景=" + stripped.desc
                                 + " 墨迹框=" + inkDesc(stripped.bmp)
+                                + " 候选Lottie=" + lotties.size()
+                                + " vis=" + lottie.getVisibility()
+                                + " 播放中=" + isAnimating(lottie)
                                 + "（tab_icon 只是选中静态图）");
                 return stripped.bmp;
             }
@@ -392,17 +417,25 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                         Math.abs((a & 0xFF) - (b & 0xFF))));
     }
 
-    private static View findLottie(View v, int depth) {
-        if (v == null || depth > 5) return null;
-        if (v.getClass().getName().contains("Lottie")) return v;
+    private static void findLotties(View v, int depth,
+            java.util.List<View> out) {
+        if (v == null || depth > 5) return;
+        if (v.getClass().getName().contains("Lottie")) out.add(v);
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                View found = findLottie(g.getChildAt(i), depth + 1);
-                if (found != null) return found;
+                findLotties(g.getChildAt(i), depth + 1, out);
             }
         }
-        return null;
+    }
+
+    private static boolean isAnimating(View v) {
+        try {
+            Object r = v.getClass().getMethod("isAnimating").invoke(v);
+            return Boolean.TRUE.equals(r);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static Bitmap drawView(View v) {
@@ -414,11 +447,14 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             // 画进帧。画帧时临时摘掉、画完原样装回，只取 Lottie
             // 本体墨迹；background 本来为空时不碰、不触发布局。
             Drawable bg = v.getBackground();
-            if (bg != null) v.setBackground(null);
-            v.setAlpha(1f);
-            v.draw(new android.graphics.Canvas(bmp));
-            v.setAlpha(oldAlpha);
-            if (bg != null) v.setBackground(bg);
+            try {
+                if (bg != null) v.setBackground(null);
+                v.setAlpha(1f);
+                v.draw(new android.graphics.Canvas(bmp));
+            } finally {
+                v.setAlpha(oldAlpha);
+                if (bg != null) v.setBackground(bg);
+            }
             return bmp;
         } catch (Throwable t) {
             return null;
@@ -448,6 +484,23 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     @Override public boolean fillRevealByCapsuleClip() {
         return true;
     }
+    // 文字不跟手（山口 2026-12-28 真机）：图标已按胶囊
+    // 盖住截露，文字旧口径覆盖过半硬切。文字未选中色
+    // 打底、选中色只画胶囊盖住的那截，和图标同一区间
+    // 同步。共用开关默认关，只闲鱼开（微信/QQ/支付宝
+    // 同开关各自开，其它家不变）。
+    @Override public boolean labelRevealByCapsuleClip() {
+        return true;
+    }
+    // 重影（山口 2026-12-28 真机）：胶囊取样行图标/文字
+    // 经透镜折射再画一遍，和主层原位图标错位叠加是
+    // 第二层。关了胶囊只折射宿主背景，图标文字只在
+    // 主层画一遍，选中态靠胶囊裁剪露出实心。共用开关
+    // 默认开，只闲鱼关（丝目/陌陌/淘宝/得物此前已关，
+    // 其它家不变）；代价是闲鱼胶囊不再放大折射图标。
+    @Override public boolean capsuleRefractsSampledContent() {
+        return false;
+    }
     // 中间卖闲置原生发布图层 82x72dp，24dp 框里太小
     // （山口 2026-12-28）：只格2 显示框 46dp，约 40dp 高
     // 放得进 64dp 栏和格宽。
@@ -464,19 +517,36 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     // 选中捕获 156x156 才对）。直取选中资源画图；自定义
     // URL 图取不到返回 null 如实记日志，不假装。只闲鱼开
     // fillIconOverrideFirst，探针裁格假图占缓存也先问本方法替换。
+    // 线框直取 pageParam.iconResId（官方包 7.29.70 classes12
+    // 字段表 iconResId/iconSelectedResId/iconAnimationResId
+    // 并列）：闲鱼没线框直取时，初始选中格（首页）线框缓存
+    // 学不到，通用当前图就是选中静态图打底，拖动胶囊离开
+    // 首页、实心裁剪露完，底下还是选中图（山口 2026-12-28
+    // 真机：从首页拖动，首页没被照着还显示选中态）。线框
+    // 直取后打底是真未选中图，盖多少露多少、离开就退线框。
+    @Override public Bitmap lineIconOverride(int index, int count,
+            View cell) {
+        return paramIcon(index, cell, "iconResId", "线框");
+    }
+
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
+        return paramIcon(index, cell, "iconSelectedResId", "实心");
+    }
+
+    private Bitmap paramIcon(int index, View cell, String field,
+            String kind) {
         if (index == 2 || cell == null) return null;
         try {
             Object tag = cell.getTag();
             if (tag == null) return null;
             Object param = fieldValue(tag, "pageParam");
             if (param == null) return null;
-            Object res = fieldValue(param, "iconSelectedResId");
+            Object res = fieldValue(param, field);
             int resId = res instanceof Number ? ((Number) res).intValue() : 0;
             Object custom = fieldValue(param, "isCustomIcon");
             if (resId <= 0 || Boolean.TRUE.equals(custom)) {
-                Glass.warnOnce("xianyu-fill-custom-" + index,
-                        "闲鱼:格" + index + "实心直取没取到 iconSelectedResId="
+                Glass.warnOnce("xianyu-" + field + "-custom-" + index,
+                        "闲鱼:格" + index + kind + "直取没取到 " + field + "="
                                 + resId + " isCustomIcon=" + custom
                                 + "（自定义 URL 图需选中捕获，退通用学图）");
                 return null;
@@ -504,8 +574,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             StripResult stripped = stripBorderBackground(bmp);
             bmp = stripped.bmp;
             FILL_CACHE.put(resId, bmp);
-            Glass.logOnce("xianyu-fill-" + index,
-                    "闲鱼:格" + index + "实心直取 pageParam.iconSelectedResId=0x"
+            Glass.logOnce("xianyu-" + field + "-" + index,
+                    "闲鱼:格" + index + kind + "直取 pageParam." + field + "=0x"
                             + Integer.toHexString(resId) + " 资源名="
                             + cell.getResources().getResourceEntryName(resId)
                             + " 取图=" + bw + "x" + bh
@@ -514,8 +584,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                             + "（不取探针裁格图）");
             return bmp;
         } catch (Throwable t) {
-            Glass.warnOnce("xianyu-fill-fail-" + index,
-                    "闲鱼:格" + index + "实心直取失败 " + t);
+            Glass.warnOnce("xianyu-" + field + "-fail-" + index,
+                    "闲鱼:格" + index + kind + "直取失败 " + t);
             return null;
         }
     }

@@ -2,6 +2,7 @@ package com.hoverbar.app.apps.momo;
 
 import android.graphics.Bitmap;
 import android.view.View;
+import java.util.List;
 import android.view.ViewGroup;
 
 import com.hoverbar.app.UnifiedDock;
@@ -23,11 +24,21 @@ public final class MomoSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return "tabwidget"; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
-    // 重影（2026-12-27 20:06 山口真机：点击选中落定和拖动都有）：
-    // 线框 156x156 打底、实心叠上，实心透明处线框透出来双轮廓；
-    // 互补淡化落定线框 alpha=0、拖动半程单张混色。共用开关
-    // 默认关，只陌陌（和丝目各自）开，其它家不变。
-    @Override public boolean complementaryCrossfade() { return true; }
+    // 选中拖动全没（2026-12-28 02:29 山口真机：陌陌出现和
+    // 淘宝一样的问题，玻璃胶囊下图标文字无选中色）：陌陌此前
+    // 没开盖多少露多少、还开着互补交叉淡化整格渐变，文字也
+    // 没推原生两态色跟图标主色走。改只陌陌：互补淡化关，
+    // 实心和文字选中色按胶囊盖住的那一截裁剪露出、同一截
+    // 同步（共用开关默认关、只陌陌开，其它家不变）；线框
+    // 不透明打底，拖走退回线框。重影靠胶囊不折射取样层
+    // （下面开关保持关）防第二层，不再靠互补淡化。
+    @Override public boolean complementaryCrossfade() { return false; }
+    @Override public boolean fillRevealByCapsuleClip() { return true; }
+    @Override public boolean labelRevealByCapsuleClip() { return true; }
+    @Override public int[] labelColors(View bar, List<View> cells,
+                                       int selected) {
+        return MomoIcons.labelColors(cells, selected);
+    }
     // 胶囊不折射取样内容，只陌陌关（默认开，其它家不变）：
     // 取样行经 lens 色差折射叠回主层是重影第二层，图标/文字
     // 只在主层画一遍，选中态靠互补交叉淡化。

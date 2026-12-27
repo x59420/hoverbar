@@ -656,6 +656,7 @@ public final class MuseBarHook {
     private static volatile float composerLoggedOffsetDp = Float.NaN;
     private static volatile int composerNativeCandidatePx = -1;
     private static volatile int composerNativeCandidateCount;
+    private static volatile long composerNativeCandidateSinceMs;
     private static volatile int composerNativeLearnedScreenH = -1;
     private static volatile long composerLearnSkipLoggedAtMs;
     private static volatile long composerMeasureLoggedAtMs;
@@ -666,6 +667,10 @@ public final class MuseBarHook {
     /** 单对话框段顶边 px；审批段判据认它，不认整体顶边。 */
     private static volatile int composerMainTopPx = -1;
     private static volatile long approvalLastSeenMs;
+    /** 单对话框段背景 RGB（不含 alpha）；审批段认颜色防认错别段。 */
+    private static volatile long composerMainColorRgb = -1L;
+    /** 上次因对话框高度变请宿主重排时的单段高 px，防每帧重排。 */
+    private static volatile int lastRelayoutHeightPx = -1;
     private static volatile boolean opacityGuardTripped;
     private static volatile boolean clearanceGuardTripped;
     /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
@@ -681,7 +686,10 @@ public final class MuseBarHook {
         if (dockTop > 0 && nativeBottom > 0 && density > 0f) {
             float target = dockTop - 4f * density;
             float off = (target - nativeBottom) / density;
-            if (off < -84f) off = -84f;
+            // 钳制 -100dp：0.2.200 日志 Dock 顶边 2473/屏高 2772，
+            // 原生底边 2747 到目标 2460 要抬 88.7dp，旧钳 -84dp
+            // 够不到、底边停 Dock 顶边下方 15px。
+            if (off < -100f) off = -100f;
             if (off > 0f) off = 0f;
             composerOffsetDp = off;
         }
@@ -1030,9 +1038,11 @@ public final class MuseBarHook {
      */
     private static boolean noteComposerRect(android.graphics.Rect rect,
                                             int screenW, int screenH,
-                                            float density, boolean solid) {
+                                            float density, boolean solid,
+                                            Object colorObj) {
         try {
             int dockTop = MuseDockController.dockTopPx();
+            long nowMs = android.os.SystemClock.uptimeMillis();
             if (dockTop <= 0 || density <= 0f || !solid) return false;
             if (rect.width() < screenW * 0.8f) return false;
             if (rect.left > 28f * density
@@ -1057,10 +1067,23 @@ public final class MuseBarHook {
             // 带跑向上（位置飘移主嫌疑，2026-12-27 23:42）。
             int mainTopForApproval = composerMainTopPx > 0
                     ? composerMainTopPx : composerTopPx;
+            // 审批段颜色必须和单对话框段同 RGB（连在一起的整体同
+            // 背景色）：2026-12-28 01:27 日志整体顶边 2309/整体高
+            // 142dp，01:27 截图对话框上方没有审批卡、是消息卡片，
+            // 那段是别的宽段被认成审批，整体高和聊天让开量全被
+            // 带偏。颜色对不上不认审批，日志记段矩形/颜色/主段色，
+            // 下一轮能证明认的是哪段。主段色还没量到时先放行但
+            // 日志写明未核色。
+            long segRgb = colorObj instanceof Long
+                    && (((Long) colorObj).longValue() & 0x3FL) == 0L
+                    ? ((Long) colorObj).longValue()
+                            & 0x00FFFFFFFFFFFFFFL : -1L;
+            boolean segColorOk = composerMainColorRgb < 0L
+                    || segRgb == composerMainColorRgb;
             if (mainTopForApproval > 0 && composerDrawnBottomPx > 0
                     && rect.bottom >= mainTopForApproval - 24f * density
                     && rect.bottom <= mainTopForApproval + 24f * density
-                    && rect.top < mainTopForApproval) {
+                    && rect.top < mainTopForApproval && segColorOk) {
                 int wholeHeight = composerDrawnBottomPx - rect.top;
                 boolean changed = Math.abs(wholeHeight
                         - composerHeightPx) > 2
@@ -1075,6 +1098,14 @@ public final class MuseBarHook {
                             + rect.top + " 整体高="
                             + Math.round(wholeHeight / density) + "dp"
                             + " 整体底边=" + composerDrawnBottomPx
+                            + " 审批段矩形=" + rect.left + "," + rect.top
+                            + "-" + rect.right + "," + rect.bottom
+                            + " 审批段颜色=" + colorDesc(colorObj)
+                            + " 主段颜色="
+                            + (composerMainColorRgb < 0L ? "未量到"
+                                    : colorDesc(Long.valueOf(
+                                            composerMainColorRgb
+                                                    | (0xFFL << 56))))
                             + " Dock顶边=" + dockTop
                             + "（连在一起整体抬高，底边停Dock顶边"
                             + "上方4dp，审批卡完整露在对话框上方；"
@@ -1083,44 +1114,75 @@ public final class MuseBarHook {
                 }
                 return true;
             }
+            if (mainTopForApproval > 0 && composerDrawnBottomPx > 0
+                    && rect.bottom >= mainTopForApproval - 24f * density
+                    && rect.bottom <= mainTopForApproval + 24f * density
+                    && rect.top < mainTopForApproval && !segColorOk) {
+                // 贴着对话框顶边的宽段但颜色和主段对不上：不是审批
+                // 卡，不计整体高、也不许掉进主段学习把段底边学成
+                // 原生底边；返回 true 只护住这节点不被底色带压透明。
+                if (nowMs - composerLearnSkipLoggedAtMs > 2000L) {
+                    composerLearnSkipLoggedAtMs = nowMs;
+                    Glass.log("Muse:对话框上方宽段颜色对不上不认审批段"
+                            + " 段矩形=" + rect.left + "," + rect.top
+                            + "-" + rect.right + "," + rect.bottom
+                            + " 段颜色=" + colorDesc(colorObj)
+                            + " 主段颜色="
+                            + colorDesc(Long.valueOf(composerMainColorRgb
+                                    | (0xFFL << 56)))
+                            + " 整体高不含此段");
+                }
+                return true;
+            }
             if (rect.bottom < dockTop - 200f * density
                     || rect.bottom > screenH) return false;
-            long nowMs = android.os.SystemClock.uptimeMillis();
             int impliedNative = rect.bottom
                     - Math.round(composerAppliedOffsetDp * density);
             // 原生底边学习三道闸（位置飘移反馈回路，见字段注释）：
             // ①offset 刚变更 50ms 内的绘制可能是旧帧/另一整列，
             //   减新 offset 必算错，不学；
-            // ②原生底边只可能在屏底附近（自带让开约 44dp），
-            //   键盘动画/量错节点推出的底边不在合理带，不学；
-            // ③已学到的底边大跳变（>24dp）要连续 3 次同值才认，
-            //   单帧错量不许把 offset 带跑；屏高变了（旋转）
-            //   旧值作废、立即重学。
+            // ②原生底边只可能贴屏底（0.2.200 日志真值 2739-2747，
+            //   屏高 2772，只差约 8-10dp）。旧合理带放宽到屏底
+            //   110dp，键盘升起动画每帧底边上移约 60px、推算原生
+            //   底边 2780→2715→2654→…→2424 全在带内被逐帧学走，
+            //   计算 offset 从 -84dp 一路漂到 0，重组应用 0 后
+            //   对话框掉回最底下（01:26:57 日志实证）。合理带收紧
+            //   到屏底 20dp 内，键盘动画帧推算值够不到带内。
+            // ③已学到的底边只要变（>2px）就要同值稳定满 300ms
+            //   才认：键盘动画逐帧渐变、每步小于旧 24dp 大跳变
+            //   门槛，旧判据被渐变绕过；动画帧值不重复、稳定不
+            //   满 300ms，学不进去。屏高变了（旋转）旧值作废、
+            //   带内立即重学。
             boolean learn = true;
             String skipWhy = null;
             if (nowMs - composerOffsetChangedAtMs < 50L
                     && composerOffsetChangedAtMs > 0L) {
                 learn = false;
                 skipWhy = "offset刚变更旧帧未落定";
-            } else if (impliedNative < screenH - 110f * density
+            } else if (impliedNative < screenH - 20f * density
                     || impliedNative > screenH + 8f * density) {
                 learn = false;
                 skipWhy = "原生底边不在屏底合理带(键盘动画/量错节点)";
             } else if (composerNativeBottomPx > 0
                     && composerNativeLearnedScreenH == screenH
                     && Math.abs(impliedNative - composerNativeBottomPx)
-                            > 24f * density) {
+                            > 2) {
                 if (Math.abs(impliedNative - composerNativeCandidatePx)
                         <= 2) {
                     composerNativeCandidateCount++;
                 } else {
                     composerNativeCandidatePx = impliedNative;
                     composerNativeCandidateCount = 1;
+                    composerNativeCandidateSinceMs = nowMs;
                 }
-                if (composerNativeCandidateCount < 3) {
+                if (composerNativeCandidateCount < 3
+                        || nowMs - composerNativeCandidateSinceMs
+                                < 300L) {
                     learn = false;
-                    skipWhy = "原生底边大跳变待连续确认"
-                            + composerNativeCandidateCount + "/3";
+                    skipWhy = "原生底边变化待稳定确认"
+                            + composerNativeCandidateCount + "次/"
+                            + (nowMs - composerNativeCandidateSinceMs)
+                            + "ms";
                 }
             }
             if (!learn && nowMs - composerLearnSkipLoggedAtMs > 2000L) {
@@ -1146,6 +1208,15 @@ public final class MuseBarHook {
             }
             composerMainHeightPx = rect.height();
             composerMainTopPx = rect.top;
+            if (segRgb >= 0L) composerMainColorRgb = segRgb;
+            // 对话框高度变了（首次量到/打字长高）请宿主重排：聊天
+            // 列表让开量含对话框高，量到前那次组合只给了 Dock
+            // 让开量、消息穿到对话框后面（2026-12-28 01:30 截图
+            // 内容被对话框压着），不重排就一直停在旧让开量。
+            if (Math.abs(rect.height() - lastRelayoutHeightPx) > 4) {
+                lastRelayoutHeightPx = rect.height();
+                MuseDockController.requestHostRelayout();
+            }
             // 整体高跟审批卡新鲜度走：审批段 1 秒内量到才算整体，
             // 审批消失后缩回单对话框高。旧代码整体高只许变大，
             // 审批没了聊天让开量还按大高算，内容只露 Dock 上方
@@ -1179,8 +1250,8 @@ public final class MuseBarHook {
                         + " 已应用offset=" + composerAppliedOffsetDp + "dp"
                         + " 计算offset=" + composerOffsetDp() + "dp"
                         + " 防护命中次数=" + composerGuardTripCount
-                        + "（下一次重组读新固定offset修正停位，底边停Dock顶边"
-                        + "上方4dp不多抬；聊天让开量跟实测高走；"
+                        + "（目标底边=Dock顶边上方4dp，偏差见上；下一次"
+                        + "重组读新固定offset修正停位；聊天让开量跟实测高走；"
                         + "对话框/审批卡不透明度90%；"
                         + "骨架留白/底色未动，复查看骨架留白=0与内容层底行）");
                 requestRelayoutIfOffsetChanged();
@@ -1192,45 +1263,62 @@ public final class MuseBarHook {
     }
 
     /**
-     * 对话框/审批卡背景不透明度压到 90%：Compose 颜色 sRGB
-     * 打包 alpha 在最高字节，90% 约 0xE6。只压不提：原 alpha
-     * 已低于 90% 的不动。渐变 brush 节点不走这里（认整体时
-     * 只认纯色），记警告不假装压了。
+     * 背景不透明度统一 90%（2026-12-28 01:30 山口定：状态胶囊
+     * 和对话框一样压到 90% 不透明、位置原生；01:31 状态胶囊有
+     * 时直接透明有时没透明、对话框有时恢复实色）。Compose 颜色
+     * sRGB 打包 alpha 在最高字节，90% 约 0xE6=230。
+     * 对话框/审批卡只压不提（原 alpha 已低于 90% 不动，淡入
+     * 动画不打断）；状态胶囊精确压到 230（透明帧也提上来，
+     * 不再一会儿透明一会儿实色）。绘制前每帧压，宿主写回实色
+     * 当帧就压回去，写回次数记日志。渐变 brush 节点走
+     * pressBrushOpacity90，记警告不假装压了。
      */
     private static final AtomicInteger COMPOSER_OPACITY_PRESSED =
+            new AtomicInteger();
+    private static final AtomicInteger OPACITY_WRITEBACKS =
             new AtomicInteger();
     private static final java.util.Set<Object> OPACITY_PRESSED_NODES =
             java.util.Collections.synchronizedSet(
                     java.util.Collections.newSetFromMap(
                             new java.util.WeakHashMap<Object, Boolean>()));
     private static void pressComposerOpacity90(Object node) {
+        pressOpacity90(node, false, "对话框/审批卡");
+    }
+    private static void pressOpacity90(Object node, boolean exact,
+                                       String what) {
         if (opacityGuardTripped) return;
         try {
             Object color = fieldOf(node, "A01");
             if (!(color instanceof Long)) {
-                Glass.warnOnce("muse-composer-opacity-nocolor",
-                        "Muse:对话框/审批卡背景无纯色字段 90%不透明没压上");
+                Glass.warnOnce("muse-opacity-nocolor-" + what,
+                        "Muse:" + what + "背景无纯色字段 90%不透明没压上");
                 return;
             }
             long c = ((Long) color).longValue();
             if ((c & 0x3FL) != 0L) {
-                Glass.warnOnce("muse-composer-opacity-colorspace",
-                        "Muse:对话框/审批卡背景非sRGB打包 90%不透明没压上 颜色="
+                Glass.warnOnce("muse-opacity-colorspace-" + what,
+                        "Muse:" + what + "背景非sRGB打包 90%不透明没压上 颜色="
                                 + colorDesc(color));
                 return;
             }
             long alpha = c >>> 56;
-            if (alpha <= 0xE6L) return;
+            if (exact ? alpha == 0xE6L : alpha <= 0xE6L) return;
+            boolean writeback = OPACITY_PRESSED_NODES.contains(node)
+                    && alpha == 0xFFL;
             long pressed = (c & 0x00FFFFFFFFFFFFFFL)
                     | (0xE6L << 56);
             if (setFieldOf(node, "A01", Long.valueOf(pressed))) {
                 int n = COMPOSER_OPACITY_PRESSED.incrementAndGet();
-                if (n == 1 || n % 20 == 0) {
-                    Glass.log("Muse:对话框/审批卡不透明度已压到90% 第"
+                int wb = writeback
+                        ? OPACITY_WRITEBACKS.incrementAndGet() : -1;
+                if (n == 1 || n % 20 == 0 || wb == 1 || wb % 20 == 0) {
+                    Glass.log("Muse:" + what + "不透明度已压到90% 第"
                             + n + "次 原alpha=" + alpha
                             + " 压后alpha=230 颜色="
                             + colorDesc(Long.valueOf(pressed))
-                            + "（形状原生、连在一起整体抬高不变）");
+                            + (wb > 0 ? " 宿主写回实色第" + wb
+                                    + "次已当帧压回" : "")
+                            + "（形状位置原生不变）");
                 }
                 // 只在同一节点第一次压时请重画：宿主每帧把颜色写回
                 // 不透明时再请重画会形成重绘循环（闪退/卡死嫌疑），
@@ -1239,13 +1327,13 @@ public final class MuseBarHook {
                     MuseDockController.requestHostRedraw();
                 }
             } else {
-                Glass.warnOnce("muse-composer-opacity-setfail",
-                        "Muse:对话框/审批卡背景颜色字段写不进去 90%不透明没生效");
+                Glass.warnOnce("muse-opacity-setfail-" + what,
+                        "Muse:" + what + "背景颜色字段写不进去 90%不透明没生效");
             }
         } catch (Throwable t) {
             opacityGuardTripped = true;
             Glass.warnOnce("muse-guard-opacity",
-                    "Muse:闪退防护命中 对话框/审批卡90%不透明已停用"
+                    "Muse:闪退防护命中 " + what + "90%不透明已停用"
                             + "退回原生 " + t);
         }
     }
@@ -1610,16 +1698,24 @@ public final class MuseBarHook {
                     boolean mutated = false;
                     try {
                         if (args != null && args.length == 13) {
-                            if (Boolean.TRUE.equals(args[11])) {
-                                // 聊天消息反向列表：只认聊天页，消息停
-                                // 对话框上方，让开量跟对话框实测高走；
-                                // 其它反向列表不碰。
-                                if (CURRENT_PAGE.contains("Conversation")) {
-                                    mutated = applyContentClearance(args, 3, 10, 4, 7,
-                                            "LazyColumn反向聊天",
-                                            chatClearanceDp(), "对话框", cl);
-                                }
-                            } else {
+                            if (CURRENT_PAGE.contains("Conversation")
+                                    && composerMainHeightPx > 0) {
+                                // 聊天页消息列表：0.2.200 日志实证它
+                                // 不是 reverseLayout（args[11]=false），
+                                // 旧判据只认反向列表，聊天列表被当
+                                // 普通列表只给 Dock 让开量 96dp，
+                                // 没含对话框高 85dp，消息停在 Dock
+                                // 上方/对话框后面，没停对话框上方。
+                                // 聊天页且对话框已量到就按对话框
+                                // 整体高让开，不看 reverse；日志记
+                                // reverse 值和 modifier 链，下一轮
+                                // 能证明认的是哪条列表。其它页反向
+                                // 列表不碰。
+                                mutated = applyContentClearance(args, 3, 10, 4, 7,
+                                        "LazyColumn聊天reverse="
+                                                + args[11],
+                                        chatClearanceDp(), "对话框", cl);
+                            } else if (!Boolean.TRUE.equals(args[11])) {
                                 mutated = applyContentClearance(args, 3, 10, 4, 7,
                                         "LazyColumn", dockClearanceDp(),
                                         "Dock", cl);
@@ -1838,6 +1934,15 @@ public final class MuseBarHook {
      * 原样保留。只用于底色带压透明。
      */
     private static Object clearBrushTransparent(Object brush) {
+        return copyBrushAlpha(brush, false);
+    }
+
+    /**
+     * 渐变色标 alpha 拷贝：press90=false 全压 0（底色带压透明）；
+     * press90=true 只把 sRGB 色标 alpha 压到 90%（对话框渐变
+     * 背景防恢复实色，非 sRGB 色标不动、日志由调用方记）。
+     */
+    private static Object copyBrushAlpha(Object brush, boolean press90) {
         try {
             if (brush == null) return null;
             java.util.List<java.lang.reflect.Field> fields =
@@ -1878,10 +1983,17 @@ public final class MuseBarHook {
                                     new java.util.ArrayList<Object>();
                             for (Object e : (java.util.List<?>) v) {
                                 if (e instanceof Long) {
-                                    if (((Long) e).longValue() != 0L) {
-                                        changed = true;
-                                    }
-                                    copy.add(Long.valueOf(0L));
+                                    long c = ((Long) e).longValue();
+                                    long nc = press90
+                                            ? ((c & 0x3FL) == 0L
+                                                    && (c >>> 56) > 0xE6L
+                                                    ? (c
+                                                            & 0x00FFFFFFFFFFFFFFL)
+                                                            | (0xE6L << 56)
+                                                    : c)
+                                            : 0L;
+                                    if (nc != c) changed = true;
+                                    copy.add(Long.valueOf(nc));
                                 } else {
                                     copy.add(e);
                                 }
@@ -1900,10 +2012,37 @@ public final class MuseBarHook {
                 }
             }
         } catch (Throwable t) {
-            Glass.warnOnce("muse-bottom-base-brush-clear",
-                    "Muse:底部底色带渐变整份压透明拷贝失败 " + t);
+            Glass.warnOnce("muse-brush-alpha-copy",
+                    "Muse:渐变色标alpha拷贝失败 press90=" + press90
+                            + " " + t);
         }
         return null;
+    }
+
+    /** 对话框渐变背景压 90%：色标 alpha 当帧压回，写回记日志。 */
+    private static void pressBrushOpacity90(Object node, Object brush) {
+        if (opacityGuardTripped || brush == null) return;
+        try {
+            Object pressed = copyBrushAlpha(brush, true);
+            if (pressed == null) return;
+            if (setFieldOf(node, "A03", pressed)) {
+                int n = COMPOSER_OPACITY_PRESSED.incrementAndGet();
+                if (n == 1 || n % 20 == 0) {
+                    Glass.log("Muse:对话框/审批卡渐变背景不透明度"
+                            + "已压到90% 第" + n + "次 brush="
+                            + brush.getClass().getName()
+                            + "（形状位置原生不变）");
+                }
+                if (OPACITY_PRESSED_NODES.add(node)) {
+                    MuseDockController.requestHostRedraw();
+                }
+            }
+        } catch (Throwable t) {
+            opacityGuardTripped = true;
+            Glass.warnOnce("muse-guard-opacity-brush",
+                    "Muse:闪退防护命中 对话框渐变90%不透明已停用"
+                            + "退回原生 " + t);
+        }
     }
 
     private static boolean pressBottomBaseNode(Object node,
@@ -2159,8 +2298,42 @@ public final class MuseBarHook {
         android.graphics.Rect nodeRect = new android.graphics.Rect(
                 Math.round(x), Math.round(y), Math.round(x) + w,
                 Math.round(y) + h);
+        Object brush = fieldOf(node, "A03");
+        Object color = fieldOf(node, "A01");
+        // 状态胶囊（2026-12-28 01:30 山口定：和对话框一样压到
+        // 90% 不透明、位置原生；01:31 有时直接透明有时没透明）：
+        // 头像下方居中宽胶囊（01:27/01:29 截图约宽 117dp 高
+        // 59dp、顶约 102dp），原生 alpha 随页眉 scrim 进度变、
+        // 滚动态和静止态不一样，所以一会儿透明一会儿实色。
+        // 只认顶部居中宽高比像胶囊的纯色背景节点，alpha 精确
+        // 压到 230，形状位置不动；头像方节点宽高比不够不进，
+        // 日期小胶囊高不够不进。日志记矩形/原颜色，下一轮证明
+        // 认的是不是状态胶囊。
+        if (brush == null && density > 0f
+                && nodeRect.width() >= 80f * density
+                && nodeRect.width() <= 220f * density
+                && nodeRect.height() >= 36f * density
+                && nodeRect.height() <= 84f * density
+                && nodeRect.width() > nodeRect.height() * 1.4f
+                && nodeRect.top >= 48f * density
+                && nodeRect.bottom <= 280f * density
+                && Math.abs(nodeRect.centerX() - screenW / 2)
+                        <= 12f * density) {
+            if (BOTTOM_BASE_SEEN.add("status-pill|" + nodeRect.left
+                    + "," + nodeRect.top + "-" + nodeRect.right
+                    + "," + nodeRect.bottom + "|" + colorDesc(color))) {
+                Glass.log("Muse:状态胶囊实测 矩形=" + nodeRect.left
+                        + "," + nodeRect.top + "-" + nodeRect.right
+                        + "," + nodeRect.bottom + " 宽高="
+                        + nodeRect.width() + "x" + nodeRect.height()
+                        + " 颜色=" + colorDesc(color)
+                        + "（统一压90%不透明，位置原生）");
+            }
+            pressOpacity90(node, true, "状态胶囊");
+            return;
+        }
         boolean isComposer = noteComposerRect(nodeRect, screenW, screenH,
-                density, fieldOf(node, "A03") == null);
+                density, brush == null, color);
         if (isComposer) {
             // 对话框+审批卡整体不透明度压到 90%（2026-12-27
             // 19:37 山口定，旧 95% 口径改 90%，审批框同样
@@ -2168,6 +2341,32 @@ public final class MuseBarHook {
             // 连在一起整体抬高不变。原 alpha 本就低于 90%
             // 的不往上提。
             pressComposerOpacity90(node);
+            return;
+        }
+        // 对话框恢复实色防线（2026-12-28 01:31 山口真机）：认框
+        // 学习判据严（宽八成/贴边 28dp/底边窗），键盘动画、侧栏
+        // 右移、渐变背景帧认框失败就没人压 alpha，那一帧恢复
+        // 实色。压透明用宽判据单独走：宽七成、左右 40dp 内、
+        // 高 36..520dp、底边在 Dock 带上方 260dp 内，纯色压
+        // alpha、渐变压色标 alpha，只压不学底边不计整体。左右
+        // 必须有 6dp 以上内缩：整宽贴边的是底部渐变底色带，
+        // 那条要压全透明走下面底色带路，不许只压 90% 留底色。
+        int dockTop = MuseDockController.dockTopPx();
+        if (density > 0f && dockTop > 0
+                && nodeRect.width() >= screenW * 0.7f
+                && nodeRect.left >= 6f * density
+                && nodeRect.left <= 40f * density
+                && nodeRect.right <= screenW - 6f * density
+                && nodeRect.right >= screenW - 40f * density
+                && nodeRect.height() >= 36f * density
+                && nodeRect.height() <= 520f * density
+                && nodeRect.bottom >= dockTop - 260f * density
+                && nodeRect.bottom <= screenH) {
+            if (brush != null) {
+                pressBrushOpacity90(node, brush);
+            } else {
+                pressComposerOpacity90(node);
+            }
             return;
         }
         // 只认底部底色带：整宽贴边落在 Dock 带才压透明。

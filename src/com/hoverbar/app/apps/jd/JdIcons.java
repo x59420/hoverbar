@@ -7,10 +7,13 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -68,6 +71,21 @@ import java.util.WeakHashMap;
  * 本体 bitmap 被宿主原地换掉（异步加载/装扮换图）时按
  * bitmap 身份判变重裁，不拿旧缓存顶新图。
  *
+ * <p>首页回顶部箭头是动图（山口 2026-12-28 01:59 真机截图
+ * 红圈+02:00 强调箭头是动图）：官方包 16.2.85 实证图标层
+ * NavigationIconView extends JDLottieAnimationView，首页上滑
+ * 宿主 updateIconForHome(HomeTabsEntry) 换首页特殊入口，
+ * tabType=5 时 palyLottie 把服务端 lottieString 设进图标层
+ * 本体 playAnimation() 播，joyRadioStateDrawable 是同入口
+ * 静态图；回顶 updateIconForHome(...,1) 清 joy 入口、回
+ * clickDrawable。旧取图只读 clickDrawable.bitmap 静态图，
+ * 箭头动图帧一张没进 Dock、画面冻住。改只京东：格0 选中
+ * 且 joy 入口在或 Lottie 正在播时，实心直取改画图标层本体
+ * 当前帧（同裁墨迹同方画布），播放中京东分类自起约 30fps
+ * 跟帧触发刷新（借格内标签 setText 同值走共用刷新触发，
+ * 不碰 Lottie 的 setImageDrawable 以免清掉动画），播完/
+ * 回顶/切格停跟帧并补刷落定帧。京东不去底色不动。
+ *
  * <p>日志逐格记来源/原图尺寸/墨迹框/取图尺寸/显示墨迹
  * dp，退回上次图也记原因，下一轮能证明哪格哪次变小。
  */
@@ -99,6 +117,9 @@ public final class JdIcons {
     private static final Bitmap[] LAST_LINE = new Bitmap[8];
     private static final String[] LAST_FILL_DESC = new String[8];
     private static final String[] LAST_LINE_DESC = new String[8];
+    // 首页动图跟帧：只京东格0 Lottie 播放中跑，播完停。
+    private static WeakReference<View> tickerCell;
+    private static boolean tickerRunning;
 
     /** 选中态（实心）直取：clickDrawable.bitmap。 */
     public static Bitmap selectedIcon(int index, View cell) {
@@ -155,6 +176,168 @@ public final class JdIcons {
         }
     }
 
+
+    /** 首页特殊入口（回顶部箭头等）在场：joy 静态图或 Lottie 播放中。 */
+    private static boolean homeDynamicActive(View iconView) {
+        return field(iconView, "joyRadioStateDrawable") != null
+                || isAnimating(iconView);
+    }
+
+    private static boolean isAnimating(View iconView) {
+        Object v = callNoArg(iconView, "isAnimating");
+        return Boolean.TRUE.equals(v);
+    }
+
+    private static Object callNoArg(Object target, String name) {
+        if (target == null) return null;
+        Class<?> cls = target.getClass();
+        while (cls != null) {
+            try {
+                Method m = cls.getDeclaredMethod(name);
+                m.setAccessible(true);
+                return m.invoke(target);
+            } catch (Throwable ignored) {
+                cls = cls.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 首页动图当前帧：画图标层本体（Lottie 当前帧就在它身上），
+     * 摘背景防底色烤进图、画完恢复；同裁墨迹同方画布，20dp
+     * 框里和落定图同大小。画不出墨迹时退 joy 静态图 bitmap，
+     * 再退 null 走 clickDrawable 旧路，不冒充动图帧。
+     */
+    private static Bitmap captureHomeFrame(int index, View cell,
+            View iconView) {
+        try {
+            int w = iconView.getWidth();
+            int h = iconView.getHeight();
+            Bitmap frame = null;
+            Rect ink = null;
+            if (w > 0 && h > 0) {
+                Bitmap bmp = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                Drawable bg = iconView.getBackground();
+                try {
+                    iconView.setBackground(null);
+                    iconView.draw(new Canvas(bmp));
+                } finally {
+                    iconView.setBackground(bg);
+                }
+                ink = inkBox(bmp);
+                if (ink != null) frame = bmp; else bmp.recycle();
+            }
+            String route = "首页动图当前帧(图标层本体)";
+            if (frame == null) {
+                Object joy = field(iconView, "joyRadioStateDrawable");
+                Object bmpField = joy == null ? null
+                        : field(joy, "bitmap");
+                if (bmpField instanceof Bitmap
+                        && !((Bitmap) bmpField).isRecycled()) {
+                    frame = (Bitmap) bmpField;
+                    ink = inkBox(frame);
+                    route = "首页joy静态图bitmap(当前帧画不出)";
+                }
+            }
+            if (frame == null || ink == null) return null;
+            Entry entry = trimToSquare(frame, ink, cell);
+            if (entry == null) return null;
+            entry.route = route;
+            remember(index, true, entry);
+            Object progress = callNoArg(iconView, "getProgress");
+            Glass.logOnce("jd-home-dynamic-frame",
+                    "京东:首页动图 格0 来源=" + route
+                            + " 图标层=" + iconView.getClass().getName()
+                            + " " + w + "x" + h
+                            + " 墨迹框=" + ink.left + "," + ink.top
+                            + "-" + ink.right + "," + ink.bottom
+                            + " 取图=" + entry.out.getWidth() + "x"
+                            + entry.out.getHeight()
+                            + " 播放中=" + isAnimating(iconView)
+                            + " progress=" + progress
+                            + " joy入口=" + (field(iconView,
+                                    "joyRadioStateDrawable") != null));
+            return entry.out;
+        } catch (Throwable t) {
+            Glass.warnOnce("jd-home-dynamic-frame-fail",
+                    "京东:首页动图当前帧取图失败 " + t
+                            + "，退 clickDrawable 静态图");
+            return null;
+        }
+    }
+
+    /**
+     * 首页动图跟帧触发：Lottie 播放中约每 33ms 借格内标签
+     * setText 同值触发共用层刷新，刷新里 dynamicFillIcon 重问
+     * 本家实心、captureHomeFrame 取当帧。只京东格0、只播放中
+     * 跑；播完/回顶清 joy/切格 isCheck 变假/格子脱离窗口就停，
+     * 停时补刷一次落定帧。不调图标层 setImageDrawable，
+     * LottieAnimationView 换图会清动画本体。
+     */
+    private static void ensureHomeTicker(final View cell) {
+        synchronized (JdIcons.class) {
+            if (tickerRunning && tickerCell != null
+                    && tickerCell.get() == cell) return;
+            tickerRunning = true;
+            tickerCell = new WeakReference<View>(cell);
+        }
+        Glass.log("京东:首页动图跟帧开始 格0 约30fps取当前帧，"
+                + "播完/回顶/切格停");
+        cell.postDelayed(new Runnable() {
+            @Override public void run() {
+                View iconView = findIconView(cell);
+                boolean playing = iconView != null
+                        && cell.isAttachedToWindow()
+                        && Boolean.TRUE.equals(
+                                field(iconView, "isCheck"))
+                        && isAnimating(iconView);
+                triggerHomeRefresh(cell);
+                if (!playing) {
+                    synchronized (JdIcons.class) {
+                        tickerRunning = false;
+                        tickerCell = null;
+                    }
+                    Glass.log("京东:首页动图跟帧停止 格0 "
+                            + "播放中=false，已补刷落定帧");
+                    return;
+                }
+                cell.postDelayed(this, 33L);
+            }
+        }, 33L);
+    }
+
+    private static void triggerHomeRefresh(View cell) {
+        TextView label = findLabel(cell, 0);
+        if (label != null && label.getText() != null
+                && label.getText().length() > 0) {
+            label.setText(label.getText());
+        } else {
+            Glass.warnOnce("jd-home-ticker-no-label",
+                    "京东:首页动图跟帧格内没认到标签文字，"
+                            + "刷新触发不到，动图帧可能冻住");
+        }
+    }
+
+    private static TextView findLabel(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof TextView && !(v instanceof android.widget.Button)) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && t.toString().trim().length() > 0) {
+                return (TextView) v;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                TextView found = findLabel(g.getChildAt(i), depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static Bitmap lastGood(int index, boolean selected) {
         if (index < 0 || index >= LAST_FILL.length) return null;
         Bitmap bmp = selected ? LAST_FILL[index] : LAST_LINE[index];
@@ -195,6 +378,16 @@ public final class JdIcons {
             if (iconView == null) {
                 return fallback(index, selected, state,
                         "格内没认到 AiNavigationIconView");
+            }
+            if (selected && index == 0
+                    && homeDynamicActive(iconView)) {
+                Bitmap frame = captureHomeFrame(index, cell, iconView);
+                if (frame != null) {
+                    if (isAnimating(iconView)) {
+                        ensureHomeTicker(cell);
+                    }
+                    return frame;
+                }
             }
             Object drawable = field(iconView,
                     selected ? "clickDrawable" : "defaultDrawable");

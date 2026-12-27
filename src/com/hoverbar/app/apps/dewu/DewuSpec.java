@@ -38,6 +38,16 @@ public final class DewuSpec implements UnifiedDock.Spec {
     @Override public boolean fillRevealByCapsuleClip() {
         return true;
     }
+    // 文字跟手（山口 2026-12-28 02:13 得物乱）：图标已盖多少
+    // 露多少，文字旧口径覆盖过半才硬切。开文字裁剪只得物
+    // （共用开关默认关，其它家不变），文字选中色和图标同一截同步露。
+    @Override public boolean labelRevealByCapsuleClip() {
+        return true;
+    }
+    // 动画中间帧不进实心缓存只得物开（共用默认关）：旧版
+    // 跟随帧写进 fillIconCache，拖动照到的是动画中间帧、
+    // 大小形状乱变。开了只推画面，拖动用落定实心图。
+    @Override public boolean animFrameNoFillCache() { return true; }
     // 胶囊不折射取样内容，只得物关（共用默认开，丝目/陌陌各自
     // 关）：取样行全格实心经透镜色差折射错位叠回主层是重影的
     // 第二层，得物选中图本身还带红/青边缘，折射复制更明显。
@@ -56,6 +66,19 @@ public final class DewuSpec implements UnifiedDock.Spec {
     @Override public boolean fillIconOverrideFirst() { return true; }
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
         return DewuIcons.selectedIcon(index, cell);
+    }
+    // 线框同路直取：旧版只有实心直取，初始选中格线框靠
+    // 通用学图，学到的是隐藏层另一主题同态图/选中图打底，
+    // 拖走残留选中态、深浅色对不上就是乱。两态同本地套、
+    // 同主题、同画布尺寸对齐。
+    @Override public Bitmap lineIconOverride(int index, int count, View cell) {
+        return DewuIcons.lineIcon(index, cell);
+    }
+    // 文字两态色照原生实测推：不推时文字跟图标主色，
+    // 得物两态图标同为白/黑，拖过去文字不变色。
+    @Override public int[] labelColors(View bar,
+            java.util.List<View> cells, int selected) {
+        return DewuIcons.labelColors(cells, selected);
     }
     // 原生图标层 137x104px 约 42x32dp，24dp 框太小照原生调大。
     @Override public float iconDisplayDp() { return 30f; }

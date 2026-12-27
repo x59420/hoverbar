@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class DewuBaseColor {
     private DewuBaseColor() {}
-    private static final class State { int generation; int cleared; int alphaRepressed; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
+    private static final class State { int generation; int cleared; int alphaRepressed; int selected=-1; int skipped; boolean active; long endedAt; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,6 +28,17 @@ public final class DewuBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
+        // 同格连环触发不重启 60 帧复查：宿主渲染/动画反复
+        // 回调时逐帧重写底色/铺底和宿主抢布局，画面乱闪。
+        // 真切格才重查；alpha 写回靠 keepNativeBarAlphaZero
+        // 钩子同帧拦，不靠复查常驻。
+        long now = android.os.SystemClock.uptimeMillis();
+        if (selected == st.selected
+                && (st.active || now - st.endedAt < 3000L)) {
+            st.skipped++;
+            return;
+        }
+        st.selected = selected; st.active = true;
         st.cleared = 0; st.alphaRepressed = 0; st.note = ""; st.seen.clear(); st.names.setLength(0);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -43,6 +54,8 @@ public final class DewuBaseColor {
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {
+        st.active = false;
+        st.endedAt = android.os.SystemClock.uptimeMillis();
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
         String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
         int gap = exposedGap(truth);
@@ -53,7 +66,8 @@ public final class DewuBaseColor {
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " " + truth;
-        detail += " alpha压回次数=" + st.alphaRepressed;
+        detail += " alpha压回次数=" + st.alphaRepressed
+                + " 同格跳过复查=" + st.skipped;
         // 2026-12-27 日志假通过：露出227px却报复查通过（I级），因为
         // 父链/窗口已无背景。内容底未到屏底就明说没去净并记原因：
         // 无真层可清，不铺底、不改内容位置。
@@ -80,6 +94,9 @@ public final class DewuBaseColor {
     private static String simple(View v){ String n=v.getClass().getName(); int i=n.lastIndexOf('.'); return i<0?n:n.substring(i+1); }
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
+        // 已清且宿主没写回就不逐帧重写，避免 invalidate 乱闪。
+        if(st.seen.contains(v) && v.getBackground()==null
+                && v.getForeground()==null) return true;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         try{ v.setForeground(null); }catch(Throwable ignored){}
         try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
@@ -176,8 +193,13 @@ public final class DewuBaseColor {
         }
         int barH = barH(bar);
         int beforeBottom = content.getBottom();
-        UnifiedDock.stretchToParentBottomExternal(bar, content);
-        UnifiedDock.paveContentWithPaddingExternal(bar, content, barH, 0);
+        // 已铺满且下内边距已对就不逐帧重拉布局和宿主抢。
+        if (beforeBottom < decor.getHeight() - 2
+                || content.getPaddingBottom() != barH) {
+            UnifiedDock.stretchToParentBottomExternal(bar, content);
+            UnifiedDock.paveContentWithPaddingExternal(
+                    bar, content, barH, 0);
+        }
         st.note = "铺底内容层=" + simple(content)
                 + (idName(content) == null ? "" : "#" + idName(content))
                 + " 底边" + beforeBottom + "->" + content.getBottom()

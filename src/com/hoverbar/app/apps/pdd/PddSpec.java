@@ -33,6 +33,16 @@ public final class PddSpec implements UnifiedDock.Spec {
             int index, int count, View cell) {
         return PddIcons.fillIcon(index, cell);
     }
+    // 拖动渐变+文字不跟（山口 2026-12-28 02:00 真机）：拼多多
+    // 没开盖多少露多少，拖动是默认整格 alpha 渐变，照到图标
+    // 按距离一帧一帧变样；文字旧口径覆盖过半才硬切选中色，
+    // 胶囊照到图标文字还停未选中色、过半突然跳。只拼多多开
+    // fillRevealByCapsuleClip+labelRevealByCapsuleClip（共用
+    // 开关默认关，其它家不变）：线框不透明打底，实心和文字
+    // 选中色只画胶囊盖住的那一截、同一截同步露，盖多少露
+    // 多少，不再整格渐变。底色已去除不动。
+    @Override public boolean fillRevealByCapsuleClip() { return true; }
+    @Override public boolean labelRevealByCapsuleClip() { return true; }
     // 首页上滑藏原生栏时宿主写回导航栏深色，栏藏着也要压透明
     // （山口 2026-12-27：上滑底色出现、下滑没有）。
     @Override public boolean keepNavTransparentWhenBarHidden() {

@@ -42,6 +42,13 @@ public final class WechatSpec implements UnifiedDock.Spec {
     @Override public boolean fillRevealByCapsuleClip() {
         return true;
     }
+    // 文字跟手（山口 2026-12-28 真机：微信其它都正常了、
+    // 只文字没有跟手）：图标按胶囊盖住截露、文字旧口径
+    // 覆盖过半硬切。文字未选中色打底、选中色只画胶囊盖住
+    // 的那截，和图标同一区间同步。共用开关默认关，只微信开。
+    @Override public boolean labelRevealByCapsuleClip() {
+        return true;
+    }
     // 实心图直取 TabIconView 字段 d（icons_filled_*_hl）+
     // paint m，宿主翻 selected 不换图、通用探针学不到
     // （2026-12-27 山口真机：拖动没高亮、点一下就有了）。

@@ -49,6 +49,7 @@ public interface DockLayer {
     void setComplementaryCrossfade(boolean enabled);
     void setCapsuleRefractsSampledContent(boolean enabled);
     void setFillRevealByCapsuleClip(boolean enabled);
+    void setLabelRevealByCapsuleClip(boolean enabled);
 
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
     void setIconDisplayDp(float dp);

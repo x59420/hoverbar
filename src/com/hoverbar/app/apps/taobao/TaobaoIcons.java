@@ -2,6 +2,9 @@ package com.hoverbar.app.apps.taobao;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
@@ -155,8 +158,13 @@ public final class TaobaoIcons {
 
             float density = cell.getResources()
                     .getDisplayMetrics().density;
+            Object filterObj = fieldValue(cell, fill
+                    ? "mSelectedColorFilter"
+                    : "mUnselectedColorFilter");
+            Integer stateFilter = filterObj instanceof Integer
+                    ? (Integer) filterObj : null;
             Bitmap shot = drawGlyphBand(iconView, target, fill,
-                    density);
+                    density, stateFilter);
             String diag = "淘宝:" + stateName + "直取 格" + index
                     + " 来源=" + (target != null
                             ? (fill ? "mSelectedDrawable"
@@ -176,6 +184,11 @@ public final class TaobaoIcons {
                             : shot.getWidth() + "x"
                                     + shot.getHeight() + "px")
                     + " 墨迹框=" + inkBox(shot)
+                    + " 主色=" + mainColor(shot)
+                    + " 状态滤镜=" + (stateFilter == null ? "无"
+                            : "0x" + Integer.toHexString(stateFilter))
+                    + " 两态同对象=" + (selected != null
+                            && selected == unselected)
                     + " 显示框=30dp总高47dp文字顶41.5dp";
             if (shot == null || !hasInk(shot)) {
                 FAIL_AT[index][fill ? 1 : 0] = now;
@@ -214,7 +227,8 @@ public final class TaobaoIcons {
     private static Bitmap drawGlyphBand(View iconView,
                                         Drawable target,
                                         boolean fill,
-                                        float density) {
+                                        float density,
+                                        Integer stateFilter) {
         int w = iconView.getWidth();
         int h = iconView.getHeight();
         if (w <= 0 || h <= 0) return null;
@@ -230,13 +244,31 @@ public final class TaobaoIcons {
         if (target != null) {
             Rect oldBounds = new Rect(target.getBounds());
             int oldAlpha = target.getAlpha();
+            ColorFilter oldFilter = target.getColorFilter();
             try {
                 target.setBounds(0, 0, w, h);
                 target.setAlpha(255);
+                // 选中/拖动全没（山口 2026-12-28 01:55 真机
+                // 截图五格全灰白轮廓、无选中色）：宿主
+                // setDrawableColorFilterInner 把选中/未选中
+                // 滤镜写在 drawable 本体上（官方包
+                // NavigationTabIndicatorView 实证，zpj.d/e
+                // 主题滤镜），两态若是同一 drawable 对象，
+                // 后写的选中滤镜盖掉未选中、两张画出来同图；
+                // 滤镜没写上时直画又是原图色。画哪态就明确
+                // 套哪态字段滤镜（SRC_ATOP 照宿主口径），
+                // 字段无滤镜就清掉画官方原图（选中橙/未
+                // 选中灰，官方包 uik_nav_*_selected/normal
+                // 实测），画完原样恢复，不动宿主状态。
+                target.setColorFilter(stateFilter == null ? null
+                        : new PorterDuffColorFilter(
+                                stateFilter.intValue(),
+                                PorterDuff.Mode.SRC_ATOP));
                 target.draw(canvas);
             } finally {
                 target.setBounds(oldBounds);
                 target.setAlpha(oldAlpha);
+                target.setColorFilter(oldFilter);
             }
             return bmp;
         }
@@ -254,6 +286,31 @@ public final class TaobaoIcons {
             iconView.setSelected(oldSelected);
         }
         return bmp;
+    }
+
+    /** 墨迹主色（出现最多的不透明像素），日志验两态色。 */
+    private static String mainColor(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return "无图";
+        java.util.HashMap<Integer, Integer> counts =
+                new java.util.HashMap<>();
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int step = Math.max(1, Math.max(w, h) / 64);
+        int best = 0;
+        int bestN = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int px = bmp.getPixel(x, y);
+                if ((px >>> 24) < 200) continue;
+                int rgb = px & 0x00ffffff;
+                int n = counts.containsKey(rgb)
+                        ? counts.get(rgb) + 1 : 1;
+                counts.put(rgb, n);
+                if (n > bestN) { bestN = n; best = rgb; }
+            }
+        }
+        return bestN == 0 ? "无墨迹"
+                : "0x" + Integer.toHexString(0xff000000 | best);
     }
 
     /** 墨迹包围盒（图内坐标），日志验字形在框内偏没偏。 */

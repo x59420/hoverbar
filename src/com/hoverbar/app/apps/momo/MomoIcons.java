@@ -7,11 +7,13 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -75,6 +77,64 @@ public final class MomoIcons {
     public static Bitmap selectedIcon(int index, View cell) {
         Entry e = entry(index, cell);
         return e == null ? null : e.fill;
+    }
+
+    /**
+     * 文字两态色：读选中/未选中格原生标签当前色实测
+     * （TabItemView.getItemText()，官方包实测选中/未选中由
+     * TabFrameConfig.tabTextColor 写进这个标签）。读不到不同
+     * 色不假推、记日志，文字退回跟图标主色。
+     */
+    public static int[] labelColors(List<View> cells, int selected) {
+        if (cells == null || selected < 0
+                || selected >= cells.size()) return null;
+        Integer sel = labelColor(cells.get(selected));
+        Integer unsel = null;
+        for (int i = 0; i < cells.size(); i++) {
+            if (i == selected) continue;
+            Integer c = labelColor(cells.get(i));
+            if (c != null) { unsel = c; break; }
+        }
+        if (sel == null || unsel == null
+                || sel.intValue() == unsel.intValue()) {
+            Glass.logOnce("momo-label-colors-none",
+                    "陌陌:文字两态色没读到不同色 选中=" + sel
+                            + " 未选中=" + unsel + "，不假推");
+            return null;
+        }
+        Glass.logOnce("momo-label-colors-" + sel + "-" + unsel,
+                "陌陌:文字两态色实测 选中=0x"
+                        + Integer.toHexString(sel)
+                        + " 未选中=0x" + Integer.toHexString(unsel));
+        return new int[]{sel, unsel};
+    }
+
+    private static Integer labelColor(View cell) {
+        if (cell == null) return null;
+        try {
+            Object v = cell.getClass().getMethod("getItemText")
+                    .invoke(cell);
+            if (v instanceof TextView) {
+                return ((TextView) v).getCurrentTextColor();
+            }
+        } catch (Throwable ignored) {}
+        return scanLabel(cell, 0);
+    }
+
+    private static Integer scanLabel(View v, int depth) {
+        if (v == null || depth > 6) return null;
+        if (v instanceof TextView
+                && "tab_item_tv_label".equals(idName(v))) {
+            return ((TextView) v).getCurrentTextColor();
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                Integer hit = scanLabel(g.getChildAt(i), depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
     }
 
     private static Entry entry(int index, View cell) {
@@ -189,10 +249,10 @@ public final class MomoIcons {
             oldFrame = ((Number) getFrame.invoke(dr)).intValue();
             setFrame.invoke(dr, 0);
             int landedLine = ((Number) getFrame.invoke(dr)).intValue();
-            Bitmap line = drawIcon(iv, px);
+            Bitmap line = drawFrame(iv, dr, px);
             setFrame.invoke(dr, frames - 1);
             int landedFill = ((Number) getFrame.invoke(dr)).intValue();
-            Bitmap fill = drawIcon(iv, px);
+            Bitmap fill = drawFrame(iv, dr, px);
             // 恢复原帧：选中格动画在播也只是帧号被动画接管，
             // 不 pause、不改宿主状态。
             setFrame.invoke(dr, oldFrame);
@@ -215,7 +275,9 @@ public final class MomoIcons {
                     + " 命中=" + iv.getClass().getSimpleName()
                     + "#" + idName(iv) + " " + iv.getWidth()
                     + "x" + iv.getHeight()
-                    + " 取图=" + px + "px";
+                    + " 取图=" + px + "px"
+                    + " 线框主色=" + mainColor(line)
+                    + " 实心主色=" + mainColor(fill);
             if (e.line != null && e.fill != null) {
                 Glass.logOnce("momo-icons-" + index + "-" + key,
                         "陌陌:两态直取 " + detail
@@ -281,6 +343,50 @@ public final class MomoIcons {
             if (v != null) return String.valueOf(v);
         } catch (Throwable ignored) {}
         return "";
+    }
+
+    /**
+     * 抓当前帧：先直画 SVGADrawable 本体（setBounds 到取图
+     * 尺寸），不经 ImageView 的 scaleType/动画状态/clearsAfterStop
+     * ——选中拖动全没时要分清是帧没推对还是视图没画出来，
+     * 直画本体两态色进日志主色能证明。直画没墨迹才退视图画。
+     */
+    private static Bitmap drawFrame(ImageView iv, Drawable dr, int px) {
+        try {
+            android.graphics.Rect oldBounds = dr.getBounds();
+            int ol = oldBounds.left, ot = oldBounds.top;
+            int or = oldBounds.right, ob = oldBounds.bottom;
+            Bitmap bmp = Bitmap.createBitmap(px, px,
+                    Bitmap.Config.ARGB_8888);
+            dr.setBounds(0, 0, px, px);
+            dr.draw(new Canvas(bmp));
+            dr.setBounds(ol, ot, or, ob);
+            if (hasInk(bmp)) return bmp;
+            bmp.recycle();
+        } catch (Throwable ignored) {}
+        return drawIcon(iv, px);
+    }
+
+    /** 主色：不透明像素里出现最多的颜色，日志证明两态色。 */
+    private static String mainColor(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return "无图";
+        Map<Integer, Integer> counts = new HashMap<>();
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int step = Math.max(1, Math.max(w, h) / 48);
+        int best = 0;
+        int bestN = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int c = bmp.getPixel(x, y);
+                if ((c >>> 24) <= 24) continue;
+                int n = counts.containsKey(c) ? counts.get(c) + 1 : 1;
+                counts.put(c, n);
+                if (n > bestN) { bestN = n; best = c; }
+            }
+        }
+        return bestN == 0 ? "空图"
+                : "0x" + Integer.toHexString(best);
     }
 
     private static Bitmap drawIcon(ImageView iv, int px) {

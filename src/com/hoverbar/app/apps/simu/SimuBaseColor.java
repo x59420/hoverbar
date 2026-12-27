@@ -5,6 +5,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
@@ -43,6 +45,20 @@ import java.util.WeakHashMap;
  * 列表真像素从 Dock 后面过、滚动末端原生位置不变。
  * 复查判据改实测条带覆盖层，没层盖住条带就警告并写明
  * 条带由窗口背景画，不再拿页根底到屏底冒充去净。
+ *
+ * 2026-12-28 01:38 山口真机 0.2.200：底色已去除（生效
+ * 代码就是上面这套：祖先链拉满 decor、container 伸屏底
+ * 下内边距归零背景压透明、页根拉满下内边距补 55dp、页内
+ * 最深整宽滚动层负下边距穿条带到屏底下内边距补原生栏高、
+ * 导航栏压透明、底栏子树预登记压透明），但首页卡片位置
+ * 不够高。旧扫描版实测（2026-12-19）：卡片底约 2490、
+ * Dock 上沿 2473、目标 Dock 上方 4dp 约 2460，原生操作
+ * 按钮露在 Dock 下方；旧办法卡片层下边距整层抬高（卡片
+ * +锚底按钮一起上移、背景层不动铺满屏底）+卡片外按钮行
+ * translationY 上移。现行铺底只保卡片原生位置、没抬，
+ * 卡片底压进 Dock 带。本批只首页恢复这一件：实测闭环
+ * 补卡片层底超出 Dock 上方 4dp 目标的那截下边距，搜索页
+ * 不抬，切格/拆除还原，底色铺底口径不动。
  */
 public final class SimuBaseColor {
     private SimuBaseColor() {}
@@ -70,6 +86,15 @@ public final class SimuBaseColor {
     // 清零又补回、触发布局）。
     private static final Map<View, Integer> YIELDED =
             Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    // 首页卡片层下边距记账：原值/已补 reserve，拆除/切格还原。
+    private static final Map<View, Integer> CARD_MARGIN =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    private static final Map<View, Integer> CARD_RESERVE =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    // 卡片外底部按钮行 translationY 原值记账。
+    private static final Map<View, Float> BTN_TY =
+            Collections.synchronizedMap(new WeakHashMap<View, Float>());
+    private static volatile String lastHomeCardDiag = "未量";
 
     public static void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         if (bar == null || decor == null) return;
@@ -119,6 +144,8 @@ public final class SimuBaseColor {
             CLIP_SAVED.clear();
         }
         YIELDED.clear();
+        restoreCardMarginExcept(null);
+        restoreBtnTyExcept(null);
     }
 
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -189,7 +216,314 @@ public final class SimuBaseColor {
                     }
                 }
             }
+            // 首页卡片位置不够高（01:38）：只首页抬卡片层，
+            // 其它格还原卡片/按钮记账，底色铺底不动。
+            if (selected == 0 && container != null) {
+                liftHomeCard(bar, decor, container);
+            } else {
+                restoreCardMarginExcept(null);
+                restoreBtnTyExcept(null);
+            }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 首页卡片层抬高（只丝目首页）：认整宽够高、底压进 Dock
+     * 带、带可见文字的最小层（背景层无字不认、真滚动层内
+     * 列表项不认），下边距实测闭环补到卡片底停 Dock 上沿
+     * 上方 4dp；卡片外底部按钮行 translationY 同步上移。
+     * 搜索页（顶部输入框）不抬。认不到只记日志不猜。
+     */
+    private static void liftHomeCard(View bar, ViewGroup decor,
+            View container) {
+        float density = bar.getResources().getDisplayMetrics().density;
+        View page = visiblePage(container);
+        if (page == null) {
+            lastHomeCardDiag = "无可见页";
+            restoreCardMarginExcept(null);
+            restoreBtnTyExcept(null);
+            return;
+        }
+        if (hasSearchBox(page, decor)) {
+            lastHomeCardDiag = "搜索页不抬";
+            restoreCardMarginExcept(null);
+            restoreBtnTyExcept(null);
+            return;
+        }
+        int target = dockTargetBottom(decor, density);
+        View card = findCardLayer(container, page, decor, target);
+        if (card == null) {
+            lastHomeCardDiag = "卡片层未认到 目标底=" + target
+                    + " 页=" + nameOf(page);
+            restoreCardMarginExcept(null);
+            restoreBtnTyExcept(null);
+            return;
+        }
+        int bottom = bottomInDecor(card, decor);
+        Integer prevBox = CARD_RESERVE.get(card);
+        int prev = prevBox == null ? 0 : prevBox;
+        int reserve = prev + (bottom - target);
+        int maxReserve = (int) (120 * density);
+        if (reserve < 0) reserve = 0;
+        if (reserve > maxReserve) reserve = maxReserve;
+        boolean lifted = reserve > 2 && marginCard(card, reserve);
+        if (!lifted) {
+            restoreCardMarginExcept(null);
+        }
+        String btnDiag = liftBottomButtons(page, card, decor, target,
+                density);
+        lastHomeCardDiag = "卡片层=" + nameOf(card)
+                + " " + card.getWidth() + "x" + card.getHeight()
+                + " 底=" + bottom + " 目标底=" + target
+                + " reserve=" + reserve + "px 抬=" + lifted
+                + " 按钮行=" + btnDiag;
+    }
+
+    /** Dock 上沿上方 4dp 的目标底（decor 坐标）：可见区底
+     *  减 Dock 64dp+离底 8dp+间隔 4dp。 */
+    private static int dockTargetBottom(ViewGroup decor, float density) {
+        android.graphics.Rect visible = new android.graphics.Rect();
+        decor.getWindowVisibleDisplayFrame(visible);
+        int[] dloc = new int[2];
+        decor.getLocationInWindow(dloc);
+        int visibleBottom = visible.bottom > 0
+                ? visible.bottom - dloc[1] : decor.getHeight();
+        return visibleBottom - (int) (76 * density);
+    }
+
+    private static View visiblePage(View container) {
+        if (!(container instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) container;
+        View best = null;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c == null || c.getVisibility() != View.VISIBLE) continue;
+            if (c.getWidth() < container.getWidth() * 0.9f) continue;
+            if (best == null || c.getHeight() > best.getHeight()) {
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    private static boolean hasSearchBox(View page, ViewGroup decor) {
+        List<View> stack = new ArrayList<>();
+        stack.add(page);
+        int budget = 300;
+        while (!stack.isEmpty() && budget-- > 0) {
+            View v = stack.remove(stack.size() - 1);
+            if (v == null || v.getVisibility() != View.VISIBLE) continue;
+            if (v instanceof EditText
+                    && bottomInDecor(v, decor) - v.getHeight()
+                            < decor.getHeight() * 0.25f) {
+                return true;
+            }
+            if (v instanceof ViewGroup && !isTrueScroller(v)) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    stack.add(g.getChildAt(i));
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 卡片层：整宽、够高、底压进 Dock 带、带文字的最小层。 */
+    private static View findCardLayer(View container, View page,
+            ViewGroup decor, int target) {
+        List<View> stack = new ArrayList<>();
+        if (page instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) page;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                stack.add(g.getChildAt(i));
+            }
+        }
+        View best = null;
+        long bestArea = Long.MAX_VALUE;
+        int budget = 300;
+        while (!stack.isEmpty() && budget-- > 0) {
+            View v = stack.remove(stack.size() - 1);
+            if (v == null || v.getVisibility() != View.VISIBLE) continue;
+            int bottom = bottomInDecor(v, decor);
+            int top = bottom - v.getHeight();
+            boolean candidate = v.getWidth() >= container.getWidth() * 0.8f
+                    && v.getHeight() >= decor.getHeight() * 0.4f
+                    && bottom >= target - 2
+                    && top >= decor.getHeight() * 0.05f
+                    && !insideTrueScroller(v, page)
+                    && hasTextDeep(v);
+            if (candidate) {
+                long area = (long) v.getWidth() * v.getHeight();
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = v;
+                }
+            }
+            if (v instanceof ViewGroup && !isTrueScroller(v)) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    stack.add(g.getChildAt(i));
+                }
+            }
+        }
+        return best;
+    }
+
+    private static boolean insideTrueScroller(View v, View page) {
+        Object cur = v.getParent();
+        int hops = 0;
+        while (cur instanceof View && hops++ < 12) {
+            if (cur == page) return false;
+            if (isTrueScroller((View) cur)) return true;
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
+    private static boolean hasTextDeep(View v) {
+        List<View> stack = new ArrayList<>();
+        stack.add(v);
+        int budget = 200;
+        while (!stack.isEmpty() && budget-- > 0) {
+            View c = stack.remove(stack.size() - 1);
+            if (c == null || c.getVisibility() != View.VISIBLE) continue;
+            if (c instanceof TextView) {
+                CharSequence t = ((TextView) c).getText();
+                if (t != null && t.length() > 0) return true;
+            }
+            if (c instanceof ViewGroup && !isTrueScroller(c)) {
+                ViewGroup g = (ViewGroup) c;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    stack.add(g.getChildAt(i));
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 卡片层下边距 = 原值 + reserve；让位层同步 YIELDED
+     *  目标，免得铺底每帧把边距写回、卡片跳。 */
+    private static boolean marginCard(View v, int reserve) {
+        if (!(v.getLayoutParams()
+                instanceof ViewGroup.MarginLayoutParams)) {
+            return false;
+        }
+        ViewGroup.MarginLayoutParams mlp =
+                (ViewGroup.MarginLayoutParams) v.getLayoutParams();
+        Integer origBox = CARD_MARGIN.get(v);
+        Integer prevBox = CARD_RESERVE.get(v);
+        int cur = mlp.bottomMargin;
+        int orig;
+        if (origBox == null) {
+            orig = cur;
+            CARD_MARGIN.put(v, orig);
+        } else if (cur != origBox
+                && (prevBox == null || cur != origBox + prevBox)) {
+            // 宿主/铺底写回了新原值，采纳新原值不顶旧账。
+            orig = cur;
+            CARD_MARGIN.put(v, orig);
+        } else {
+            orig = origBox;
+        }
+        CARD_RESERVE.put(v, reserve);
+        restoreCardMarginExcept(v);
+        int want = orig + reserve;
+        if (YIELDED.containsKey(v)) YIELDED.put(v, want);
+        if (cur != want) {
+            mlp.bottomMargin = want;
+            v.setLayoutParams(mlp);
+        }
+        return true;
+    }
+
+    private static void restoreCardMarginExcept(View keep) {
+        List<View> stale = new ArrayList<>();
+        synchronized (CARD_MARGIN) {
+            for (View v : CARD_MARGIN.keySet()) {
+                if (v != keep) stale.add(v);
+            }
+        }
+        for (View v : stale) {
+            Integer orig = CARD_MARGIN.remove(v);
+            CARD_RESERVE.remove(v);
+            if (orig != null && v.getLayoutParams()
+                    instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp =
+                        (ViewGroup.MarginLayoutParams)
+                                v.getLayoutParams();
+                if (mlp.bottomMargin != orig) {
+                    mlp.bottomMargin = orig;
+                    v.setLayoutParams(mlp);
+                }
+                if (YIELDED.containsKey(v)) YIELDED.put(v, orig);
+            }
+        }
+    }
+
+    /** 卡片外底部按钮行上移到目标底（旧办法，translationY）。 */
+    private static String liftBottomButtons(View page, View card,
+            ViewGroup decor, int target, float density) {
+        List<View> rows = new ArrayList<>();
+        List<View> stack = new ArrayList<>();
+        stack.add(page);
+        int budget = 600;
+        while (!stack.isEmpty() && budget-- > 0) {
+            View v = stack.remove(stack.size() - 1);
+            if (v == null || v.getVisibility() != View.VISIBLE) continue;
+            if (v == card || isAncestor(card, v)) continue;
+            int h = v.getHeight();
+            int bottom = bottomInDecor(v, decor);
+            if (v != page && h > 0 && h <= 96 * density
+                    && v.getWidth() > 0
+                    && v.getWidth() <= page.getWidth()
+                    && (v.isClickable() || v instanceof ImageView)
+                    && bottom >= target - 2
+                    && bottom - h > target - 160 * density) {
+                View row = v;
+                Object par = v.getParent();
+                while (par instanceof View && par != page && par != card
+                        && ((View) par).getHeight() <= 120 * density
+                        && ((View) par).getHeight() > 0) {
+                    row = (View) par;
+                    par = ((View) par).getParent();
+                }
+                if (!rows.contains(row)) rows.add(row);
+                continue;
+            }
+            if (v instanceof ViewGroup && !isTrueScroller(v)) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    stack.add(g.getChildAt(i));
+                }
+            }
+        }
+        restoreBtnTyExcept(rows);
+        StringBuilder diag = new StringBuilder();
+        for (View row : rows) {
+            Float origBox = BTN_TY.get(row);
+            float cur = row.getTranslationY();
+            if (origBox == null) BTN_TY.put(row, cur);
+            int over = bottomInDecor(row, decor) - target;
+            if (over > 0) row.setTranslationY(cur - over);
+            if (diag.length() < 200) {
+                diag.append(nameOf(row)).append(" 底=")
+                        .append(bottomInDecor(row, decor)).append("; ");
+            }
+        }
+        return rows.isEmpty() ? "无卡片外按钮行" : diag.toString();
+    }
+
+    private static void restoreBtnTyExcept(List<View> keep) {
+        List<View> stale = new ArrayList<>();
+        synchronized (BTN_TY) {
+            for (View v : BTN_TY.keySet()) {
+                if (keep == null || !keep.contains(v)) stale.add(v);
+            }
+        }
+        for (View v : stale) {
+            Float orig = BTN_TY.remove(v);
+            if (orig != null) v.setTranslationY(orig);
+        }
     }
 
     /**
@@ -555,6 +889,8 @@ public final class SimuBaseColor {
                     + " 导航栏=" + (nav == Color.TRANSPARENT ? "透明" : "未透明")
                     + " 复查帧=" + st.frames
                     + " 条带覆盖层=" + coverDesc
+                    + (selected == 0
+                            ? " 首页卡片=" + lastHomeCardDiag : "")
                     + " 页内层=" + pageLayersDump(container, pageRoot, decor)
                     + " container子层=" + childLayers(container, decor)
                     + " " + UnifiedDock.ancestorWindowTruthExternal(bar);

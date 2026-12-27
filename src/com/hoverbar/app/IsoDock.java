@@ -72,6 +72,7 @@ public final class IsoDock implements DockLayer {
     private final Method setComplementaryCrossfadeMethod;
     private final Method setCapsuleRefractsSampledContentMethod;
     private final Method setFillRevealByCapsuleClipMethod;
+    private final Method setLabelRevealByCapsuleClipMethod;
     private final Method setIconDisplayDpMethod;
     private final Method setIconDisplayDpsMethod;
     private final Method setBadgesMethod;
@@ -102,6 +103,9 @@ public final class IsoDock implements DockLayer {
                         boolean.class);
         this.setFillRevealByCapsuleClipMethod =
                 iso.getMethod("setFillRevealByCapsuleClip",
+                        boolean.class);
+        this.setLabelRevealByCapsuleClipMethod =
+                iso.getMethod("setLabelRevealByCapsuleClip",
                         boolean.class);
         this.setIconDisplayDpMethod =
                 iso.getMethod("setIconDisplayDp", float.class);
@@ -337,6 +341,12 @@ public final class IsoDock implements DockLayer {
     public void setFillRevealByCapsuleClip(boolean enabled) {
         invoke(setFillRevealByCapsuleClipMethod,
                 "setFillRevealByCapsuleClip", enabled);
+    }
+
+    @Override
+    public void setLabelRevealByCapsuleClip(boolean enabled) {
+        invoke(setLabelRevealByCapsuleClipMethod,
+                "setLabelRevealByCapsuleClip", enabled);
     }
 
     @Override

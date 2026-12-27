@@ -419,6 +419,8 @@ class IsoOverlay private constructor(
     private var capsuleRefractState by mutableStateOf(true)
     /** 实心按胶囊覆盖裁剪露出（默认关，微信/闲鱼开）。 */
     private var fillRevealClipState by mutableStateOf(false)
+    /** 文字按胶囊覆盖裁剪露出选中色（默认关，只微信开）。 */
+    private var labelRevealClipState by mutableStateOf(false)
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
     private var iconDpState by mutableStateOf(ICON_DP)
     /** 每格显示框 dp（闲鱼中间格大图）；空=整家 iconDpState。 */
@@ -521,6 +523,7 @@ class IsoOverlay private constructor(
                     complementaryCrossfade = crossfadeState,
                     capsuleRefractsSampledContent = capsuleRefractState,
                     fillRevealByCapsuleClip = fillRevealClipState,
+                    labelRevealByCapsuleClip = labelRevealClipState,
                     iconDisplayDp = iconDpState,
                     iconDisplayDps = iconDpsState,
                     iconBitmaps = iconBitmaps,
@@ -678,6 +681,15 @@ class IsoOverlay private constructor(
         }
     }
 
+    /** 文字按胶囊覆盖裁剪露出选中色，和图标同一区间跟手。 */
+    fun setLabelRevealByCapsuleClip(enabled: Boolean) {
+        if (disposed) return
+        if (labelRevealClipState != enabled) {
+            labelRevealClipState = enabled
+            log("文字覆盖裁剪露出=" + if (enabled) "开" else "关")
+        }
+    }
+
     /** 每格图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
     fun setIconDisplayDps(dps: FloatArray?) {
         if (disposed) return
@@ -800,6 +812,7 @@ private fun GlassSurface(
     complementaryCrossfade: Boolean = false,
     capsuleRefractsSampledContent: Boolean = true,
     fillRevealByCapsuleClip: Boolean = false,
+    labelRevealByCapsuleClip: Boolean = false,
     iconDisplayDp: Float = ICON_DP,
     iconDisplayDps: List<Float> = emptyList(),
     iconBitmaps: List<Bitmap?> = emptyList(),
@@ -1098,6 +1111,10 @@ private fun GlassSurface(
                                 displayInks.getOrNull(index)
                                     ?.takeIf { it != 0 }
                             }
+                            // 微信文字跟手：labelReveal 开时文字不走
+                            // 这里的整格色（下面双层裁剪画），ink 只
+                            // 作取样层/收起/兜底。没开的家照旧：
+                            // fillReveal 家文字覆盖过半硬切。
                             val inkFraction = if (fillRevealByCapsuleClip
                                 && !sampled && collapse == 0f) {
                                 if (overlap > 0.5f) 1f else 0f
@@ -1207,29 +1224,83 @@ private fun GlassSurface(
                                 // 图标突然跳到列中心；保留占位 + 图标下移补偿，
                                 // 图标平滑滑到圆心。图标全空兜底时收起圆里
                                 // 选中文字是唯一内容，放大到 14sp；其余恒 12sp。
-                                Text(
-                                    text = label,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer {
-                                            alpha = if (isSelected && noIcons) 1f
-                                                else (1f - collapse * 2f)
-                                                    .coerceIn(0f, 1f)
-                                        },
-                                    fontSize = if (isSelected && noIcons)
-                                        (LABEL_SP + 2f * collapse).sp
-                                        else LABEL_SP.sp,
-                                    lineHeight = if (isSelected && noIcons)
-                                        (LABEL_LINE_DP + 2f * collapse).sp
-                                        else LABEL_LINE_DP.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    // 长标签省略号收在自己格内，
-                                    // 不许溢出压到邻格图标/文字。
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    color = ink
-                                )
+                                // 微信文字跟手（labelReveal 只微信开）：
+                                // 未选中色打底、选中色只画胶囊盖住
+                                // 的那截横向区间，和图标同一区间
+                                // 同步一截截露，不等覆盖过半才跳、
+                                // 也不整格渐变。取样层/收起照旧单层。
+                                val labelReveal = labelRevealByCapsuleClip
+                                    && !sampled && collapse == 0f
+                                val labelInkLine = if (lineInk != null) {
+                                    Color(lineInk)
+                                } else contentColor
+                                val labelInkFill = if (fillInk != null) {
+                                    Color(fillInk)
+                                } else contentColor
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = if (isSelected
+                                                    && noIcons) 1f
+                                                    else (1f - collapse * 2f)
+                                                        .coerceIn(0f, 1f)
+                                            },
+                                        fontSize = if (isSelected && noIcons)
+                                            (LABEL_SP + 2f * collapse).sp
+                                            else LABEL_SP.sp,
+                                        lineHeight = if (isSelected
+                                            && noIcons)
+                                            (LABEL_LINE_DP
+                                                + 2f * collapse).sp
+                                            else LABEL_LINE_DP.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        // 长标签省略号收在自己格内，
+                                        // 不许溢出压到邻格图标/文字。
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        color = if (labelReveal) {
+                                            labelInkLine
+                                        } else ink
+                                    )
+                                    if (labelReveal) {
+                                        Text(
+                                            text = label,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .drawWithContent {
+                                                    val contentScope = this
+                                                    clipRect(
+                                                        left = size.width *
+                                                            (drag - index)
+                                                                .coerceIn(
+                                                                    0f, 1f),
+                                                        top = 0f,
+                                                        right = size.width *
+                                                            (drag - index
+                                                                + 1f)
+                                                                .coerceIn(
+                                                                    0f, 1f),
+                                                        bottom = size.height
+                                                    ) {
+                                                        contentScope
+                                                            .drawContent()
+                                                    }
+                                                },
+                                            fontSize = LABEL_SP.sp,
+                                            lineHeight = LABEL_LINE_DP.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                            color = labelInkFill
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

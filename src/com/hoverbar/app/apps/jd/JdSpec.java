@@ -80,6 +80,15 @@ public final class JdSpec implements UnifiedDock.Spec {
     // 实心图就按覆盖区间露出多少，没盖住的部分仍是
     // 线框图，不再整格 alpha 渐变。默认关的其它家不变。
     @Override public boolean fillRevealByCapsuleClip() { return true; }
+    // 文字跟手（山口 2026-12-28 真机 0.2.200：京东文字
+    // 不跟）：图标已按胶囊盖住区间一截截露，文字旧口径
+    // 覆盖过半才硬切选中色，胶囊照到图标文字还停未选中
+    // 色、过半突然跳。只京东开 labelRevealByCapsuleClip
+    // （共用开关默认关，微信/QQ/支付宝/闲鱼/淘宝同开关
+    // 各自开，其它家不变）：文字未选中色打底、选中色只
+    // 画胶囊盖住的那截，和图标同一区间同步露。京东不去
+    // 底色（noBaseColor 不动）。
+    @Override public boolean labelRevealByCapsuleClip() { return true; }
     // 图标照原生字形定：拆包 e.o()=20dp 字形宽，裁墨迹后
     // 字形填满显示框，框定 20dp（旧 24dp 框里带边取图墨迹
     // 只剩约 10dp，山口 2026-12-27 真机：图标太小了）。

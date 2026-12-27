@@ -21,17 +21,13 @@ public final class SimuSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.LinearLayout"; }
     @Override public String anchorId() { return "layoutTabs"; }
     @Override public boolean pressTransparentBase() { return true; }
-    // 两态同轮廓只换颜色（官方 tab_*_n 灰/_s 近白）：拖动互补
-    // 交叉淡化，只丝目开。2026-12-27 23:58 日志两态已学到、
-    // 墨迹框对齐、互补淡化=开，真机仍重影（点击落定和拖动
-    // 都有）：第二层不是线框/实心叠影，是胶囊取样层——
-    // LiquidBottomTabs 胶囊 drawBackdrop(combined(宿主采样,
-    // tabsBackdrop)) 把取样行图标/文字经 lens(10/14dp×按压
-    // 进度, chromaticAberration=true) 折射再画一遍，取样行
-    // 格子还 scale 到 1.2；主层图标在底下原位，胶囊里那份
-    // 放大错位，就是重影。官方 tab_*_n/_s 实测同轮廓同
-    // alpha 只换颜色（灰94↔近白247），图本身不带影。
-    @Override public boolean complementaryCrossfade() { return true; }
+    // 两态同轮廓只换颜色（官方 tab_*_n 灰/_s 近白）。
+    // 2026-12-28 01:39 山口真机：高亮好像是渐变。旧互补
+    // 交叉淡化是整格 alpha 渐变（线框 1-比例、实心比例），
+    // 不对；改胶囊盖多少露多少（共用开关默认关、只丝目开，
+    // 其它家不变）：线框不透明打底，实心只画胶囊覆盖图标
+    // 框的那截，文字覆盖过半硬切。互补淡化撤掉（默认关）。
+    @Override public boolean fillRevealByCapsuleClip() { return true; }
     // 胶囊不折射取样内容，只丝目关（默认开，其它家不变）：
     // 胶囊只采样宿主内容做玻璃，图标/文字只在主层画一遍，
     // 选中态靠互补交叉淡化，落定/拖动都不再有第二层。

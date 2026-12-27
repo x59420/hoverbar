@@ -75,6 +75,14 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.TabWidget"; }
     @Override public String anchorId() { return "tabs"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 拖动高亮盖多少露多少+文字同步跟手（山口真机 0.2.200
+    // 2026-12-28 01:48：中间图标选中态是对的、拖动的时候不对，
+    // 也会有一点渐变、文字不跟手）。旧默认整格 alpha 渐变：
+    // 中间发布图形状和线框完全不同，渐变叠着就是拖动不对。
+    // 共用开关默认关、只支付宝开，其它家不变；线框不透明打底，
+    // 实心和文字选中色只画胶囊盖住的那一截、同一截同步露。
+    @Override public boolean fillRevealByCapsuleClip() { return true; }
+    @Override public boolean labelRevealByCapsuleClip() { return true; }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 2; }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
@@ -625,14 +633,56 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                         st.h = frame.getHeight();
                         st.target = target;
                         float side = canvasSide(cell);
-                        st.k = target * side / Math.max(1, ink.height());
-                        boolean capped = false;
-                        if (ink.width() * st.k > side) {
-                            st.k = side / Math.max(1, ink.width());
-                            capped = true;
+                        // 首页/视频custom动画是小轮廓长成大实心形
+                        // （山口真机 0.2.200 2026-12-28 01:47 首页
+                        // 选中态动画大了、01:48 截图中间+放大）：
+                        // 官方包 APNG 实测 home 180画布墨迹
+                        // 64->112、life_blue 150画布 62->106x130，
+                        // 按首帧墨迹对齐落定占比，末帧就涨到
+                        // 1.7倍、落定再跳回去。这两格改按官方末帧
+                        // 墨迹占比/中心定固定缩放和锚点：末帧墨迹
+                        // 高=落定目标、末帧中心对画布中心，首帧
+                        // 小轮廓照原生从小长大。其余格末帧≈首帧
+                        // （wealth 67->68、life 61->62），照旧首帧定。
+                        float finalHFrac = 0f;
+                        float finalWFrac = 0f;
+                        float finalCxFrac = 0.5f;
+                        float finalCyFrac = 0.5f;
+                        String anchorMode = "首帧墨迹";
+                        if (index == 0) {
+                            finalHFrac = 112f / 180f;
+                            finalWFrac = 112f / 180f;
+                            finalCxFrac = 90f / 180f;
+                            finalCyFrac = 91f / 180f;
+                            anchorMode = "官方末帧(home墨迹64->112)";
+                        } else if (index == 2
+                                && Boolean.TRUE.equals(lifeCustom(cell))) {
+                            finalHFrac = 106f / 150f;
+                            finalWFrac = 130f / 150f;
+                            finalCxFrac = 75f / 150f;
+                            finalCyFrac = 75f / 150f;
+                            anchorMode = "官方末帧(life_blue墨迹62->106x130)";
                         }
-                        st.anchorX = (ink.left + ink.right) / 2f;
-                        st.anchorY = (ink.top + ink.bottom) / 2f;
+                        boolean capped = false;
+                        if (finalHFrac > 0f) {
+                            st.k = target * side
+                                    / Math.max(1f, finalHFrac * frame.getHeight());
+                            if (finalWFrac * frame.getWidth() * st.k > side) {
+                                st.k = side / Math.max(1f,
+                                        finalWFrac * frame.getWidth());
+                                capped = true;
+                            }
+                            st.anchorX = finalCxFrac * frame.getWidth();
+                            st.anchorY = finalCyFrac * frame.getHeight();
+                        } else {
+                            st.k = target * side / Math.max(1, ink.height());
+                            if (ink.width() * st.k > side) {
+                                st.k = side / Math.max(1, ink.width());
+                                capped = true;
+                            }
+                            st.anchorX = (ink.left + ink.right) / 2f;
+                            st.anchorY = (ink.top + ink.bottom) / 2f;
+                        }
                         ANIM[index] = st;
                         Glass.log("支付宝:格" + index
                                 + "选中动画首帧 Gif层="
@@ -642,6 +692,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                                 + inkText(ink) + " 原墨迹高占比="
                                 + fracText(inkFrac(frame, ink))
                                 + " 对齐落定占比=" + fracText(target)
+                                + " 锚点=" + anchorMode
                                 + " 缩放k=" + String.format("%.3f", st.k)
                                 + " 显示墨迹高约"
                                 + dpText(24f * ink.height() * st.k / side)

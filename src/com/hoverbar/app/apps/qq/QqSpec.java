@@ -3,6 +3,9 @@ package com.hoverbar.app.apps.qq;
 import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
+
+import java.util.List;
 
 import com.hoverbar.app.UnifiedDock;
 
@@ -59,6 +62,52 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 撤掉。下一轮日志 QqIcons 记图标层实测尺寸/墨迹框
     // 验真 29dp 和字形对齐。
     @Override public float iconDisplayDp() { return 29f; }
+    // 拖动高亮盖多少露多少（山口 2026-12-28 01:42：
+    // QQ文字也是没跟手）：图标实心和文字选中色都按
+    // 胶囊盖住的横向区间裁剪露出，同一截同步。
+    // 共用开关默认关、只 QQ 开（微信同开关各自开）。
+    @Override public boolean fillRevealByCapsuleClip() {
+        return true;
+    }
+    @Override public boolean labelRevealByCapsuleClip() {
+        return true;
+    }
+    // 原生文字两态色实测：选中格标签 TextView 当前色
+    // （原生蓝）/未选中格标签色。没推时文字跟图标主色，
+    // 频道/联系人/动态实心图主色是白（深色），拖过去
+    // 文字白变白、看着没跟手。读不到/两态同色返回
+    // null 不假推，日志刷新行记两态色值验真。
+    @Override public int[] labelColors(View bar, List<View> cells,
+                                       int selected) {
+        int sel = 0, unsel = 0;
+        if (cells != null) {
+            for (int i = 0; i < cells.size(); i++) {
+                int c = labelTextColor(cells.get(i), 0);
+                if (c == 0) continue;
+                if (i == selected && sel == 0) sel = c;
+                if (i != selected && unsel == 0) unsel = c;
+            }
+        }
+        if (sel == 0 || unsel == 0 || sel == unsel) return null;
+        return new int[]{sel, unsel};
+    }
+    private static int labelTextColor(View v, int depth) {
+        if (v == null || depth > 6) return 0;
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && t.length() > 0) {
+                return ((TextView) v).getCurrentTextColor();
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                int c = labelTextColor(g.getChildAt(i), depth + 1);
+                if (c != 0) return c;
+            }
+        }
+        return 0;
+    }
     // 底色本家复查（2026-12-27 山口纠正补上，只补去底色）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         QqBaseColor.onSelectedChanged(bar, decor, selected);
