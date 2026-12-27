@@ -33,6 +33,8 @@ internal interface SettingsModel {
     fun setCatExpanded(cat: String, expanded: Boolean)
     fun setLogEnabled(value: Boolean)
     fun setLogApp(pkg: String, value: Boolean)
+    /** 日志宿主一键全选/清空（山口 2026-12-27：不要一个一个勾）。 */
+    fun setLogApps(pkgs: Set<String>)
     fun setThemeMode(value: Int)
     fun setFloatingBar(value: Int)
     fun setMonetEnabled(value: Boolean)

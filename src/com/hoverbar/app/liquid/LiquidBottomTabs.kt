@@ -364,7 +364,7 @@ fun LiquidBottomTabs(
                                 contentStart,
                                 contentStart + (count - 1) * tabW
                             )
-                        dampedDragAnimation.updateValue((chipLeft - contentStart) / tabW)
+                        dampedDragAnimation.snapValue((chipLeft - contentStart) / tabW)
                         animationScope.launch {
                             if (!staticContainer) offsetAnimation.snapTo(draggedPx)
                         }

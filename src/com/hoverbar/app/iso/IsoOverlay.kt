@@ -14,6 +14,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -34,6 +35,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -44,6 +46,7 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,6 +105,17 @@ private const val BADGE_TOP_LIFT_DP = 6f
 private const val BADGE_RING_DP = 2f
 private const val BADGE_DOT_RING_DP = 1.5f
 private val BADGE_RED = Color(0xFFFE2C55)
+// 图标/文字固定大小（山口 2026-12-27 定：固定大小，不跟随原生
+// 尺寸）：图标恒 24dp 固定框、非方形等比放不压不拉；标签恒
+// 12sp。取图栅格长边 48dp 像素（显示 2 倍）在 UnifiedDock /
+// Muse 本家取图处。改一处同步 FallbackDock 同口径。
+private const val ICON_DP = 24f
+private const val LABEL_SP = 12f
+// 排布固定总高：图标24 + 间隔3（LiquidBottomTab spacedBy）
+// + 标签行高14 = 41dp，栏高64/胶囊56都装得下不重叠；
+// 标签行高写死，不随宿主字体度量漂移压到图标上。
+private const val LABEL_LINE_DP = 14f
+private const val ICON_LABEL_GAP_DP = 3f
 
 /** 镂空圆环角标（纯显示共用件）：modifier 决定位置与尺寸。 */
 @Composable
@@ -912,9 +926,15 @@ private fun GlassSurface(
                     // 证明不了画面高亮动没动，这行是组合层实测。
                     if (!sampled) {
                         LaunchedEffect(followed) {
-                            onDragLog(
+                            val ratios = labels.indices.joinToString(",") {
+                            "格" + it + ":" + String.format(
+                                "%.2f",
+                                (1f - abs(drag - it)).coerceIn(0f, 1f))
+                        }
+                        onDragLog(
                                 "画面高亮格=" + followed +
                                 " 胶囊位置=" + String.format("%.2f", drag) +
+                                " 选中态比例=" + ratios +
                                 " 选中格=" + selectedIndex
                             )
                         }
@@ -961,7 +981,7 @@ private fun GlassSurface(
                             // 高亮格用宿主原生的「实心」版，其余格用原生「线性」版；
                             // 实心版没取到才退回线性版。长按拖动高亮经过的那一格，
                             // 显示的就是它「点击时」的那套图标。图标恒 24dp。
-                            val iconDp = 24f
+                            val iconDp = ICON_DP
                             // 收起时格宽只剩约 8dp，Modifier.size 会被父约束
                             // 压到格宽，24dp 图标实际只画约 8dp；
                             // requiredSize 无视父约束，按 24dp 真尺寸画。
@@ -984,28 +1004,39 @@ private fun GlassSurface(
                             // 选中实心图原图原色完全不动；未选中方式2 只翻黑白灰、
                             // 彩色保留（用户 2026-12-19 选定，21 家同步）。
                             // 文字跟随当前显示那张图标的主色（未选中取翻完后的主色）。
-                            val iconInk = if (showFill && selectedLabelColor != 0) {
-                                // 宿主原生选中文字色实测（腾讯先锋 tv_tab_title
-                                // 当前色，首页/社群同口径）；拖动取样层也走它。
+                            // 文字色按胶囊盖住比例在未选中/选中色之间
+                            // 渐变，不许过半格才跳变（拖动生效不完全
+                            // 的一截就是文字色跳变、图标渐变对不上）。
+                            val fillInk = if (selectedLabelColor != 0) {
                                 selectedLabelColor
-                            } else if (!showFill && unselectedLabelColor != 0) {
-                                // 宿主原生未选中文字色实测，不按图标主色猜
-                                // （猜出来有的绿有的不绿，用户真机指出）。
-                                unselectedLabelColor
-                            } else if (showFill) {
-                                fillInks.getOrNull(index)?.takeIf { it != 0 }
-                                    ?: iconInks.getOrNull(index)?.takeIf { it != 0 }
                             } else {
-                                displayInks.getOrNull(index)?.takeIf { it != 0 }
+                                fillInks.getOrNull(index)?.takeIf { it != 0 }
+                                    ?: iconInks.getOrNull(index)
+                                        ?.takeIf { it != 0 }
                             }
-                            val ink = if (iconInk != null) Color(iconInk) else contentColor
+                            val lineInk = if (unselectedLabelColor != 0) {
+                                unselectedLabelColor
+                            } else {
+                                displayInks.getOrNull(index)
+                                    ?.takeIf { it != 0 }
+                            }
+                            val inkFraction = if (sampled || collapse > 0f) {
+                                if (isSelected) 1f else 0f
+                            } else overlap
+                            val ink = lerp(
+                                if (lineInk != null) Color(lineInk)
+                                    else contentColor,
+                                if (fillInk != null) Color(fillInk)
+                                    else contentColor,
+                                inkFraction
+                            )
                             // icons 为空 = 这个宿主一个真实图标都没取到：
                             // 干脆不画图标，只留文字。以前这里会退回一套通用线稿图标，
                             // 跟原生完全对不上，用户看到的就是「tab 图标都不对」。
                             // 用户明确要求：**只显示原生图标，不要线稿代替**。
                             // 取不到图标就只留文字。
                             if (icons.isNotEmpty() && nativeIcon != null) {
-                                Box {
+                                Box(modifier = Modifier.size(iconDp.dp)) {
                                 // 主层线框打底、实心按胶囊盖住比例叠加：
                                 // 胶囊照到一点，选中态就显示一点。
                                 if (!sampled && collapse == 0f
@@ -1020,6 +1051,7 @@ private fun GlassSurface(
                                                     iconCenterShiftDp.dp.toPx()
                                                 }
                                             },
+                                        contentScale = ContentScale.Fit,
                                         filterQuality = FilterQuality.High,
                                         colorFilter = null
                                     )
@@ -1038,7 +1070,9 @@ private fun GlassSurface(
                                                 iconCenterShiftDp.dp.toPx()
                                             }
                                         },
-                                    // 图标位图按显示尺寸 2 倍以上栅格化，
+                                    // 固定框等比放：非方形图标不压不拉。
+                                    contentScale = ContentScale.Fit,
+                                    // 图标位图按显示尺寸 2 倍栅格化，
                                     // 高画质缩放下采样，边缘才不会有锯齿。
                                     filterQuality = FilterQuality.High,
                                     // 原图原色：不加任何 colorFilter。
@@ -1055,15 +1089,25 @@ private fun GlassSurface(
                                 // 选中文字是唯一内容，放大到 14sp；其余恒 12sp。
                                 Text(
                                     text = label,
-                                    modifier = Modifier.graphicsLayer {
-                                        alpha = if (isSelected && noIcons) 1f
-                                            else (1f - collapse * 2f).coerceIn(0f, 1f)
-                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            alpha = if (isSelected && noIcons) 1f
+                                                else (1f - collapse * 2f)
+                                                    .coerceIn(0f, 1f)
+                                        },
                                     fontSize = if (isSelected && noIcons)
-                                        (12f + 2f * collapse).sp else 12.sp,
+                                        (LABEL_SP + 2f * collapse).sp
+                                        else LABEL_SP.sp,
+                                    lineHeight = if (isSelected && noIcons)
+                                        (LABEL_LINE_DP + 2f * collapse).sp
+                                        else LABEL_LINE_DP.sp,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Visible,
+                                    // 长标签省略号收在自己格内，
+                                    // 不许溢出压到邻格图标/文字。
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
                                     color = ink
                                 )
                             }
@@ -1084,7 +1128,7 @@ private fun GlassSurface(
             val dot = with(density) { BADGE_HEIGHT_DP.dp.toPx() }
             badges.forEachIndexed { i, count ->
                 if (count == 0 || i >= n) return@forEachIndexed
-                val iconDp = 24f
+                val iconDp = ICON_DP
                 val iconPx = with(density) { iconDp.dp.toPx() }
                 // 锚点跟当前显示图标的墨迹右上角走（选中格实心版、其余线框版），
                 // 图标右上角空的形状角标不再飘空处。
@@ -1092,12 +1136,16 @@ private fun GlassSurface(
                     ?: iconAnchors.getOrNull(i)
                 val iconRight = tabsRect.left + pad + cellW * (i + 0.5f) - iconPx / 2f +
                     iconPx * (anchor?.getOrNull(0) ?: 1f)
-                // 有标签时图标列（图标+12sp 标签）在 64dp 栏内居中，图标顶约在栏顶下 13dp；
-                // 无标签时图标在栏高内居中。再加墨迹顶边偏移。
+                // 有标签时图标列总高41dp（24+3+14）在64dp栏内
+                // 居中：图标顶 = 栏顶 + 4dp内边距 + (56-41)/2
+                // = 栏顶下11.5dp；无标签图标栏高内居中。
                 val iconTop = (if (labels.getOrNull(i).isNullOrEmpty()) {
                     tabsRect.top + (tabsRect.height() - iconPx) / 2f
                 } else {
-                    tabsRect.top + with(density) { 13.dp.toPx() }
+                    tabsRect.top + with(density) {
+                        (4f + (56f - (ICON_DP + ICON_LABEL_GAP_DP
+                            + LABEL_LINE_DP)) / 2f).dp.toPx()
+                    }
                 }) + iconPx * (anchor?.getOrNull(1) ?: 0f)
                 val badgeText = if (count == -2) badgeTexts.getOrNull(i).orEmpty() else ""
                 val badgeImage = if (count == -3) badgeImages.getOrNull(i) else null

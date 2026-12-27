@@ -94,6 +94,11 @@ internal class SettingsState(private val ctx: Context) : SettingsModel {
         DockPrefs.setLogApps(ctx, next)
     }
 
+    override fun setLogApps(pkgs: Set<String>) {
+        logApps.value = pkgs.toSet()
+        DockPrefs.setLogApps(ctx, pkgs)
+    }
+
     override fun setThemeMode(value: Int) {
         themeMode.value = value; DockPrefs.setThemeMode(ctx, value)
     }

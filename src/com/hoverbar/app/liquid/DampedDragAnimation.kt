@@ -69,6 +69,8 @@ class DampedDragAnimation(
 
     private var pressJob: Job? = null
     private var releaseJob: Job? = null
+    private var valueJob: Job? = null
+    private var snapJob: Job? = null
 
     private val velocityTracker = VelocityTracker()
     private val startMark = TimeSource.Monotonic.markNow()
@@ -127,9 +129,12 @@ class DampedDragAnimation(
 
     fun updateValue(value: Float) {
         val targetValue = value.coerceIn(valueRange)
-        // Kyant 原样普通 launch；progress 写动画当前值而非目标值，
-        // 否则图标高亮按手指目标先跳格、胶囊弹簧滞后，视觉脱节生硬。
-        animationScope.launch {
+        // progress 写动画当前值而非目标值，否则图标高亮按手指
+        // 目标先跳格、胶囊弹簧滞后，视觉脱节生硬。旧的 animate
+        // 任务先取消，不许排队一串弹簧互相打架拖动发飘。
+        snapJob?.cancel()
+        valueJob?.cancel()
+        valueJob = animationScope.launch {
             valueAnimation.animateTo(targetValue, valueAnimationSpec) {
                 progressState.floatValue = this.value
                 updateVelocity()
@@ -137,8 +142,26 @@ class DampedDragAnimation(
         }
     }
 
+    /**
+     * 拖动中胶囊直接跟手指绝对位置（设置页底栏口径）：每帧
+     * 新起一个弹簧追手指，弹簧滞后+反复取消就是拖动不稳定、
+     * 选中态比例断续。松手再 updateValue 弹簧落格。
+     */
+    fun snapValue(value: Float) {
+        val targetValue = value.coerceIn(valueRange)
+        valueJob?.cancel()
+        snapJob?.cancel()
+        snapJob = animationScope.launch {
+            valueAnimation.snapTo(targetValue)
+            progressState.floatValue = targetValue
+            updateVelocity()
+        }
+    }
+
 
     fun animateToValue(value: Float) {
+        valueJob?.cancel()
+        snapJob?.cancel()
         animationScope.launch {
             mutatorMutex.mutate {
                 press()

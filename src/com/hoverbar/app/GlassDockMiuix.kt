@@ -1286,6 +1286,21 @@ private fun LogPage(
                 "一个都不勾 = 按上面的总开关记录全部。",
             color = pal.sub, fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+        // 全选/清空（山口 2026-12-27：每次还要单独一个一个选中）。
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+            GlassDialogButton(
+                onClick = { state.setLogApps(Hosts.all().toSet()) },
+                modifier = Modifier.weight(1f),
+                role = GlassDialogButtonRole.Primary,
+                insideMargin = PaddingValues(horizontal = 8.dp),
+            ) { Text("全选", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+            Spacer(Modifier.width(12.dp))
+            GlassDialogButton(
+                onClick = { state.setLogApps(emptySet()) },
+                modifier = Modifier.weight(1f),
+                insideMargin = PaddingValues(horizontal = 8.dp),
+            ) { Text("清空", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+        }
         Hosts.all().toList().chunked(4).forEach { rowItems ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 rowItems.forEach { pkg ->
@@ -1481,6 +1496,11 @@ private fun ColumnScope.LogDialogContent(
             color = colors.title, fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (selecting) {
+            // 查看日志多选也一键全选，不用一条一条勾。
+            Text("全选", color = colors.accent, fontSize = 14.sp,
+                modifier = Modifier.clickable {
+                    checked = lines.indices.toSet()
+                }.padding(8.dp))
             Text("取消", color = colors.sub, fontSize = 14.sp,
                 modifier = Modifier.clickable {
                     selecting = false

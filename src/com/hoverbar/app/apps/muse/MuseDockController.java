@@ -402,7 +402,9 @@ public final class MuseDockController {
             android.content.res.Resources res = act.getResources();
             String[] names = MuseAssets.iconNames();
             float d = res.getDisplayMetrics().density;
-            int px = Math.max(1, (int) (24 * d));
+            // 显示恒 24dp 固定框，栅格按显示 2 倍（48dp 像素），
+            // 同其它家口径，边缘超采样不糊。
+            int px = Math.max(1, (int) (48 * d));
             boolean dark = isDark(act);
             int tint = filled
                     ? (dark ? 0xFFFFFFFF : 0xFF161616)

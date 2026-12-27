@@ -474,12 +474,40 @@ public final class FallbackDock implements DockLayer {
             return result;
         }
 
+        /** 固定框等比画图标：非方形不压不拉，长边贴框、居中。 */
+        private void drawIconFit(Canvas canvas, Bitmap bmp,
+                float cx, float cy, float box) {
+            if (bmp == null || bmp.isRecycled()
+                    || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) return;
+            float scale = Math.min(box / bmp.getWidth(),
+                    box / bmp.getHeight());
+            float w = bmp.getWidth() * scale;
+            float h = bmp.getHeight() * scale;
+            iconBox.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+            canvas.drawBitmap(bmp, null, iconBox, image);
+        }
+
+        private static int blendColor(int from, int to, float fraction) {
+            float f = Math.max(0f, Math.min(1f, fraction));
+            int a = Math.round(((from >>> 24) & 0xFF) * (1f - f)
+                    + ((to >>> 24) & 0xFF) * f);
+            int r = Math.round(((from >> 16) & 0xFF) * (1f - f)
+                    + ((to >> 16) & 0xFF) * f);
+            int g = Math.round(((from >> 8) & 0xFF) * (1f - f)
+                    + ((to >> 8) & 0xFF) * f);
+            int b = Math.round((from & 0xFF) * (1f - f)
+                    + (to & 0xFF) * f);
+            return (a << 24) | (r << 16) | (g << 8) | b;
+        }
+
         private void drawTabs(Canvas canvas) {
             int count = Math.max(1, labels.length);
             if (count == 0) return;
             float cell = tabs.width() / (float) count;
+            // 固定大小同玻璃层口径：图标恒 24dp 框、文字恒 12dp，
+            // 不跟随原生尺寸（山口 2026-12-27 定）。
             float iconSize = Math.min(dp(24f), tabs.height() * 0.42f);
-            float labelSize = Math.min(dp(11f), tabs.height() * 0.22f);
+            float labelSize = Math.min(dp(12f), tabs.height() * 0.22f);
             text.setTextSize(labelSize);
 
             for (int i = 0; i < count; i++) {
@@ -497,39 +525,61 @@ public final class FallbackDock implements DockLayer {
                 float overlap = dragIndex >= 0f
                         ? Math.max(0f, 1f - Math.abs(dragIndex - i))
                         : (on ? 1f : 0f);
-                float centerY = tabs.centerY() - (labelSize > 0 ? labelSize * 0.2f : 0f);
+                // 排布同玻璃层固定总高：图标24+间隔3+标签行高14
+                // =41dp 在栏内居中；无标签图标居中。旧版图标中心
+                // 和标签基线各算各的，栏矮时图标底压到文字上。
+                String label0 = i < labels.length ? labels[i] : "";
+                boolean hasLabel = label0 != null && label0.length() > 0;
+                float gap = dp(3f);
+                float labelLine = dp(14f);
+                float groupH = hasLabel
+                        ? iconSize + gap + labelLine : iconSize;
+                float groupTop = tabs.centerY() - groupH / 2f;
+                float centerY = groupTop + iconSize / 2f;
 
                 if (shownIcon != null && !shownIcon.isRecycled()) {
-                    float half = iconSize / 2f;
-                    iconBox.set(cx - half, centerY - half, cx + half, centerY + half);
                     image.setColorFilter(null);
                     if (dragIndex >= 0f && fillIcon != null && icon != null
                             && fillIcon != icon) {
                         Bitmap line = (i < keepLines.length && keepLines[i])
                                 ? icon : flipAchromatic(icon, dark);
                         image.setAlpha(255);
-                        canvas.drawBitmap(line, null, iconBox, image);
+                        drawIconFit(canvas, line, cx, centerY, iconSize);
                         image.setAlpha(Math.round(255f * overlap));
-                        canvas.drawBitmap(fillIcon, null, iconBox, image);
+                        drawIconFit(canvas, fillIcon, cx, centerY, iconSize);
                     } else {
                         image.setAlpha(255);
-                        canvas.drawBitmap(shownIcon, null, iconBox, image);
+                        drawIconFit(canvas, shownIcon, cx, centerY, iconSize);
                     }
                     image.setAlpha(255);
                     image.setColorFilter(null);
                 }
 
-                String label = i < labels.length ? labels[i] : "";
-                if (label != null && label.length() > 0) {
+                String label = label0;
+                if (hasLabel) {
                     text.setFakeBoldText(on);
-                    // 文字跟随图标主色（未选中取翻完后的）；取不到退回玻璃内容色。
-                    int ink = on && selectedLabelColor != 0 ? selectedLabelColor
-                            : !on && unselectedLabelColor != 0 ? unselectedLabelColor
-                            : (exempt ? dominantInk(fillIcon)
-                            : flipInk(dominantInk(icon), dark));
-                    text.setColor(ink != 0 ? ink
-                            : (dark ? 0xFFEDEDED : 0xFF161616));
-                    canvas.drawText(label, cx, tabs.bottom - labelSize * 0.55f, text);
+                    // 文字色按胶囊盖住比例渐变，同玻璃层。
+                    int fillInk = selectedLabelColor != 0
+                            ? selectedLabelColor : dominantInk(fillIcon);
+                    int lineInk = unselectedLabelColor != 0
+                            ? unselectedLabelColor
+                            : flipInk(dominantInk(icon), dark);
+                    int fallbackInk = dark ? 0xFFEDEDED : 0xFF161616;
+                    if (fillInk == 0) fillInk = fallbackInk;
+                    if (lineInk == 0) lineInk = fallbackInk;
+                    int ink = blendColor(lineInk, fillInk, overlap);
+                    text.setColor(ink);
+                    // 长标签省略号收在自己格内，不压邻格。
+                    String shownLabel = label;
+                    while (shownLabel.length() > 1
+                            && text.measureText(shownLabel)
+                                    > cell - dp(8f)) {
+                        shownLabel = shownLabel.substring(
+                                0, shownLabel.length() - 2) + "…";
+                    }
+                    float baseline = groupTop + iconSize + gap
+                            + labelLine * 0.78f;
+                    canvas.drawText(shownLabel, cx, baseline, text);
                 }
 
                 int badge = i < badges.length ? badges[i] : 0;
