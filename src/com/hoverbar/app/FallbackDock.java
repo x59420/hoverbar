@@ -148,6 +148,16 @@ public final class FallbackDock implements DockLayer {
     }
 
     @Override
+    public void setComplementaryCrossfade(boolean enabled) {
+        glass.setComplementaryCrossfade(enabled);
+    }
+
+    @Override
+    public void setIconDisplayDp(float dp) {
+        glass.setIconDisplayDp(dp);
+    }
+
+    @Override
     public void setBadges(int[] counts) {
         glass.setBadges(counts);
     }
@@ -220,6 +230,8 @@ public final class FallbackDock implements DockLayer {
         private Bitmap[] icons = new Bitmap[0];
         private Bitmap[] fills = new Bitmap[0];
         private boolean[] keepLines = new boolean[0];
+        private boolean complementaryCrossfade;
+        private float iconDisplayDp = 24f;
         private int selectedLabelColor;
         private int unselectedLabelColor;
         private int selected;
@@ -286,6 +298,16 @@ public final class FallbackDock implements DockLayer {
 
         public void setTabKeepLineColors(boolean[] keepLine) {
             this.keepLines = keepLine == null ? new boolean[0] : keepLine.clone();
+            invalidate();
+        }
+
+        public void setComplementaryCrossfade(boolean enabled) {
+            this.complementaryCrossfade = enabled;
+            invalidate();
+        }
+
+        public void setIconDisplayDp(float dp) {
+            if (dp > 0f) this.iconDisplayDp = dp;
             invalidate();
         }
 
@@ -504,9 +526,10 @@ public final class FallbackDock implements DockLayer {
             int count = Math.max(1, labels.length);
             if (count == 0) return;
             float cell = tabs.width() / (float) count;
-            // 固定大小同玻璃层口径：图标恒 24dp 框、文字恒 12dp，
-            // 不跟随原生尺寸（山口 2026-12-27 定）。
-            float iconSize = Math.min(dp(24f), tabs.height() * 0.42f);
+            // 固定大小同玻璃层口径：图标默认 24dp 框、文字恒
+            // 12dp；得物/联通照原生单独调显示框（山口定）。
+            float iconSize = Math.min(dp(iconDisplayDp),
+                    tabs.height() * 0.62f);
             float labelSize = Math.min(dp(12f), tabs.height() * 0.22f);
             text.setTextSize(labelSize);
 
@@ -543,7 +566,10 @@ public final class FallbackDock implements DockLayer {
                             && fillIcon != icon) {
                         Bitmap line = (i < keepLines.length && keepLines[i])
                                 ? icon : flipAchromatic(icon, dark);
-                        image.setAlpha(255);
+                        // 丝目两态同轮廓只换颜色：线框随比例退、
+                        // 实心随比例进，半程一张混色图不叠影。
+                        image.setAlpha(complementaryCrossfade
+                                ? Math.round(255f * (1f - overlap)) : 255);
                         drawIconFit(canvas, line, cx, centerY, iconSize);
                         image.setAlpha(Math.round(255f * overlap));
                         drawIconFit(canvas, fillIcon, cx, centerY, iconSize);

@@ -606,11 +606,15 @@ public final class MuseBarHook {
     // 2026-12-27 19:09 真机截图抬太高：没量到先 -64dp，而对话框
     // 原生底边本就停在屏底上方（自带导航/底栏让开，约 44dp），
     // -64 等于重复抬一遍；实测修正又只在下一次重组才生效、没人
-    // 触发重组，截图时还停在 -64。改法：offset 用布局 lambda
-    // （X/3SE.A03，offset(Density.()->IntOffset)），布局时读当前
-    // 实测 offset；背景节点量到原生底边后请宿主重排，下一帧就
-    // 修正到停 Dock 顶边上方 4dp，不等重组。没量到先 -32dp
-    // （按原生底边约屏底上方 44dp 估，量到立刻修正）。
+    // 触发重组，截图时还停在 -64。0.2.198 改 offset 布局 lambda
+    // （X/3SE.A03 + Proxy Function1）后真机 Muse 闪退（推测：
+    // 布局时宿主拆 IntOffset 返回值/代理 lambda 任一环对不上就
+    // 在宿主布局里崩，我们的 try/catch 兜不到布局线程那一崩）。
+    // 紧急改回 0.2.197 真机没闪的固定 offset（X/3SE.A01），
+    // Proxy lambda 整套删除；实测修正靠下一次重组（打字/滚动/
+    // 审批出现都会重组）读新 offset，停位先 -32dp 估、量到后
+    // 重组修正到停 Dock 顶边上方 4dp。宁可停位慢一帧修正，
+    // 不能闪退。
     // 第 30 参那处绝不动、不恢复内容留白，底色不会因为抬高回来：
     // offset 只挪对话框自己的绘制/触摸停位，不改骨架 spacer、
     // 不改内容层高度，内容仍铺到屏底从 Dock 后面过。
@@ -627,6 +631,15 @@ public final class MuseBarHook {
     private static volatile float composerOffsetDp = -32f;
     /** 布局 lambda 上次真正应用的 offset dp，实测换算只认它防同帧翻跳。 */
     private static volatile float composerAppliedOffsetDp = -32f;
+    // 闪退防护熔断（2026-12-27 19:53 真机 0.2.198 Muse 闪退）：
+    // 本批新钩子任一处在 proceed 里抛、或防护命中，就停用那一处
+    // 退回原生，本进程不再重试；宁可不生效不能闪退。命中记日志。
+    private static volatile boolean composerGuardTripped;
+    private static volatile boolean arrowGuardTripped;
+    private static volatile boolean opacityGuardTripped;
+    private static volatile boolean clearanceGuardTripped;
+    /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
+    private static volatile float lastRelayoutOffsetDp = Float.NaN;
 
     static int composerRaised() { return COMPOSER_RAISED.get(); }
 
@@ -665,22 +678,24 @@ public final class MuseBarHook {
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
                 Object[] args = chain.getArgs().toArray();
+                Object[] orig = args == null ? null : args.clone();
+                boolean mutated = false;
                 try {
-                    if (args != null && args.length > 2 && args[2] != null
+                    if (!composerGuardTripped && args != null
+                            && args.length > 2 && args[2] != null
                             && isComposerContent(args[2])
                             && MuseDockController.suppressNative()) {
                         float offDp = composerOffsetDp();
-                        Object raised = offsetLambdaOuter(args[1], cl);
-                        if (raised == null) {
-                            raised = offsetOuter(args[1], cl, offDp);
-                            composerAppliedOffsetDp = offDp;
-                        }
+                        Object raised = offsetOuter(args[1], cl, offDp);
                         if (raised != null) {
                             args[1] = raised;
+                            mutated = true;
+                            composerAppliedOffsetDp = offDp;
                             if (COMPOSER_RAISED.incrementAndGet() == 1) {
                                 Glass.log("Muse:对话框整框已抬高 offset="
-                                        + offDp + "dp（整列offset布局lambda最外层，"
-                                        + "实测原生底边后下一帧修正到底边停"
+                                        + offDp + "dp（整列固定offset最外层，"
+                                        + "0.2.197真机没闪的路子；实测原生"
+                                        + "底边后下一次重组修正到底边停"
                                         + "Dock顶边上方4dp，形状不变；"
                                         + "第30参drawBehindNavigationBars未动，"
                                         + "底色复查看内容层底/骨架留白行）");
@@ -691,10 +706,24 @@ public final class MuseBarHook {
                         }
                     }
                 } catch (Throwable t) {
-                    Glass.warnOnce("muse-composer-box",
-                            "Muse:对话框整框抬高失败 " + t);
+                    composerGuardTripped = true;
+                    Glass.warnOnce("muse-guard-composer",
+                            "Muse:闪退防护命中 对话框抬高已停用退回原生 " + t);
+                    args = orig;
+                    mutated = false;
                 }
-                return chain.proceed(args);
+                try {
+                    return chain.proceed(args);
+                } catch (Throwable t) {
+                    if (mutated && orig != null) {
+                        composerGuardTripped = true;
+                        Glass.warnOnce("muse-guard-composer-proceed",
+                                "Muse:闪退防护命中 对话框抬高proceed抛错"
+                                        + " 已停用并用原生参数重试 " + t);
+                        return chain.proceed(orig);
+                    }
+                    throw t;
+                }
             });
             Glass.log("Muse:对话框整框抬高钩子 已挂 类=X.11v");
         } catch (Throwable t) {
@@ -720,9 +749,8 @@ public final class MuseBarHook {
         return false;
     }
 
-    /** offset(0,offDp) 放链最外层：整框一起抬，不只抬里面的文字。 */
-    private static Object offsetOuter(Object modifier, ClassLoader cl,
-                                      float offDp) {
+    /** 固定 offset(0,offDp) modifier 本体（X/3SE.A01，0.2.197 真机没闪）。 */
+    private static Object fixedOffsetModifier(ClassLoader cl, float offDp) {
         try {
             Class<?> mod = Class.forName("X.3du", false, cl);
             Object empty = mod.getField("A00").get(null);
@@ -739,90 +767,28 @@ public final class MuseBarHook {
             }
             if (a01 == null) return null;
             a01.setAccessible(true);
-            Object off = a01.invoke(null, empty, 0f, offDp);
+            return a01.invoke(null, empty, 0f, offDp);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-offset-fixed",
+                    "Muse:固定offset构造失败 " + t);
+            return null;
+        }
+    }
+
+    /** offset(0,offDp) 放链最外层：整框一起抬，不只抬里面的文字。 */
+    private static Object offsetOuter(Object modifier, ClassLoader cl,
+                                      float offDp) {
+        try {
+            Class<?> mod = Class.forName("X.3du", false, cl);
+            Object empty = mod.getField("A00").get(null);
+            Object off = fixedOffsetModifier(cl, offDp);
+            if (off == null) return null;
             Method then = mod.getMethod("B0u", mod);
             then.setAccessible(true);
             return then.invoke(off, modifier == null ? empty : modifier);
         } catch (Throwable t) {
             Glass.warnOnce("muse-offset-outer",
                     "Muse:offset最外层构造失败 " + t);
-            return null;
-        }
-    }
-
-    /**
-     * offset 布局 lambda 放链最外层：X/3SE.A03(Modifier, Function1)
-     * 是 Modifier.offset(Density.() -> IntOffset)（拆官方包核对），
-     * lambda 布局时读当前实测 offset（IntOffset 打包 long：
-     * x 高 32 位、y 低 32 位）。背景节点量到原生底边、offset 变了
-     * 请宿主重排，下一帧对话框就停到 Dock 顶边上方 4dp，不等
-     * 下一次重组——19:09 截图抬太高就是修正没触发、停在默认值。
-     * lambda 构造失败返回 null，调用方退回固定 offset。
-     */
-    private static Object offsetLambdaOuter(Object modifier, ClassLoader cl) {
-        try {
-            Class<?> mod = Class.forName("X.3du", false, cl);
-            Object empty = mod.getField("A00").get(null);
-            Object off = composerOffsetLambda(cl);
-            if (off == null) return null;
-            Method then = mod.getMethod("B0u", mod);
-            then.setAccessible(true);
-            return then.invoke(off, modifier == null ? empty : modifier);
-        } catch (Throwable t) {
-            Glass.warnOnce("muse-offset-lambda",
-                    "Muse:offset布局lambda构造失败 退回固定offset " + t);
-            return null;
-        }
-    }
-
-    /** 只造 offset 布局 lambda 本体（读对话框同步抬高量），不拼链。 */
-    private static Object composerOffsetLambda(ClassLoader cl) {
-        try {
-            Class<?> mod = Class.forName("X.3du", false, cl);
-            Object empty = mod.getField("A00").get(null);
-            Class<?> offset = Class.forName("X.3SE", false, cl);
-            Class<?> fn1 = Class.forName(
-                    "kotlin.jvm.functions.Function1", false, cl);
-            Method a03 = null;
-            for (Method m : offset.getDeclaredMethods()) {
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 2 && pt[0].getName().equals("X.3du")
-                        && pt[1] == fn1 && "A03".equals(m.getName())) {
-                    a03 = m;
-                    break;
-                }
-            }
-            if (a03 == null) return null;
-            Object lambda = java.lang.reflect.Proxy.newProxyInstance(
-                    cl, new Class<?>[] { fn1 },
-                    (proxy, method, margs) -> {
-                        if ("invoke".equals(method.getName())) {
-                            float density = MuseDockController.density();
-                            float off = composerOffsetDp();
-                            composerAppliedOffsetDp = off;
-                            int y = density > 0f
-                                    ? Math.round(off * density) : 0;
-                            return Long.valueOf(y & 0xFFFFFFFFL);
-                        }
-                        if ("toString".equals(method.getName())) {
-                            return "hoverbar-composer-offset";
-                        }
-                        if ("hashCode".equals(method.getName())) {
-                            return Integer.valueOf(
-                                    System.identityHashCode(proxy));
-                        }
-                        if ("equals".equals(method.getName())) {
-                            return Boolean.valueOf(margs != null
-                                    && margs.length > 0
-                                    && proxy == margs[0]);
-                        }
-                        return null;
-                    });
-            a03.setAccessible(true);
-            return a03.invoke(null, empty, lambda);
-        } catch (Throwable t) {
-            Glass.warnOnce("muse-offset-lambda",
-                    "Muse:offset布局lambda构造失败 退回固定offset " + t);
             return null;
         }
     }
@@ -844,8 +810,9 @@ public final class MuseBarHook {
      * y=-bottomPadding）。根因：对话框整列被本模块 offset 抬
      * 高，箭头不在整列里、没跟着抬，还停原生 bottomPadding
      * 位置，于是被抬高后的对话框/Dock 挡一截。改法只钩 A0B，
-     * 在原生 Modifier 链末尾追加同一个对话框 offset 布局
-     * lambda（align/原生 offset 顺序原样）：箭头相对对话框照
+     * 在原生 Modifier 链末尾追加同一个对话框固定 offset
+     * （align/原生 offset 顺序原样；0.2.198 的 Proxy 布局
+     * lambda 已随闪退防护整套删除）：箭头相对对话框照
      * 原生，跟着整体同步抬高；对话框长高/审批卡出现时原生
      * bottomPadding 本就跟着变，箭头照原生在整体上方走，本
      * 模块只补同步抬高这一份。第 30 参不动，对话框+审批卡
@@ -883,10 +850,14 @@ public final class MuseBarHook {
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
                 Object[] args = chain.getArgs().toArray();
+                Object[] orig = args == null ? null : args.clone();
+                boolean mutated = false;
                 try {
-                    if (args != null && args.length == 9
+                    if (!arrowGuardTripped && args != null
+                            && args.length == 9
                             && MuseDockController.suppressNative()) {
-                        Object off = composerOffsetLambda(cl);
+                        float offDp = composerOffsetDp();
+                        Object off = fixedOffsetModifier(cl, offDp);
                         if (off != null) {
                             Class<?> mod = Class.forName("X.3du",
                                     false, cl);
@@ -896,7 +867,7 @@ public final class MuseBarHook {
                             Object base = args[2] == null
                                     ? empty : args[2];
                             args[2] = then.invoke(base, off);
-                            float offDp = composerOffsetDp();
+                            mutated = true;
                             if (Float.isNaN(scrollArrowLoggedOffsetDp)
                                     || Math.abs(offDp
                                             - scrollArrowLoggedOffsetDp)
@@ -922,16 +893,46 @@ public final class MuseBarHook {
                         }
                     }
                 } catch (Throwable t) {
-                    Glass.warnOnce("muse-scroll-arrow",
-                            "Muse:回到底部箭头同步抬高失败 " + t);
+                    arrowGuardTripped = true;
+                    Glass.warnOnce("muse-guard-arrow",
+                            "Muse:闪退防护命中 回到底部箭头同步抬高"
+                                    + "已停用退回原生 " + t);
+                    args = orig;
+                    mutated = false;
                 }
-                return chain.proceed(args);
+                try {
+                    return chain.proceed(args);
+                } catch (Throwable t) {
+                    if (mutated && orig != null) {
+                        arrowGuardTripped = true;
+                        Glass.warnOnce("muse-guard-arrow-proceed",
+                                "Muse:闪退防护命中 箭头同步抬高proceed抛错"
+                                        + " 已停用并用原生参数重试 " + t);
+                        return chain.proceed(orig);
+                    }
+                    throw t;
+                }
             });
             Glass.log("Muse:回到底部箭头钩子 已挂"
                     + " 类=HatchConversationScrollingKt.A0B");
         } catch (Throwable t) {
             Glass.warnOnce("muse-scroll-arrow-hook",
                     "Muse:回到底部箭头钩子挂不上 " + t);
+        }
+    }
+
+    /** offset 变了才请宿主重排，防实测抖动触发重排/重绘循环卡死。 */
+    private static void requestRelayoutIfOffsetChanged() {
+        try {
+            float off = composerOffsetDp();
+            if (Float.isNaN(lastRelayoutOffsetDp)
+                    || Math.abs(off - lastRelayoutOffsetDp) > 1f) {
+                lastRelayoutOffsetDp = off;
+                MuseDockController.requestHostRelayout();
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-guard-relayout",
+                    "Muse:闪退防护命中 请宿主重排失败已跳过 " + t);
         }
     }
 
@@ -942,7 +943,7 @@ public final class MuseBarHook {
      * 高 36..240dp（文字多了长高往上长，底边不动）、底边落在
      * Dock 带附近的节点认对话框外框。原生底边=实测底边-offset，
      * 登记高度/顶边供聊天列表让开量跟实际高度走；offset 变了
-     * 请宿主重排，布局 lambda 下一帧修正停位。认中返回 true，
+     * 请宿主重排，下一次重组读新固定 offset 修正停位。认中返回 true，
      * 调用方不压这个节点的背景（对话框背景压透明了消息就从
      * 对话框后面透出来重叠，19:09 截图就是这样）。
      * 只登记不改节点颜色，底色压透明判据不变。
@@ -987,7 +988,7 @@ public final class MuseBarHook {
                             + "（连在一起整体抬高，底边停Dock顶边"
                             + "上方4dp，审批卡完整露在对话框上方；"
                             + "聊天让开量跟整体高走；不透明度90%）");
-                    MuseDockController.requestHostRelayout();
+                    requestRelayoutIfOffsetChanged();
                 }
                 return true;
             }
@@ -1019,11 +1020,11 @@ public final class MuseBarHook {
                         + " Dock顶边=" + dockTop
                         + " 目标底边=" + Math.round(dockTop - 4f * density)
                         + " offset=" + composerOffsetDp() + "dp"
-                        + "（布局lambda下一帧修正停位，底边停Dock顶边"
+                        + "（下一次重组读新固定offset修正停位，底边停Dock顶边"
                         + "上方4dp不多抬；聊天让开量跟实测高走；"
                         + "对话框/审批卡不透明度90%；"
                         + "骨架留白/底色未动，复查看骨架留白=0与内容层底行）");
-                MuseDockController.requestHostRelayout();
+                requestRelayoutIfOffsetChanged();
             }
             return true;
         } catch (Throwable ignored) {
@@ -1039,7 +1040,12 @@ public final class MuseBarHook {
      */
     private static final AtomicInteger COMPOSER_OPACITY_PRESSED =
             new AtomicInteger();
+    private static final java.util.Set<Object> OPACITY_PRESSED_NODES =
+            java.util.Collections.synchronizedSet(
+                    java.util.Collections.newSetFromMap(
+                            new java.util.WeakHashMap<Object, Boolean>()));
     private static void pressComposerOpacity90(Object node) {
+        if (opacityGuardTripped) return;
         try {
             Object color = fieldOf(node, "A01");
             if (!(color instanceof Long)) {
@@ -1067,14 +1073,21 @@ public final class MuseBarHook {
                             + colorDesc(Long.valueOf(pressed))
                             + "（形状原生、连在一起整体抬高不变）");
                 }
-                MuseDockController.requestHostRedraw();
+                // 只在同一节点第一次压时请重画：宿主每帧把颜色写回
+                // 不透明时再请重画会形成重绘循环（闪退/卡死嫌疑），
+                // 后续帧绘制前压 alpha 本帧就生效，不需要再请重画。
+                if (OPACITY_PRESSED_NODES.add(node)) {
+                    MuseDockController.requestHostRedraw();
+                }
             } else {
                 Glass.warnOnce("muse-composer-opacity-setfail",
                         "Muse:对话框/审批卡背景颜色字段写不进去 90%不透明没生效");
             }
         } catch (Throwable t) {
-            Glass.warnOnce("muse-composer-opacity",
-                    "Muse:对话框/审批卡90%不透明压失败 " + t);
+            opacityGuardTripped = true;
+            Glass.warnOnce("muse-guard-opacity",
+                    "Muse:闪退防护命中 对话框/审批卡90%不透明已停用"
+                            + "退回原生 " + t);
         }
     }
 
@@ -1314,13 +1327,15 @@ public final class MuseBarHook {
      * 把一条列表的 contentPadding bottom 抬到让开量。
      * 返回改后的 args 下标值已就地写入；日志每页每链每原值记一行。
      */
-    private static void applyContentClearance(Object[] args, int padIdx,
+    private static boolean applyContentClearance(Object[] args, int padIdx,
                                               int defaultIdx, int defaultBit,
                                               int modifierIdx, String kind,
                                               float clearance, String what,
                                               ClassLoader cl) {
         try {
-            if (!MuseDockController.suppressNative()) return;
+            if (clearanceGuardTripped) return false;
+            if (!MuseDockController.suppressNative()) return false;
+            if (!(clearance > 0f) || clearance > 600f) return false;
             int def = args[defaultIdx] instanceof Integer
                     ? ((Integer) args[defaultIdx]).intValue() : 0;
             boolean isDefault = (def & defaultBit) != 0;
@@ -1347,9 +1362,21 @@ public final class MuseBarHook {
                             + "让开量" + clearance + "dp 不改 modifier链="
                             + chain);
                 }
-                return;
+                return false;
             }
             Class<?> impl = Class.forName("X.2yB", false, cl);
+            // 改参前验类型：raised 塞不进原参数类型会在宿主组合里
+            // 崩且兜不到，先验 assignable，不对就退回原生不改。
+            Class<?> padType = Class.forName("X.2YB", false, cl);
+            if (!padType.isAssignableFrom(impl)) {
+                clearanceGuardTripped = true;
+                Glass.warnOnce("muse-guard-clearance-type",
+                        "Muse:闪退防护命中 内容让开PaddingValues实现类"
+                                + "塞不进参数类型 已停用退回原生 实现类="
+                                + impl.getName() + " 参数类型="
+                                + padType.getName());
+                return false;
+            }
             Object raised = impl.getConstructor(float.class, float.class,
                     float.class, float.class)
                     .newInstance(start, top, end, clearance);
@@ -1368,10 +1395,13 @@ public final class MuseBarHook {
                         + "第30参未动、骨架留白仍0、内容仍从Dock后面过）"
                         + " modifier链=" + chain);
             }
+            return true;
         } catch (Throwable t) {
-            Glass.warnOnce("muse-content-clearance",
-                    "Muse:内容底部让开失败 " + kind
-                            + " 最下面可能仍被Dock挡住 " + t);
+            clearanceGuardTripped = true;
+            Glass.warnOnce("muse-guard-clearance",
+                    "Muse:闪退防护命中 内容底部让开已停用退回原生 "
+                            + kind + " 最下面可能仍被Dock挡住 " + t);
+            return false;
         }
     }
 
@@ -1401,23 +1431,46 @@ public final class MuseBarHook {
                 target.setAccessible(true);
                 Hooks.hook(target).intercept(chain -> {
                     Object[] args = chain.getArgs().toArray();
-                    if (args != null && args.length == 13) {
-                        if (Boolean.TRUE.equals(args[11])) {
-                            // 聊天消息反向列表：只认聊天页，消息停
-                            // 对话框上方，让开量跟对话框实测高走；
-                            // 其它反向列表不碰。
-                            if (CURRENT_PAGE.contains("Conversation")) {
-                                applyContentClearance(args, 3, 10, 4, 7,
-                                        "LazyColumn反向聊天",
-                                        chatClearanceDp(), "对话框", cl);
+                    Object[] orig = args == null ? null : args.clone();
+                    boolean mutated = false;
+                    try {
+                        if (args != null && args.length == 13) {
+                            if (Boolean.TRUE.equals(args[11])) {
+                                // 聊天消息反向列表：只认聊天页，消息停
+                                // 对话框上方，让开量跟对话框实测高走；
+                                // 其它反向列表不碰。
+                                if (CURRENT_PAGE.contains("Conversation")) {
+                                    mutated = applyContentClearance(args, 3, 10, 4, 7,
+                                            "LazyColumn反向聊天",
+                                            chatClearanceDp(), "对话框", cl);
+                                }
+                            } else {
+                                mutated = applyContentClearance(args, 3, 10, 4, 7,
+                                        "LazyColumn", dockClearanceDp(),
+                                        "Dock", cl);
                             }
-                        } else {
-                            applyContentClearance(args, 3, 10, 4, 7,
-                                    "LazyColumn", dockClearanceDp(),
-                                    "Dock", cl);
                         }
+                    } catch (Throwable t) {
+                        clearanceGuardTripped = true;
+                        Glass.warnOnce("muse-guard-clearance-lazy",
+                                "Muse:闪退防护命中 LazyColumn让开已停用"
+                                        + "退回原生 " + t);
+                        args = orig;
+                        mutated = false;
                     }
-                    return chain.proceed(args);
+                    try {
+                        return chain.proceed(args);
+                    } catch (Throwable t) {
+                        if (mutated && orig != null) {
+                            clearanceGuardTripped = true;
+                            Glass.warnOnce("muse-guard-clearance-proceed",
+                                    "Muse:闪退防护命中 LazyColumn让开"
+                                            + "proceed抛错 已停用并用原生"
+                                            + "参数重试 " + t);
+                            return chain.proceed(orig);
+                        }
+                        throw t;
+                    }
                 });
                 Glass.log("Muse:内容底部让开钩子 已挂 LazyColumn X.3PQ.A01");
             }
@@ -1450,14 +1503,37 @@ public final class MuseBarHook {
                 target.setAccessible(true);
                 Hooks.hook(target).intercept(chain -> {
                     Object[] args = chain.getArgs().toArray();
-                    // args[13]=reverseLayout，反向网格不碰
-                    if (args != null && args.length == 15
-                            && !Boolean.TRUE.equals(args[13])) {
-                        applyContentClearance(args, 4, 12, 8, 8,
-                                "LazyVerticalGrid", dockClearanceDp(),
-                                "Dock", cl);
+                    Object[] orig = args == null ? null : args.clone();
+                    boolean mutated = false;
+                    try {
+                        // args[13]=reverseLayout，反向网格不碰
+                        if (args != null && args.length == 15
+                                && !Boolean.TRUE.equals(args[13])) {
+                            mutated = applyContentClearance(args, 4, 12, 8, 8,
+                                    "LazyVerticalGrid", dockClearanceDp(),
+                                    "Dock", cl);
+                        }
+                    } catch (Throwable t) {
+                        clearanceGuardTripped = true;
+                        Glass.warnOnce("muse-guard-clearance-grid",
+                                "Muse:闪退防护命中 LazyVerticalGrid让开"
+                                        + "已停用退回原生 " + t);
+                        args = orig;
+                        mutated = false;
                     }
-                    return chain.proceed(args);
+                    try {
+                        return chain.proceed(args);
+                    } catch (Throwable t) {
+                        if (mutated && orig != null) {
+                            clearanceGuardTripped = true;
+                            Glass.warnOnce("muse-guard-clearance-grid-proceed",
+                                    "Muse:闪退防护命中 LazyVerticalGrid"
+                                            + "让开proceed抛错 已停用并用"
+                                            + "原生参数重试 " + t);
+                            return chain.proceed(orig);
+                        }
+                        throw t;
+                    }
                 });
                 Glass.log("Muse:内容底部让开钩子 已挂 LazyVerticalGrid X.3PT.A00");
             }

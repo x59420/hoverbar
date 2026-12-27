@@ -44,7 +44,11 @@ public final class SimuBaseColor {
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.frames = 0;
-        recheck(bar, decor, selected, st, ++st.generation, 60);
+        // 60 帧约半秒就停：其它页异步加载/重排在半秒后把边距
+        // 内边距写回，底色回来；「我的」页静态所以只有它去净
+        // （2026-12-27 山口真机）。延长到 300 帧盖住异步落定，
+        // apply 每帧只做差值检查、无变化不写不记日志。
+        recheck(bar, decor, selected, st, ++st.generation, 300);
     }
 
     public static void onTeardown(View bar) {
@@ -63,6 +67,10 @@ public final class SimuBaseColor {
     private static void apply(View bar, ViewGroup decor, int selected, State st) {
         st.frames++;
         try {
+            // 预登记整棵底栏子树：切格后宿主才写上的底色同帧吞。
+            // 旧版写在 logTruth 里 frames==1 才登记，但 logTruth
+            // 是 60 帧后才调、frames 早不是 1，登记从没发生过。
+            if (st.frames == 1) registerBarTree(bar, bar, new int[]{200});
             if (st.frames == 1 || st.frames % 30 == 0) {
                 UnifiedDock.reapplyTransparentNavExternal(bar);
             }
@@ -87,7 +95,9 @@ public final class SimuBaseColor {
                 // 后面过去；container 背景压透明，不再刷猜测/主题色。
                 UnifiedDock.stretchToParentBottomExternal(bar, container);
                 UnifiedDock.paveContentWithPaddingExternal(bar, container, 0, 0);
-                UnifiedDock.pressTransparentExternal(bar, container);
+                if (container.getBackground() != null) {
+                    UnifiedDock.pressTransparentExternal(bar, container);
+                }
                 if (container instanceof ViewGroup) {
                     ViewGroup g = (ViewGroup) container;
                     for (int i = 0; i < g.getChildCount(); i++) {
@@ -97,10 +107,71 @@ public final class SimuBaseColor {
                         if (page.getHeight() < decor.getHeight() * 0.25f) continue;
                         UnifiedDock.stretchToParentBottomExternal(bar, page);
                         UnifiedDock.paveContentWithPaddingExternal(bar, page, barH, 0);
+                        // 真层常在页内一层：container 直接子只是
+                        // ViewPager/壳，内层页根底停在原生栏上沿
+                        // 露窗口色带，只铺直接子其它页清不掉。
+                        // 递归铺可见整宽高层（页样层），贴底孪生
+                        // 纯色带压透明；卡片矮/不整宽不碰。
+                        paveInner(bar, decor, container, page, barH,
+                                0, new int[]{120});
                     }
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 页内真层递归铺底（只丝目）：可见、整宽（≥container 95%）、
+     * 高≥屏高一半、顶在屏高上四分之一内的层是页样层，拉满父层
+     * 底让内容从 Dock 后面过；贴底整宽矮纯色无字层是底色孪生带，
+     * 压透明。卡片/按钮矮或不整宽，一律不碰，内容原生位置不动。
+     */
+    private static void paveInner(View bar, ViewGroup decor,
+            View container, View page, int barH, int depth,
+            int[] budget) {
+        if (depth > 4 || !(page instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) page;
+        int screenH = decor.getHeight();
+        for (int i = 0; i < g.getChildCount(); i++) {
+            if (budget[0]-- <= 0) return;
+            View c = g.getChildAt(i);
+            if (c == null || c.getVisibility() != View.VISIBLE) continue;
+            if (c.getWidth() < container.getWidth() * 0.95f) continue;
+            int bottom = bottomInDecor(c, decor);
+            int top = bottom - c.getHeight();
+            boolean pageLike = c.getHeight() >= screenH * 0.5f
+                    && top <= screenH * 0.25f;
+            if (pageLike) {
+                UnifiedDock.stretchToParentBottomExternal(bar, c);
+                paveInner(bar, decor, container, c, barH,
+                        depth + 1, budget);
+                continue;
+            }
+            boolean twinStrip = c.getHeight() <= barH * 1.8f
+                    && bottom >= screenH - 2
+                    && top >= screenH - barH * 2.5f
+                    && c.getBackground() instanceof ColorDrawable
+                    && ((ColorDrawable) c.getBackground()).getColor() != 0
+                    && !hasVisibleText(c, 0);
+            if (twinStrip) {
+                UnifiedDock.pressTransparentExternal(bar, c);
+            }
+        }
+    }
+
+    private static boolean hasVisibleText(View v, int depth) {
+        if (v == null || depth > 3) return false;
+        if (v instanceof TextView && v.getVisibility() == View.VISIBLE) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null && cs.length() > 0) return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (hasVisibleText(g.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
     }
 
     private static void registerBarTree(View bar, View v, int[] budget) {
@@ -178,8 +249,6 @@ public final class SimuBaseColor {
 
     private static void logTruth(View bar, ViewGroup decor, int selected, State st) {
         try {
-            // 旧版预登记整棵底栏子树：切格后宿主才写上的底色同帧吞。
-            if (st.frames == 1) registerBarTree(bar, bar, new int[]{200});
             View container = containerOf(bar);
             View pageRoot = pageRootOf(container);
             float density = bar.getResources().getDisplayMetrics().density;
@@ -210,6 +279,8 @@ public final class SimuBaseColor {
                             : "0x" + Integer.toHexString(containerBg))
                     + " container背景透明=" + fillPainted
                     + " 导航栏=" + (nav == Color.TRANSPARENT ? "透明" : "未透明")
+                    + " 复查帧=" + st.frames
+                    + " container子层=" + childLayers(container, decor)
                     + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
             if (paved && exposed <= 2 && padOk && margin == 0 && fillPainted
                     && nav == Color.TRANSPARENT) {
@@ -218,6 +289,27 @@ public final class SimuBaseColor {
                 Glass.warn("丝目:底色复查没去净(老铺底) " + detail);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** container 直接子层逐层实测：类名/尺寸/底边/背景色/可见性。 */
+    private static String childLayers(View container, ViewGroup decor) {
+        if (!(container instanceof ViewGroup)) return "无";
+        StringBuilder sb = new StringBuilder("[");
+        ViewGroup g = (ViewGroup) container;
+        for (int i = 0; i < g.getChildCount() && i < 8; i++) {
+            View c = g.getChildAt(i);
+            if (c == null) continue;
+            if (i > 0) sb.append(';');
+            int bg = drawableColor(c);
+            sb.append(c.getClass().getSimpleName())
+                    .append(' ').append(c.getWidth()).append('x')
+                    .append(c.getHeight())
+                    .append(" 底=").append(bottomInDecor(c, decor))
+                    .append(" 背景=").append(bg == 0 ? "无"
+                            : "0x" + Integer.toHexString(bg))
+                    .append(" vis=").append(c.getVisibility());
+        }
+        return sb.append(']').toString();
     }
 
     private static int drawableColor(View v) {

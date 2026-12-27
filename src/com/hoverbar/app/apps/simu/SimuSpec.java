@@ -21,6 +21,9 @@ public final class SimuSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.LinearLayout"; }
     @Override public String anchorId() { return "layoutTabs"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 两态同轮廓只换颜色（官方 tab_*_n 灰/_s 近白）：拖动互补
+    // 交叉淡化去重影，只丝目开（2026-12-27 山口真机重影）。
+    @Override public boolean complementaryCrossfade() { return true; }
     @Override public boolean collapseOnHide() { return false; }
     // 底色老铺底在 SimuBaseColor；press 只停统一层归零/铺底。
     @Override public String category() { return "社交"; }

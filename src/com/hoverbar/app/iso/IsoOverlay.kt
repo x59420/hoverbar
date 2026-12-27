@@ -412,6 +412,10 @@ class IsoOverlay private constructor(
     private var fillInks by mutableStateOf<List<Int>>(emptyList())
     /** 未选中保留原色标记：方式2 翻色跳过这些格。 */
     private var keepLineFlags by mutableStateOf<List<Boolean>>(emptyList())
+    /** 两态同轮廓只换颜色（丝目）：拖动互补交叉淡化去重影。 */
+    private var complementaryCrossfade by mutableStateOf(false)
+    /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
+    private var iconDisplayDp by mutableStateOf(ICON_DP)
     /** 未选中图标原位图（翻色在组合时按当前深浅派生，不改原图）。 */
     private var iconBitmaps by mutableStateOf<List<Bitmap?>>(emptyList())
     /** 选中（实心）标签指定色；0=跟实心图标主色。 */
@@ -633,6 +637,24 @@ class IsoOverlay private constructor(
         if (disposed) return
         val list = (keepArray ?: BooleanArray(0)).map { it }
         if (keepLineFlags != list) keepLineFlags = list
+    }
+
+    /** 两态同轮廓只换颜色（丝目）：线框随胶囊比例退、实心随比例进。 */
+    fun setComplementaryCrossfade(enabled: Boolean) {
+        if (disposed) return
+        if (complementaryCrossfade != enabled) {
+            complementaryCrossfade = enabled
+            log("两态互补交叉淡化=" + if (enabled) "开" else "关")
+        }
+    }
+
+    /** 本家图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
+    fun setIconDisplayDp(dp: Float) {
+        if (disposed || dp <= 0f) return
+        if (iconDisplayDp != dp) {
+            iconDisplayDp = dp
+            log("图标显示尺寸=" + dp + "dp")
+        }
     }
 
     /** 选中（实心）标签指定色；0=跟实心图标主色。 */
@@ -943,7 +965,13 @@ private fun GlassSurface(
                     val noIcons = icons.all { it == null }
                     labels.forEachIndexed { index, label ->
                         val isSelected = index == followed
-                        val overlap = if (sampled || collapse > 0f) {
+                        // 丝目两态同轮廓只换颜色：取样层也按胶囊比例
+                        // 交叉淡化，不再全格实心经透镜折射错位叠影。
+                        val crossfade = complementaryCrossfade
+                            && collapse == 0f
+                        val overlap = if (crossfade) {
+                            (1f - abs(drag - index)).coerceIn(0f, 1f)
+                        } else if (sampled || collapse > 0f) {
                             if (isSelected) 1f else 0f
                         } else {
                             (1f - abs(drag - index)).coerceIn(0f, 1f)
@@ -981,7 +1009,7 @@ private fun GlassSurface(
                             // 高亮格用宿主原生的「实心」版，其余格用原生「线性」版；
                             // 实心版没取到才退回线性版。长按拖动高亮经过的那一格，
                             // 显示的就是它「点击时」的那套图标。图标恒 24dp。
-                            val iconDp = ICON_DP
+                            val iconDp = iconDisplayDp
                             // 收起时格宽只剩约 8dp，Modifier.size 会被父约束
                             // 压到格宽，24dp 图标实际只画约 8dp；
                             // requiredSize 无视父约束，按 24dp 真尺寸画。
@@ -998,7 +1026,9 @@ private fun GlassSurface(
                             val lineIcon = displayIcons.getOrNull(index)
                             val fillIcon = fills.getOrNull(index)
                                 ?: icons.getOrNull(index)
-                            val nativeIcon = if (!sampled && collapse == 0f
+                            val nativeIcon = if (crossfade
+                                && lineIcon != null && fillIcon != null) fillIcon
+                            else if (!sampled && collapse == 0f
                                 && lineIcon != null && fillIcon != null) fillIcon
                             else if (showFill) fillIcon else lineIcon
                             // 选中实心图原图原色完全不动；未选中方式2 只翻黑白灰、
@@ -1020,7 +1050,8 @@ private fun GlassSurface(
                                 displayInks.getOrNull(index)
                                     ?.takeIf { it != 0 }
                             }
-                            val inkFraction = if (sampled || collapse > 0f) {
+                            val inkFraction = if (crossfade) overlap
+                            else if (sampled || collapse > 0f) {
                                 if (isSelected) 1f else 0f
                             } else overlap
                             val ink = lerp(
@@ -1039,7 +1070,10 @@ private fun GlassSurface(
                                 Box(modifier = Modifier.size(iconDp.dp)) {
                                 // 主层线框打底、实心按胶囊盖住比例叠加：
                                 // 胶囊照到一点，选中态就显示一点。
-                                if (!sampled && collapse == 0f
+                                // 丝目同轮廓只换颜色：线框随比例退
+                                // （alpha=1-比例），主层取样层同口径，
+                                // 半程一张混色图，不双色叠影。
+                                if ((crossfade || !sampled) && collapse == 0f
                                         && lineIcon != null && fillIcon != null
                                         && lineIcon !== fillIcon) {
                                     androidx.compose.foundation.Image(
@@ -1047,6 +1081,9 @@ private fun GlassSurface(
                                         contentDescription = null,
                                         modifier = iconSizeModifier
                                             .graphicsLayer {
+                                                alpha = if (crossfade) {
+                                                    1f - overlap
+                                                } else 1f
                                                 translationY = with(density) {
                                                     iconCenterShiftDp.dp.toPx()
                                                 }
@@ -1061,7 +1098,8 @@ private fun GlassSurface(
                                     contentDescription = null,
                                     modifier = iconSizeModifier
                                         .graphicsLayer {
-                                            alpha = if (!sampled && collapse == 0f
+                                            alpha = if ((crossfade || !sampled)
+                                                && collapse == 0f
                                                 && lineIcon != null
                                                 && fillIcon != null
                                                 && lineIcon !== fillIcon) overlap
@@ -1128,7 +1166,7 @@ private fun GlassSurface(
             val dot = with(density) { BADGE_HEIGHT_DP.dp.toPx() }
             badges.forEachIndexed { i, count ->
                 if (count == 0 || i >= n) return@forEachIndexed
-                val iconDp = ICON_DP
+                val iconDp = iconDisplayDp
                 val iconPx = with(density) { iconDp.dp.toPx() }
                 // 锚点跟当前显示图标的墨迹右上角走（选中格实心版、其余线框版），
                 // 图标右上角空的形状角标不再飘空处。
@@ -1143,7 +1181,7 @@ private fun GlassSurface(
                     tabsRect.top + (tabsRect.height() - iconPx) / 2f
                 } else {
                     tabsRect.top + with(density) {
-                        (4f + (56f - (ICON_DP + ICON_LABEL_GAP_DP
+                        (4f + (56f - (iconDisplayDp + ICON_LABEL_GAP_DP
                             + LABEL_LINE_DP)) / 2f).dp.toPx()
                     }
                 }) + iconPx * (anchor?.getOrNull(1) ?: 0f)

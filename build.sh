@@ -48,7 +48,7 @@ find src/com/hoverbar/app/apps -type f \( -name '*.java' -o -name '*.kt' \) \
   ! -name 'SimuBaseColor.java' ! -name 'TxfBaseColor.java' ! -name 'TxfHighlight.java' \
   ! -name 'MomoBaseColor.java' ! -name 'AlipayBaseColor.java' ! -name 'AliyunBaseColor.java' ! -name 'DewuBaseColor.java' ! -name 'DouyinBaseColor.java' ! -name 'FanqieBaseColor.java' ! -name 'QqBaseColor.java' ! -name 'KuaishouBaseColor.java' ! -name 'PddBaseColor.java' ! -name 'TaobaoBaseColor.java' ! -name 'TiebaBaseColor.java' ! -name 'UnicomBaseColor.java' ! -name 'WechatBaseColor.java' ! -name 'XhsBaseColor.java' ! -name 'XianyuBaseColor.java' ! -name 'YoutubeBaseColor.java'  ! -name 'YoutubeAvatar.java' \
   ! -name 'YoutubeScrollCollapse.java' \
-  ! -name 'InstagramReels.java' ! -name 'InstagramLog.java' -delete
+  ! -name 'TiebaIcons.java' ! -name 'DewuIcons.java' ! -name 'InstagramAvatar.java' ! -name 'InstagramReels.java' ! -name 'InstagramLog.java' ! -name 'PddIcons.java' ! -name 'QqIcons.java' ! -name 'JdIcons.java' ! -name 'JdIsland.java' ! -name 'WechatIcons.java' ! -name 'TaobaoIcons.java' -delete
 rm -rf docs/anchors docs/selfcheck.md
 if [ ! -f keystore/hoverbar.jks ] && [ -f keystore/aurora.jks ]; then
   cp keystore/aurora.jks keystore/hoverbar.jks

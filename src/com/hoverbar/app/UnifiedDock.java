@@ -151,6 +151,19 @@ public final class UnifiedDock {
          * 原生），底色层由本家机制逐层压透明。默认关，其它家行为不变。
          */
         default boolean pressTransparentBase() { return false; }
+        /**
+         * 本家原生栏藏着时导航栏也要压透明（拼多多 2026-12-27
+         * 山口真机：首页翻列表上滑导航栏底色出现、下滑没有；
+         * 19:33 日志导航栏色 0xff1a1a1a 压透明后，首页上滑
+         * 宿主藏原生栏并写回导航栏深色，导航栏色拦截只在原生
+         * 栏可见时生效，藏着时写回不拦，深色带就出现；下滑
+         * 栏回来拦截恢复又透明）。开了的家 Dock 活着期间宿主
+         * 写导航栏色一律改透明，不看原生栏显隐。默认关，
+         * 其它家不变。
+         */
+        default boolean keepNavTransparentWhenBarHidden() {
+            return false;
+        }
         /** 格子容器 id（淘宝栏内套 TabWidget#tabs 五格）；null = 直接子格。 */
         default String cellContainerId() { return null; }
         /** 本家标签读法（抖音 BottomTab 标题不在格内扫描范围）；null=用通用读法。 */
@@ -165,6 +178,93 @@ public final class UnifiedDock {
         default int animFollowFrames() { return ANIM_FOLLOW_FRAMES; }
         /** 本家动画帧取图（闲鱼认 #tab_icon 本体）；null=通用轻帧取图。 */
         default Bitmap animIcon(int index, View cell) { return null; }
+        /**
+         * 本家两态同轮廓只换颜色、拖动互补交叉淡化（丝目官方
+         * tab_*_n/_s 同一实心轮廓灰94↔近白247，墨迹框完全对齐，
+         * 2026-12-27 山口真机：拖动有高亮但有重影）：默认画法线框
+         * 全不透明打底、实心按胶囊比例半透明叠，半程两层同轮廓
+         * 双色叠影，胶囊取样层又全格实心经透镜折射错位再叠一层。
+         * 开了的家线框 alpha=1-比例、实心 alpha=比例，主层与取样
+         * 层同口径，半程只剩一张混色图。默认关，其它家不变。
+         */
+        default boolean complementaryCrossfade() { return false; }
+        /**
+         * 本家选中态是 SVGA 动画末帧、翻 selected 不动帧（陌陌
+         * 2026-12-27 20:06 山口真机：拖动没高亮、点一下就有了；
+         * 19:33 日志图标=MomoSVGAImageView#iv_tab，实心假学
+         * 裁格 143x117、点后选中捕获 156x156；官方包 tab SVGA
+         * 资产 item_*_light/home_tab_*，帧0线框、末帧实心）。
+         * 开了的家探针把 SVGA 推到末帧抓图再恢复原帧。默认关，
+         * 其它家不变。
+         */
+        default boolean svgaEndFrameProbe() { return false; }
+        /**
+         * 本家高亮实心色照原生选中实测色校正（YouTube 2026-12-27
+         * 20:03 山口真机：高亮颜色不对；19:33 日志格1/2 实心=
+         * selector选中态、格0=选中捕获）。selector 复制图不带宿主
+         * 主题、tint 状态对不上时实心无彩色会偏离原生选中色
+         * （深色下应近白、浅色下应近黑）。开了的家：按当前选中格
+         * 原生图标实测主色校正各格实心无彩色像素，彩色像素和
+         * 本家覆盖图（头像）不碰，校正前后主色记日志。默认关，
+         * 其它家不变。
+         */
+        default boolean fillInkFromNativeSelected() { return false; }
+        /**
+         * 本家选中图资源名是编号版（联通 2026-12-27 20:09 山口
+         * 真机：拖动没高亮、点一下就有了；19:33 日志五格实心
+         * 假学状态探针裁格 156x128，官方包 13.3 核对图标
+         * main_tab_home_1/main_tab_home_select、其余
+         * main_tab_*_1 未选中/main_tab_*_2 选中，宿主代码
+         * setImageResource 换图，翻 selected 不换图；通用资源名
+         * 候选只找 _selected 等后缀，找不到 _2/_select）。
+         * 开了的家资源名候选先试 _1->_2/_select、_2/_select->_1。
+         * 默认关，其它家不变。
+         */
+        default boolean numberedTabResourceSibling() { return false; }
+        /**
+         * 本家实心图直取（贴吧选中资源 id 在格子字段 p、得物
+         * 隐藏层动态图，通用 selector/资源名/探针学不到）；
+         * null=用通用学图。只本家实现，其它家不变。
+         */
+        default Bitmap fillIconOverride(int index, int count, View cell) {
+            return null;
+        }
+        /**
+         * 本家线框图直取（微信 TabIconView 字段 e、京东
+         * defaultDrawable.bitmap）：两态同尺寸同对齐，通用裁格
+         * 线框和本家实心尺寸对不上时拖动会跳。null=用通用取图。
+         * 只微信/京东实现，其它家不变。
+         */
+        default Bitmap lineIconOverride(int index, int count, View cell) {
+            return null;
+        }
+        /**
+         * 本家实心直取优先于通用学图（闲鱼 pageParam.
+         * iconSelectedResId、支付宝 selected_iv、京东
+         * clickDrawable.bitmap）：通用探针/selector 先把假图或
+         * 认错层的图学进实心缓存时，fillIconOverride 只在缓存空
+         * 时被问就永远轮不到。开了的家在通用学图前先问本家直取，
+         * 缓存来源不是本家实心图/选中捕获/本家覆盖图时也替换。
+         * 默认关，只闲鱼/支付宝/京东开，其它家不变。
+         */
+        default boolean fillIconOverrideFirst() { return false; }
+        /**
+         * 动画帧不写实心缓存（闲鱼 Lottie、支付宝 Gif，山口
+         * 2026-12-27 20:21：动画没完时拖动高亮图标被动画帧
+         * 带变）。默认动画跟随每帧把中间帧写进 fillIconCache，
+         * 拖动停跟随后胶囊用的还是中间帧。开了的家动画帧只推
+         * 画面不进缓存，拖动开始把画面实心换回落定图，松手
+         * 照旧跟随动画、结束全量对账。默认关，只闲鱼/支付宝开。
+         */
+        default boolean animFrameNoFillCache() { return false; }
+        /**
+         * 本家图标显示框 dp（默认固定 24dp 口径；得物原生图标
+         * 层 137x104px 约 42x32dp、24dp 框里太小，联通原生
+         * 图标 drawable 60px@xxhdpi=20dp、24dp 框里太大，
+         * 山口 2026-12-27 20:12 定两家照原生单独调）。
+         * 只改本家显示尺寸，日志记显示尺寸。
+         */
+        default float iconDisplayDp() { return 24f; }
         /** 选中格变化后回调（切页复查底色等本家机制）；默认什么都不做。 */
         default void onSelectedChanged(View bar, ViewGroup decor, int selected) {}
         /** Dock 拆除前回调（还原本家改过的层）；默认什么都不做。 */
@@ -258,6 +358,7 @@ public final class UnifiedDock {
         final java.util.Map<View, Integer> topMarginSaved = new WeakHashMap<>();
         final java.util.Map<View, String> baseLogState = new WeakHashMap<>();
         String lastCellLog = "";
+        String lastFillInkLog = "";
         Bitmap[] lastBadgeImages;
         final java.util.Map<View, int[]> clipSaved = new WeakHashMap<>();
         boolean navSaved;
@@ -664,7 +765,10 @@ public final class UnifiedDock {
                     Object self = chain.getThisObject();
                     if (self instanceof Window) {
                         for (Holder h : HOLDERS.values()) {
-                            if (h != null && h.live && h.hostVisible
+                            if (h != null && h.live
+                                    && (h.hostVisible
+                                            || (spec != null
+                                                    && spec.keepNavTransparentWhenBarHidden()))
                                     && h.act != null
                                     && h.act.getWindow() == self) {
                                 Object[] args = chain.getArgs().toArray();
@@ -673,6 +777,15 @@ public final class UnifiedDock {
                                                 != android.graphics.Color.TRANSPARENT) {
                                     h.origNavColor = ((Number) args[0]).intValue();
                                     args[0] = android.graphics.Color.TRANSPARENT;
+                                    if (!h.hostVisible) {
+                                        Glass.logOnce(
+                                                "nav-hidden-" + spec.pkg(),
+                                                spec.label()
+                                                        + ":底色动作 原生栏藏着时宿主写回导航栏色0x"
+                                                        + Integer.toHexString(
+                                                                h.origNavColor)
+                                                        + " 已改透明（上滑藏栏触发）");
+                                    }
                                 }
                                 return chain.proceed(args);
                             }
@@ -924,6 +1037,39 @@ public final class UnifiedDock {
                 h.refreshPending = true;
                 if (nowDragging) {
                     h.animFollowGen++;
+                    // 动画图标家拖动开始先把实心换回落定图：动画
+                    // 进行中开始拖，画面上推着的是动画中间帧，
+                    // 胶囊拖过去图标会被中间帧带变（山口
+                    // 2026-12-27 20:21 以支付宝为例）。只开
+                    // animFrameNoFillCache 的闲鱼/支付宝走这里，
+                    // 其它家拖动开始不推数据、行为不变。
+                    if (spec != null && spec.animFrameNoFillCache()
+                            && h.lastLabels != null
+                            && h.lastIcons != null
+                            && h.fillIconCache != null) {
+                        Bitmap[] settledFills =
+                                new Bitmap[h.lastIcons.length];
+                        for (int i = 0; i < settledFills.length; i++) {
+                            settledFills[i] = i < h.fillIconCache.length
+                                    && h.fillIconCache[i] != null
+                                    ? h.fillIconCache[i]
+                                    : h.lastIcons[i];
+                        }
+                        boolean[] keep = h.lastKeepColor != null
+                                && h.lastKeepColor.length
+                                        == settledFills.length
+                                ? h.lastKeepColor
+                                : new boolean[settledFills.length];
+                        if (h.lastKeepColor == null) {
+                            java.util.Arrays.fill(keep, true);
+                        }
+                        pushTabsStable(h, h.lastLabels, h.lastIcons,
+                                settledFills, h.lastBadges,
+                                h.lastBadgeTexts, h.lastBadgeImages,
+                                keep, h.lastLabelColors, h.selected);
+                        Glass.log(spec.label()
+                                + ":拖动开始实心换回落定图（动画帧不进缓存，胶囊用落定末帧）");
+                    }
                     // 拖动当刻画面证据：每格实心学没学到、来源、
                     // 和线框同不同图。手势日志证明不了高亮，
                     // 这行能判拖过去不变样是没学到还是喂图问题。
@@ -1761,7 +1907,11 @@ public final class UnifiedDock {
     public static int reapplyTransparentNavExternal(View bar) {
         Holder h = HOLDERS.get(bar);
         if (h == null || !h.live) return 0;
-        if (!h.hostVisible) return 0;
+        if (!h.hostVisible
+                && !(spec != null
+                        && spec.keepNavTransparentWhenBarHidden())) {
+            return 0;
+        }
         applyTransparentNav(h);
         Window w = h.act == null ? null : h.act.getWindow();
         return w == null ? 0 : w.getNavigationBarColor();
@@ -2795,7 +2945,9 @@ public final class UnifiedDock {
             Bitmap[] fills = h.lastFills.clone();
             fills[index] = frameIcon;
             if (h.fillIconCache != null
-                    && index < h.fillIconCache.length) {
+                    && index < h.fillIconCache.length
+                    && !(spec != null
+                            && spec.animFrameNoFillCache())) {
                 h.fillIconCache[index] = frameIcon;
                 if (h.fillSourceCache != null) {
                     h.fillSourceCache[index] = "动画跟随帧";
@@ -2924,6 +3076,7 @@ public final class UnifiedDock {
             Bitmap[] badgeImages = new Bitmap[cells.size()];
             StringBuilder cellLog = new StringBuilder();
             boolean[] keepColor = new boolean[cells.size()];
+            int nativeSelectedInk = 0;
             StringBuilder sig = new StringBuilder();
             sig.append(cells.size()).append('/').append(selected)
                     .append('/').append(labelColors == null ? 0 : labelColors[0])
@@ -2957,6 +3110,42 @@ public final class UnifiedDock {
                                 h.fillIconCache[i])) {
                     h.fillIconCache[i] = null;
                     h.fillSourceCache[i] = null;
+                }
+                // 本家线框直取（只微信/京东实现）：先于通用取图
+                // 进缓存，wantLine 随之为假，通用裁格线框不再
+                // 学进来和本家实心尺寸打架。取不到保留旧缓存。
+                boolean lineOverridden = false;
+                if (spec != null) {
+                    Bitmap lineOverride = spec.lineIconOverride(i,
+                            cells.size(), cells.get(i));
+                    if (lineOverride != null
+                            && bitmapHasInk(lineOverride)) {
+                        h.lineIconCache[i] = lineOverride;
+                        h.lineSourceCache[i] = "本家线框图";
+                        lineOverridden = true;
+                    } else if ("本家线框图".equals(
+                            h.lineSourceCache[i])
+                            && h.lineIconCache[i] != null) {
+                        lineOverridden = true;
+                    }
+                }
+                // 本家实心直取优先（只闲鱼/支付宝/京东开）：通用
+                // 探针/selector 已把假图或认错层的图占进缓存时
+                // 也替换，wantFill 随之为假，通用学图不再跑。
+                if (spec != null && spec.fillIconOverrideFirst()
+                        && (h.fillIconCache[i] == null
+                                || (!"本家实心图".equals(
+                                        h.fillSourceCache[i])
+                                        && !"选中捕获".equals(
+                                                h.fillSourceCache[i])
+                                        && !"本家覆盖图".equals(
+                                                h.fillSourceCache[i])))) {
+                    Bitmap fillFirst = spec.fillIconOverride(i,
+                            cells.size(), cells.get(i));
+                    if (fillFirst != null && bitmapHasInk(fillFirst)) {
+                        h.fillIconCache[i] = fillFirst;
+                        h.fillSourceCache[i] = "本家实心图";
+                    }
                 }
                 boolean wantLine = h.lineIconCache[i] == null;
                 boolean wantFill = h.fillIconCache[i] == null;
@@ -3000,6 +3189,12 @@ public final class UnifiedDock {
                     }
                 }
                 icons[i] = info.icon;
+                if (spec != null && spec.fillInkFromNativeSelected()
+                        && info.stateKnown && info.stateSelected
+                        && icons[i] != null) {
+                    int ink = dominantAchromaticInk(icons[i]);
+                    if (ink != 0) nativeSelectedInk = ink;
+                }
                 boolean overridden = false;
                 if (spec != null) {
                     Bitmap override = spec.iconOverride(i, cells.size(), cells.get(i));
@@ -3027,6 +3222,15 @@ public final class UnifiedDock {
                         h.fillSourceCache[i] = info.otherSource;
                     }
                 }
+                if (h.fillIconCache[i] == null && spec != null) {
+                    Bitmap fillOverride = spec.fillIconOverride(i,
+                            cells.size(), cells.get(i));
+                    if (fillOverride != null
+                            && bitmapHasInk(fillOverride)) {
+                        h.fillIconCache[i] = fillOverride;
+                        h.fillSourceCache[i] = "本家实心图";
+                    }
+                }
                 if (icons[i] != null && bitmapHasInk(icons[i])) {
                     if (overridden) {
                         h.lineIconCache[i] = icons[i];
@@ -3039,17 +3243,20 @@ public final class UnifiedDock {
                             // 状态误读/宿主还没换图/动画首帧都会把
                             // 线框图污染进实心，探针又被挡。等真换
                             // 图后的刷新再学，日志实心未学到如实记。
-                            if (h.lineIconCache[i] == null
+                            if ((h.lineIconCache[i] == null
                                     || !bitmapsVisuallySame(icons[i],
-                                            h.lineIconCache[i])) {
+                                            h.lineIconCache[i]))
+                                    && !"本家实心图".equals(
+                                            h.fillSourceCache[i])) {
                                 h.fillIconCache[i] = icons[i];
                                 h.fillSourceCache[i] = "选中捕获";
                             }
                         } else {
-                            if (h.lineIconCache[i] == null
-                                    || h.fillIconCache[i] == null
-                                    || !bitmapsVisuallySame(icons[i],
-                                            h.fillIconCache[i])) {
+                            if (!lineOverridden
+                                    && (h.lineIconCache[i] == null
+                                            || h.fillIconCache[i] == null
+                                            || !bitmapsVisuallySame(icons[i],
+                                                    h.fillIconCache[i]))) {
                                 h.lineIconCache[i] = icons[i];
                                 h.lineSourceCache[i] = "未选中捕获";
                             }
@@ -3102,6 +3309,13 @@ public final class UnifiedDock {
                         .append(" 实心=").append(h.fillIconCache[i] == null
                                 ? "未学到(拖动暂用线框)"
                                 : "已学到(" + h.fillSourceCache[i] + ")")
+                        // 丝目重影证据：两态尺寸/墨迹框对齐实测，
+                        // 下一轮能判重影是错位还是叠色（只本家记）。
+                        .append(spec.complementaryCrossfade()
+                                ? " 两态墨迹框=线框" + inkBox(icons[i])
+                                        + "/实心" + inkBox(fills[i])
+                                        + "/互补淡化=开"
+                                : "")
                         .append(" 学图=").append(info.learnDiag)
                         .append(" 标签长=").append(labels[i].length())
                         .append(" 角标=").append(info.badgeSource)
@@ -3112,9 +3326,46 @@ public final class UnifiedDock {
                         .append(':').append(icons[i] == null ? 0
                                 : System.identityHashCode(icons[i]));
             }
+            if (spec != null && spec.fillInkFromNativeSelected()
+                    && nativeSelectedInk != 0) {
+                StringBuilder inkLog = new StringBuilder();
+                inkLog.append(spec.label())
+                        .append(":高亮实心色校正 原生选中实测主色=")
+                        .append(String.format("0x%08X", nativeSelectedInk));
+                for (int i = 0; i < cells.size(); i++) {
+                    if (fills[i] == null
+                            || "本家覆盖图".equals(h.fillSourceCache[i])) {
+                        inkLog.append(" 格").append(i).append("=不碰");
+                        continue;
+                    }
+                    int before = dominantAchromaticInk(fills[i]);
+                    Bitmap fixed = recolorAchromatic(fills[i],
+                            nativeSelectedInk);
+                    if (fixed != null && fixed != fills[i]) {
+                        fills[i] = fixed;
+                        if (h.fillIconCache[i] != null) {
+                            h.fillIconCache[i] = fixed;
+                        }
+                    }
+                    inkLog.append(" 格").append(i).append('=')
+                            .append(h.fillSourceCache[i])
+                            .append('/').append(String.format("0x%08X", before))
+                            .append("->")
+                            .append(String.format("0x%08X",
+                                    dominantAchromaticInk(fills[i])));
+                }
+                String inkText = inkLog.toString();
+                if (!inkText.equals(h.lastFillInkLog)) {
+                    h.lastFillInkLog = inkText;
+                    Glass.log(inkText);
+                }
+            }
             float density = h.act.getResources().getDisplayMetrics().density;
-            String cellLogText = "显示口径=图标24dp固定框等比/间隔3dp"
-                    + "/文字12sp行高14dp总高41dp/栏64dp不重叠"
+            float iconDp = spec != null ? spec.iconDisplayDp() : 24f;
+            String cellLogText = "显示口径=图标" + iconDp
+                    + "dp固定框等比/间隔3dp"
+                    + "/文字12sp行高14dp总高" + (iconDp + 17f)
+                    + "dp/栏64dp不重叠"
                     + " 取图长边目标=" + (int) (48 * density) + "px(显示2倍)"
                     + " 锚点=" + spec.anchorClass()
                     + (spec.anchorId() == null ? "" : "#" + spec.anchorId())
@@ -3221,6 +3472,10 @@ public final class UnifiedDock {
         // （旧版 setTabFills(icons)：胶囊拖过去图标不变样）。
         h.layer.setTabFills(fills);
         h.layer.setTabKeepLineColors(keepColor);
+        h.layer.setComplementaryCrossfade(
+                spec != null && spec.complementaryCrossfade());
+        h.layer.setIconDisplayDp(
+                spec != null ? spec.iconDisplayDp() : 24f);
         h.layer.setBadges(badges);
         h.layer.setBadgeTexts(badgeTexts);
         h.layer.setBadgeImages(badgeImages);
@@ -3386,6 +3641,31 @@ public final class UnifiedDock {
         }
     }
 
+    /** 墨迹包围盒（丝目两态对齐证据）：[左,上-右,下]，无墨写无。 */
+    private static String inkBox(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return "无图";
+        try {
+            int w = bmp.getWidth();
+            int hgt = bmp.getHeight();
+            int minX = w, minY = hgt, maxX = -1, maxY = -1;
+            for (int y = 0; y < hgt; y += 2) {
+                for (int x = 0; x < w; x += 2) {
+                    if ((bmp.getPixel(x, y) >>> 24) > 40) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < 0) return "无墨";
+            return "[" + minX + "," + minY + "-" + maxX + "," + maxY
+                    + "]" + w + "x" + hgt;
+        } catch (Throwable t) {
+            return "量不到";
+        }
+    }
+
     private static int imageArea(ImageView iv) {
         Drawable dr = iv.getDrawable();
         if (dr == null) return 0;
@@ -3518,6 +3798,20 @@ public final class UnifiedDock {
             for (String[] sw : swaps) {
                 if (name.contains(sw[0])) {
                     candidates.add(name.replace(sw[0], sw[1]));
+                }
+            }
+            if (spec != null && spec.numberedTabResourceSibling()) {
+                if (targetSelected && name.endsWith("_1")) {
+                    String stem = name.substring(0, name.length() - 2);
+                    candidates.add(stem + "_2");
+                    candidates.add(stem + "_select");
+                    candidates.add(stem + "_selected");
+                } else if (!targetSelected && name.endsWith("_2")) {
+                    candidates.add(name.substring(0,
+                            name.length() - 2) + "_1");
+                } else if (!targetSelected && name.endsWith("_select")) {
+                    candidates.add(name.substring(0,
+                            name.length() - 7) + "_1");
                 }
             }
             String base = name;
@@ -3708,6 +4002,11 @@ public final class UnifiedDock {
                 bmp = lottieEndFrameIcon(cell, all, px, diag);
                 if (bmp != null) kind = "Lottie末帧";
             }
+            if (bmp == null && targetSelected && spec != null
+                    && spec.svgaEndFrameProbe()) {
+                bmp = svgaEndFrameIcon(cell, all, px, diag);
+                if (bmp != null) kind = "SVGA末帧";
+            }
             if (diagOut != null && diagOut.length > 0) {
                 diagOut[0] = diag.toString();
             }
@@ -3780,6 +4079,70 @@ public final class UnifiedDock {
                 return null;
             }
         }
+        return null;
+    }
+
+    /**
+     * SVGA 类图标（陌陌 MomoSVGAImageView）：选中态是动画末帧，
+     * 翻 selected 不动帧。反射 getCurrentFrame/setCurrentFrame
+     * 推到末帧抓图再恢复原帧；总帧数从 videoItem 读（getFrames
+     * 或 frames 字段），读不到就逐帧试到帧号不再变。只本家开关
+     * 开了才试，抓不到/异常如实记 diag，不冒充学到。
+     */
+    private static Bitmap svgaEndFrameIcon(View cell, List<View> all,
+            int px, StringBuilder diag) {
+        for (View v : all) {
+            String cls = v.getClass().getName();
+            if (!cls.contains("SVGA") && !cls.contains("svga")) {
+                continue;
+            }
+            try {
+                Method getF = null;
+                Method setF = null;
+                for (Method m : v.getClass().getMethods()) {
+                    if (m.getName().equals("getCurrentFrame")
+                            && m.getParameterCount() == 0) getF = m;
+                    if (m.getName().equals("setCurrentFrame")
+                            && m.getParameterCount() == 2) setF = m;
+                }
+                if (getF == null || setF == null) {
+                    diag.append("/SVGA=无帧方法");
+                    return null;
+                }
+                int old = ((Number) getF.invoke(v)).intValue();
+                int frames = -1;
+                try {
+                    Object item = v.getClass()
+                            .getMethod("getVideoItem").invoke(v);
+                    if (item != null) {
+                        try {
+                            frames = ((Number) item.getClass()
+                                    .getMethod("getFrames")
+                                    .invoke(item)).intValue();
+                        } catch (Throwable ignored) {
+                            java.lang.reflect.Field ff = item.getClass()
+                                    .getField("frames");
+                            frames = ff.getInt(item);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                Bitmap before = drawViewIcon(v, px);
+                int target = frames > 0 ? frames - 1 : 999;
+                setF.invoke(v, target, false);
+                int landed = ((Number) getF.invoke(v)).intValue();
+                Bitmap after = drawViewIcon(v, px);
+                setF.invoke(v, old, false);
+                diag.append("/SVGA=帧").append(old).append("->")
+                        .append(landed).append("/总").append(frames)
+                        .append(' ').append(probeVerdict(after, before));
+                if (usableProbeBitmap(after, before)) return after;
+                return null;
+            } catch (Throwable t) {
+                diag.append("/SVGA=异常").append(t);
+                return null;
+            }
+        }
+        diag.append("/SVGA=无SVGA层");
         return null;
     }
 
@@ -4446,6 +4809,73 @@ public final class UnifiedDock {
             return null;
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** 位图无彩色主色（黑白灰占比最大桶平均）；彩色为主返回 0。 */
+    private static int dominantAchromaticInk(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return 0;
+        try {
+            int w = bmp.getWidth(), hgt = bmp.getHeight();
+            if (w <= 0 || hgt <= 0) return 0;
+            int[] px = new int[w * hgt];
+            bmp.getPixels(px, 0, w, 0, 0, w, hgt);
+            int step = Math.max(1, Math.max(w, hgt) / 64);
+            long sum = 0;
+            int count = 0;
+            for (int y = 0; y < hgt; y += step) {
+                for (int x = 0; x < w; x += step) {
+                    int c = px[y * w + x];
+                    if ((c >>> 24) <= 128) continue;
+                    int r = (c >> 16) & 0xFF;
+                    int g = (c >> 8) & 0xFF;
+                    int b = c & 0xFF;
+                    if (Math.max(r, Math.max(g, b))
+                            - Math.min(r, Math.min(g, b)) > 24) {
+                        return 0;
+                    }
+                    sum += (r + g + b) / 3;
+                    count++;
+                }
+            }
+            if (count == 0) return 0;
+            int v = (int) (sum / count);
+            return 0xFF000000 | (v << 16) | (v << 8) | v;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 无彩色像素整体换成目标墨色（alpha 原样，彩色不碰）。 */
+    private static Bitmap recolorAchromatic(Bitmap src, int ink) {
+        if (src == null || src.isRecycled() || ink == 0) return src;
+        try {
+            int w = src.getWidth(), hgt = src.getHeight();
+            int[] px = new int[w * hgt];
+            src.getPixels(px, 0, w, 0, 0, w, hgt);
+            int ir = (ink >> 16) & 0xFF;
+            int ig = (ink >> 8) & 0xFF;
+            int ib = ink & 0xFF;
+            boolean changed = false;
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                int a = c >>> 24;
+                if (a == 0) continue;
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (Math.max(r, Math.max(g, b))
+                        - Math.min(r, Math.min(g, b)) > 24) continue;
+                int nv = (a << 24) | (ir << 16) | (ig << 8) | ib;
+                if (nv != c) { px[i] = nv; changed = true; }
+            }
+            if (!changed) return src;
+            Bitmap out = Bitmap.createBitmap(w, hgt,
+                    Bitmap.Config.ARGB_8888);
+            out.setPixels(px, 0, w, 0, 0, w, hgt);
+            return out;
+        } catch (Throwable t) {
+            return src;
         }
     }
 

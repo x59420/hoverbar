@@ -1,9 +1,17 @@
 package com.hoverbar.app.apps.xianyu;
 
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 
+import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * 闲鱼规格（干净重写）：只写锚点和几何。
@@ -37,13 +45,280 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     // 卡住/播一半停。本家跟随加到 110 帧盖住全程。
     @Override public int animFollowFrames() { return 110; }
 
+    // 闲鱼中间格图标不在格子里（2026-12-27 19:33 日志格2
+    // ThirdMainTabView 图标没认到/标签无/线框实心都未学到，
+    // 山口真机 20:17 中间图标不显示）：官方包布局
+    // main_home_indicator 里真发布键是壳内 post_wrapper
+    // （RelativeLayout，底边居中，代码往里填发布图），格2只是
+    // 占位。图标直取 post_wrapper 内面积最大的有图 ImageView
+    // （和 clickTarget 同一认法）；发布键是弹出格、无选中态，
+    // 共用层把覆盖图同时喂线框/实心正对。取不到返回 null
+    // 并记警告带实测层，下一轮日志能判卡在哪。
+    @Override public Bitmap iconOverride(int index, int count, View cell) {
+        if (index != 2 || cell == null) return null;
+        View shell = shellOf(cell);
+        View wrapper = shell instanceof ViewGroup
+                ? findByIdName((ViewGroup) shell, "post_wrapper", 0) : null;
+        ImageView iv = wrapper == null ? null
+                : largestImage(wrapper, 0, null);
+        if (iv == null || iv.getDrawable() == null) {
+            Glass.warnOnce("xianyu-post-icon-miss",
+                    "闲鱼:中间发布图标没取到 shell="
+                            + (shell == null ? "无" : shell.getClass().getSimpleName()
+                                    + "#" + idName(shell))
+                            + " post_wrapper=" + (wrapper == null ? "壳内无此层"
+                                    : wrapper.getClass().getSimpleName() + " "
+                                            + wrapper.getWidth() + "x"
+                                            + wrapper.getHeight()
+                                            + " 子层=" + (wrapper instanceof ViewGroup
+                                                    ? ((ViewGroup) wrapper).getChildCount() : 0))
+                            + " 图层=" + (iv == null ? "无有图ImageView"
+                                    : iv.getClass().getSimpleName() + "#"
+                                            + idName(iv) + " drawable=无"));
+            return null;
+        }
+        Bitmap bmp = captureCached(iv);
+        if (bmp != null) {
+            Glass.logOnce("xianyu-post-icon",
+                    "闲鱼:中间发布图标取自 post_wrapper 内 "
+                            + iv.getClass().getSimpleName() + "#" + idName(iv)
+                            + " " + iv.getWidth() + "x" + iv.getHeight()
+                            + " vis=" + iv.getVisibility()
+                            + " drawable=" + iv.getDrawable().getClass().getSimpleName()
+                            + " 取图=" + bmp.getWidth() + "x" + bmp.getHeight());
+        }
+        return bmp;
+    }
+
+    private static View shellOf(View cell) {
+        View cur = cell;
+        for (int i = 0; i < 6 && cur != null; i++) {
+            if ("id_indicator".equals(idName(cur))
+                    || "MainNavigateTabIndicator".equals(
+                            cur.getClass().getSimpleName())) {
+                return cur;
+            }
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    private static ImageView largestImage(View v, int depth, ImageView best) {
+        if (v == null || depth > 5) return best;
+        if (v instanceof ImageView
+                && ((ImageView) v).getDrawable() != null) {
+            int area = Math.max(1, v.getWidth()) * Math.max(1, v.getHeight());
+            int bestArea = best == null ? -1
+                    : Math.max(1, best.getWidth()) * Math.max(1, best.getHeight());
+            if (area > bestArea) best = (ImageView) v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                best = largestImage(g.getChildAt(i), depth + 1, best);
+            }
+        }
+        return best;
+    }
+
+    private static String idName(View v) {
+        try {
+            return v.getId() == View.NO_ID ? null
+                    : v.getResources().getResourceEntryName(v.getId());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     // 闲鱼动画帧只认格内 #tab_icon 本体（FishReplaceableImage）：
     // 通用轻帧按面积挑最大 ImageView，角标层出现时格内多一个
     // ImageView 会挑错图、动画帧闪成角标。认不到 tab_icon 返回
-    // null 退通用轻帧，不假装。
-    @Override public android.graphics.Bitmap animIcon(int index, View cell) {
-        android.widget.ImageView iv = findTabIcon(cell, 0);
-        return iv == null ? null : UnifiedDock.captureIconView(iv);
+    // null 退通用轻帧，不假装。同图帧返回同一 Bitmap 对象
+    // （19:33 日志跟随 110 帧图标只变 4 帧，逐帧新栅格+像素
+    // 比对压在切 tab 上，山口真机 20:17 切换卡/动画不跟原生）：
+    // drawable 身份+选中态+变换没变就不重栅格，共用层身份
+    // 快路直接跳过。FishReplaceableImage 换图换 drawable 身份，
+    // 转摆改变换，两者都进缓存键，不冻动画。
+    @Override public Bitmap animIcon(int index, View cell) {
+        // 真动画层是 Lottie 覆盖层不是 tab_icon：官方包
+        // BaseMainTabView.playTabIconDefaultAnim 把
+        // holder.tabIconAnimation(LottieAnimationView) 显形播放，
+        // 播完藏起；tab_icon 只是动画开始时 refreshTabIconRes
+        // 换成选中静态图。旧版只抓 tab_icon，110 帧只变 4 帧，
+        // 画面就是静态图没动画（山口真机 20:17 动画没和原生
+        // 一样）。Lottie 层可见时逐帧画它本身，藏起后退回
+        // tab_icon 同图缓存。
+        View lottie = findLottie(cell, 0);
+        if (lottie != null && lottie.getVisibility() == View.VISIBLE
+                && lottie.getWidth() > 0 && lottie.getHeight() > 0) {
+            Bitmap frame = drawView(lottie);
+            if (frame != null && hasInk(frame)) {
+                Glass.logOnce("xianyu-lottie-anim",
+                        "闲鱼:选中动画取 Lottie 层 "
+                                + lottie.getClass().getSimpleName() + "#"
+                                + idName(lottie) + " " + lottie.getWidth()
+                                + "x" + lottie.getHeight()
+                                + "（tab_icon 只是选中静态图）");
+                return frame;
+            }
+        }
+        ImageView iv = findTabIcon(cell, 0);
+        return iv == null ? null : captureCached(iv);
+    }
+
+    private static View findLottie(View v, int depth) {
+        if (v == null || depth > 5) return null;
+        if (v.getClass().getName().contains("Lottie")) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findLottie(g.getChildAt(i), depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap drawView(View v) {
+        try {
+            Bitmap bmp = Bitmap.createBitmap(v.getWidth(), v.getHeight(),
+                    Bitmap.Config.ARGB_8888);
+            float oldAlpha = v.getAlpha();
+            v.setAlpha(1f);
+            v.draw(new android.graphics.Canvas(bmp));
+            v.setAlpha(oldAlpha);
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean hasInk(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                int px = bmp.getPixel(
+                        Math.min(w - 1, (x * 2 + 1) * w / 16),
+                        Math.min(h - 1, (y * 2 + 1) * h / 16));
+                if ((px >>> 24) > 24) return true;
+            }
+        }
+        return false;
+    }
+
+    // 实心直取优先+动画帧不进实心缓存：只闲鱼开。动画
+    // 进行中拖动胶囊用落定实心，不被 Lottie 中间帧带变。
+    @Override public boolean fillIconOverrideFirst() { return true; }
+    @Override public boolean animFrameNoFillCache() { return true; }
+
+    // 闲鱼实心真图在格子 tag 的 pageParam.iconSelectedResId
+    // （官方包 ViewHolder.setTabIconSelected 选中时
+    // tabIcon.setImageResource(iconSelectedResId)，自定义皮肤
+    // 才走 iconSelectedUrl 异步加载）。通用探针翻 View 状态
+    // 换不了图，裁格图因标签色变被误判学到（19:33 日志实心
+    // =状态探针选中态(裁格) 143x117，拖动没高亮、点一下
+    // 选中捕获 156x156 才对）。直取选中资源画图；自定义
+    // URL 图取不到返回 null 如实记日志，不假装。只闲鱼开
+    // fillIconOverrideFirst，探针裁格假图占缓存也先问本方法替换。
+    @Override public Bitmap fillIconOverride(int index, int count, View cell) {
+        if (index == 2 || cell == null) return null;
+        try {
+            Object tag = cell.getTag();
+            if (tag == null) return null;
+            Object param = fieldValue(tag, "pageParam");
+            if (param == null) return null;
+            Object res = fieldValue(param, "iconSelectedResId");
+            int resId = res instanceof Number ? ((Number) res).intValue() : 0;
+            Object custom = fieldValue(param, "isCustomIcon");
+            if (resId <= 0 || Boolean.TRUE.equals(custom)) {
+                Glass.warnOnce("xianyu-fill-custom-" + index,
+                        "闲鱼:格" + index + "实心直取没取到 iconSelectedResId="
+                                + resId + " isCustomIcon=" + custom
+                                + "（自定义 URL 图需选中捕获，退通用学图）");
+                return null;
+            }
+            Bitmap cached = FILL_CACHE.get(resId);
+            if (cached != null) return cached;
+            Drawable dr = cell.getResources().getDrawable(resId,
+                    cell.getContext().getTheme());
+            if (dr == null) return null;
+            float d = cell.getResources().getDisplayMetrics().density;
+            int px = (int) (48 * d);
+            int w = dr.getIntrinsicWidth();
+            int h = dr.getIntrinsicHeight();
+            if (w <= 0 || h <= 0) { w = px; h = px; }
+            float scale = px / (float) Math.max(w, h);
+            int bw = Math.max(1, Math.round(w * scale));
+            int bh = Math.max(1, Math.round(h * scale));
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Drawable copy = dr.mutate();
+            copy.setBounds(0, 0, bw, bh);
+            copy.draw(new android.graphics.Canvas(bmp));
+            if (!hasInk(bmp)) return null;
+            FILL_CACHE.put(resId, bmp);
+            Glass.logOnce("xianyu-fill-" + index,
+                    "闲鱼:格" + index + "实心直取 pageParam.iconSelectedResId=0x"
+                            + Integer.toHexString(resId) + " 资源名="
+                            + cell.getResources().getResourceEntryName(resId)
+                            + " 取图=" + bw + "x" + bh
+                            + "（不取探针裁格图）");
+            return bmp;
+        } catch (Throwable t) {
+            Glass.warnOnce("xianyu-fill-fail-" + index,
+                    "闲鱼:格" + index + "实心直取失败 " + t);
+            return null;
+        }
+    }
+
+    private static final Map<Integer, Bitmap> FILL_CACHE =
+            Collections.synchronizedMap(new java.util.HashMap<Integer, Bitmap>());
+
+    private static Object fieldValue(Object obj, String name) {
+        for (Class<?> c = obj.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(obj);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static final Map<ImageView, Object[]> CAPTURE_CACHE =
+            Collections.synchronizedMap(new WeakHashMap<ImageView, Object[]>());
+
+    private static Bitmap captureCached(ImageView iv) {
+        Drawable dr = iv.getDrawable();
+        if (dr == null) return null;
+        String cls = dr.getClass().getName();
+        boolean animated = dr instanceof android.graphics.drawable.Animatable
+                || cls.contains("Anim") || cls.contains("Gif")
+                || cls.contains("Lottie") || cls.contains("SVGA");
+        if (!animated) {
+            Object[] hit = CAPTURE_CACHE.get(iv);
+            if (hit != null && hit[0] == dr
+                    && Float.compare((Float) hit[1], iv.getScaleX()) == 0
+                    && Float.compare((Float) hit[2], iv.getScaleY()) == 0
+                    && Float.compare((Float) hit[3], iv.getTranslationX()) == 0
+                    && Float.compare((Float) hit[4], iv.getTranslationY()) == 0
+                    && Float.compare((Float) hit[5], iv.getRotation()) == 0
+                    && Float.compare((Float) hit[6], iv.getAlpha()) == 0
+                    && Boolean.valueOf(iv.isSelected()).equals(hit[7])
+                    && Boolean.valueOf(iv.isActivated()).equals(hit[8])) {
+                return (Bitmap) hit[9];
+            }
+        }
+        Bitmap bmp = UnifiedDock.captureIconView(iv);
+        if (bmp != null && !animated) {
+            CAPTURE_CACHE.put(iv, new Object[]{dr, iv.getScaleX(),
+                    iv.getScaleY(), iv.getTranslationX(), iv.getTranslationY(),
+                    iv.getRotation(), iv.getAlpha(), iv.isSelected(),
+                    iv.isActivated(), bmp});
+        }
+        return bmp;
     }
 
     private static android.widget.ImageView findTabIcon(View v, int depth) {

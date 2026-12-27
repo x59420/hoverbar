@@ -17,11 +17,18 @@ import java.util.WeakHashMap;
  * 不动高度、不动内容位置。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
+ * 动画卡（山口真机 2026-12-27 20:19）：旧版 60 帧每帧全量
+ * apply，祖先/兄弟逐层 pressTransparentExternal（每层
+ * describeLayer 两次+setBackground(null) 失效重绘）全压在
+ * 切 tab 动图上。本版全量只跑 60/45/30/15/1 五帧（宿主
+ * 写回背景被写入钩子吞，迟到层在后续全量帧补清），其余帧
+ * 只重压导航栏（只读+变了才写）；已登记且背景已空的层
+ * 不再重复 press。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class AlipayBaseColor {
     private AlipayBaseColor() {}
-    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final java.util.Set<View> counted=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -37,7 +44,7 @@ public final class AlipayBaseColor {
                     + "复查被切格提前判定(60帧未跑满)";
             logTruth(bar, st.pendingSelected, st);
         }
-        st.cleared = 0; st.note = ""; st.seen.clear();
+        st.cleared = 0; st.note = ""; st.counted.clear();
         st.pendingSelected = selected; st.pendingLogged = false;
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -76,10 +83,15 @@ public final class AlipayBaseColor {
     private static String simple(View v){ String n=v.getClass().getName(); int i=n.lastIndexOf('.'); return i<0?n:n.substring(i+1); }
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
+        // 已登记且背景已空：写入钩子拦着宿主写回，不再重复 press。
+        if(st.seen.contains(v) && v.getBackground()==null){
+            if(st.counted.add(v)) st.cleared++;
+            return true;
+        }
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         try{ v.setForeground(null); }catch(Throwable ignored){}
         try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
-        if(ok && st.seen.add(v)) st.cleared++;
+        if(ok){ st.seen.add(v); if(st.counted.add(v)) st.cleared++; }
         return ok;
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
@@ -109,8 +121,12 @@ public final class AlipayBaseColor {
 
 
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
-        ancestors(bar, st, 5, 1.7f);
-        siblings(bar, st, 1.5f);
+        boolean full = left == 60 || left == 45 || left == 30
+                || left == 15 || left == 1;
+        if (full) {
+            ancestors(bar, st, 5, 1.7f);
+            siblings(bar, st, 1.5f);
+        }
         UnifiedDock.reapplyTransparentNavExternal(bar);
     }
 }

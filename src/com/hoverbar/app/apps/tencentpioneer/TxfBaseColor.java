@@ -38,7 +38,13 @@ import java.util.WeakHashMap;
  * 再恢复时只恢复了拉伸+补内边距的形，没恢复负边距让位和全树
  * 孪生层判据，所以底色和内容位置总有一件不对。本文件按上面
  * 三件原样恢复，删掉祖先拉伸/Pager 拉伸/页补 56dp 那套。
- * 中间+弹层不填充。日志在动作当刻记层名/位置/颜色/父链，
+ * 中间+弹层不填充。2026-12-27 19:54 山口真机：底色已去除，
+ * 但最底部内容点不到——bleed 把滚动层下内边距清零后最后一项
+ * 滑到底停在 Dock 后面。老办法三件不动，只改滚动层下内边距：
+ * 不再清零，改成 Dock 让开量（滚动层底边到 Dock 顶边 + 4dp），
+ * clipToPadding 仍关，内容照样从 Dock 后面过、滑到底最后一项
+ * 停 Dock 上方点得到，内容原生位置保持。日志记内容底边/
+ * Dock 顶边/让开量。日志在动作当刻记层名/位置/颜色/父链，
  * 清完再读验真（UnifiedDock 底色动作行），本文件复查行记
  * Pager/页底、孪生层是否还在、让位边距实测。
  */
@@ -58,6 +64,9 @@ public final class TxfBaseColor {
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
         // 长高前原 lp.height，顶走顶部时还原，不留位移。
         final Map<View, Integer> origLpHeight =
+                Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+        // 已记过的内容让开量（滚动层->让开px），防每帧刷屏。
+        final Map<View, Integer> clearanceLogged =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     }
 
@@ -113,7 +122,7 @@ public final class TxfBaseColor {
             }
             if (pager instanceof ViewGroup) {
                 View page = currentPage((ViewGroup) pager, decor);
-                if (page != null) bleed(bar, page, barH, new int[]{300});
+                if (page != null) bleed(bar, decor, page, barH, st, new int[]{300});
             }
             clearBarTwin(bar, decor, barH);
             growContentToBottom(bar, decor, barH, st);
@@ -139,17 +148,59 @@ public final class TxfBaseColor {
         });
     }
 
-    private static void bleed(View bar, View v, int barH, int[] budget) {
+    private static void bleed(View bar, ViewGroup decor, View v, int barH,
+                              State st, int[] budget) {
         if (v == null || budget[0]-- <= 0) return;
         if ((v.canScrollVertically(1) || v.canScrollVertically(-1))
                 && v.getHeight() > barH * 3) {
-            UnifiedDock.clearScrollBottomPaddingExternal(bar, v);
+            applyContentClearance(bar, decor, v, st);
         }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                bleed(bar, g.getChildAt(i), barH, budget);
+                bleed(bar, decor, g.getChildAt(i), barH, st, budget);
             }
+        }
+    }
+
+    /**
+     * 内容底部让开（只腾讯先锋本家）：先走老办法清下内边距
+     * （原值/clip 在统一层记账、拆除还原、clipToPadding 关，
+     * 内容照样从 Dock 后面过），再把下内边距设成 Dock 让开量：
+     * 滚动层底边到 Dock 顶边 + 4dp。Dock 统一几何高 64dp、
+     * 离底 8dp，Dock 顶边 = 屏高 - 72dp。滑到底最后一项停
+     * Dock 顶边上方 4dp 点得到，内容原生位置不动、底色三件
+     * 不动。让开量只在变化时写 padding，防布局循环。
+     */
+    private static void applyContentClearance(View bar, ViewGroup decor,
+                                              View v, State st) {
+        UnifiedDock.clearScrollBottomPaddingExternal(bar, v);
+        float density = bar.getResources().getDisplayMetrics().density;
+        int screenH = decor.getHeight();
+        if (screenH <= 0 || density <= 0f) return;
+        int dockTop = screenH - Math.round(72f * density);
+        int contentBottom = bottomInDecor(v, decor);
+        int clearance = contentBottom - dockTop
+                + Math.round(4f * density);
+        if (clearance < 0) clearance = 0;
+        int maxClearance = Math.round(140f * density);
+        if (clearance > maxClearance) clearance = maxClearance;
+        if (v.getPaddingBottom() != clearance) {
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                    v.getPaddingRight(), clearance);
+        }
+        Integer logged = st.clearanceLogged.get(v);
+        if (logged == null || Math.abs(logged - clearance) > 2) {
+            st.clearanceLogged.put(v, clearance);
+            Glass.log("腾讯先锋:内容底部让开 滚动层=" + nameOf(v)
+                    + " 内容底边=" + contentBottom + "/" + screenH
+                    + " Dock顶边=" + dockTop
+                    + " 让开量=" + clearance + "px（约"
+                    + Math.round(clearance / density) + "dp）"
+                    + " 下内边距=" + v.getPaddingBottom() + "px"
+                    + " clipToPadding=false 内容仍从Dock后面过，"
+                    + "滑到底最后一项停Dock上方4dp点得到；"
+                    + "底色老办法三件未动，内容原生位置保持");
         }
     }
 

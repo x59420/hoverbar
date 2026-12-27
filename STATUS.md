@@ -1,3 +1,56 @@
+## 0.2.199（2026-12-27 20:53 山口批准发版，真机未验）Muse闪退防护/腾讯先锋让开/丝目/YouTube/Instagram/陌陌/联通贴吧得物/拼多多京东闲鱼支付宝QQ微信淘宝
+
+- 含下面叠在 0.2.198 之上的全部本地批次：Muse 闪退防护+审批卡连对话框 90% 不透明+箭头同步抬高、腾讯先锋内容底部让开、丝目重影+底色、YouTube 高亮颜色、Instagram 第五格头像保持头像、陌陌底色闪/学图/重影、联通/贴吧/得物拖动高亮+图标大小、拼多多/京东/闲鱼/支付宝/QQ/微信/淘宝拖动高亮+图标大小+底色/动画。全部真机未验，不宣称修好，画面为准。
+
+## 未发版（叠在 0.2.198+Muse闪退防护/腾讯先锋让开/丝目重影底色/YouTube颜色/Instagram头像/陌陌/联通贴吧得物本地批之上，版本号仍 0.2.198，真机未验）拼多多/京东/闲鱼/支付宝/QQ/微信/淘宝拖动高亮+图标大小+底色/动画
+
+- 拼多多（2026-12-27 20:14 山口真机：拖动没高亮点一下就有了；首页上滑导航栏底色出现、下滑没有）：19:33 日志五格实心假学状态探针裁格 143x117、线框图标层 156x156，拖动比例正常。官方包 8.37.0 核对：图标是服务端 URL 图（HomeBottomTab.image/image_selected/bizSetImageSelected/gif_image_selected），宿主代码 Glide 换图、翻 selected 不换图。改法只拼多多分类新增 PddIcons（build.sh 白名单已加）：fillIconOverride 按选中 URL 查宿主 Bitmap 缓存（实例+静态 Map）/本地资源/本地文件直取选中图，取不到返回 null 并记「选中图未载入缓存 url尾/缓存条目」，不拿线框冒充；URL 改写后缓存键对不上/选中图没预载是已知风险，下一轮日志逐格证明命中没命中。底色上滑出现根因在共用层导航栏色钩子：原生栏藏着时（上滑藏栏收圆）宿主写回深色导航栏色不拦截，下滑栏回来才重压透明。Spec 新增 keepNavTransparentWhenBarHidden 默认关、只 PddSpec 开，藏栏时也拦截写回改透明并记日志；收圆逻辑照山口总规则不动。
+- 京东（20:16：拖动没高亮点一下就有了、图标太小、原生悬浮底栏没去除；京东不去底色，藏原生栏是认栏）：19:33 日志格1-4 实心假学探针裁格 143x117、点后选中捕获 156x156，锚点 AiNavigationGroup#fl alpha 一直 0。官方包 16.2.85 拆包（手机 16.2.86 差一版）：选中/未选中靠宿主 setClick/setDefault 换 clickDrawable/defaultDrawable，翻 selected 不换图；字形原生 20dp 宽画在格宽坐标系，通用取图栅格 156 方画布墨迹只剩约 10dp。改法只京东分类新增 JdIcons/JdIsland（白名单已加）：两态直读 click/defaultDrawable 的 bitmap 字段裁墨迹（不带自绘角标/红点），iconDisplayDp=20 照原生字形；悬浮岛真层不在锚点里（选中胶囊 AiTabSelectShadow 切 tab 自己冒出来、NavBoxContainer 阴影层、岛底兄弟层/父链背景未实证），JdIsland 挂载/选中变化时调宿主 hideSelectShadowForIsland+关阴影开关+逐层记兄弟层名位置 alpha/vis/背景并藏与锚点重叠或岛层类名的层，拆除全恢复，藏不净记警告不假成功；keepNativeBarAlphaZero 只京东开防收圆后 alpha 抬回。下一轮「京东:悬浮底栏藏匿」日志证明真层是哪层。
+- 闲鱼（20:17：底色未去除、切换 tab 卡、动画没和原生一样、中间图标不显示、拖动没高亮点一下就有了）：官方包 7.29.70 布局核对，底栏外壳内有 16dp 渐变阴影层（src=bg_tabbar_shadow）和 indicator_bg 图层，旧版只清 background 清不掉 src 图，宿主把外壳 alpha 写回 1 时露成底色带。改法只闲鱼分类：XianyuBaseColor 摘阴影层/indicator_bg 的 src+alpha 归零（原值记账、拆除还原），外壳 alpha 每帧廉价守 0，具名层只在外壳子树找不再 decor 全树扫，复查全量降到 60/45/30/15/1 五帧；若日志证明图层已摘外壳 alpha=0 画面还有白条，那是内容没铺到 Dock 后，本批没动内容层，推测标明。中间格真发布图在壳内 post_wrapper，iconOverride(2) 直取；实心直取 tag 的 pageParam.iconSelectedResId（自定义 URL 图取不到记日志退通用）；真动画层是 Lottie 覆盖层不是 tab_icon，animIcon 先认 Lottie 本体逐帧画、静态图同 drawable 返回同一对象省像素比对。
+- 支付宝（20:19：中间高亮图标识别错误、动画卡；20:21 动画没完时拖动高亮图标被动画帧带变）：官方包核对中间格选中时藏 tab_icon+标签、只显 selected_iv 宽发布图，19:33 日志格2实心学的是 tab_icon selector 选中态 170x138 认错层。改法只支付宝分类：fillIconOverride(2) 直取 selected_iv 当前 drawable，格2标签读被藏标签层不消失；选中动画是 TabIconGifView 动图层，animIcon 直认可见 Gif 层画本体、静态图同 drawable 返回同一对象，底色复查全量降五帧。发布图是宽图喂 24dp 方框等比缩小，原生选中宽度在分包资源查不到数值，没做每格宽度，山口要原生大小再加每格图标宽开关。
+- 动画拖动冲突（闲鱼/支付宝）：共用层 refreshAnimationFrame 每帧把动画中间帧写进 fillIconCache，拖动停跟随后胶囊用的还是中间帧。Spec 新增 animFrameNoFillCache 默认关、只闲鱼/支付宝开：动画帧只推画面不进实心缓存，拖动开始把画面实心换回落定图并记日志，松手照旧跟随动画、结束全量对账。其它家不变。
+- QQ（20:22：拖动没高亮点一下就有了、图标太小）：19:33 日志格内无 ImageView、图标裁格 140x107px，未选中格实心未学到、选中格选中捕获。官方包 9.5.0 核对图标层是 TabDragAnimationView 自绘 Lottie（assets/tab/default_day/night.zip，ENTER 动画 ip=10 到 op≈19-22），宿主 setPressChanged 播动画、翻 selected 不换图。改法只 QQ 分类新增 QqIcons（白名单已加）：fillIconOverride 临时翻 pressed/ENTER 状态把 Lottie 推到末帧抓图再恢复原状态/进度/播放，翻前后同图或空图返回 null 不假学，逐格日志记 enter/back 文件名/图标层实测尺寸/裁格；iconDisplayDp=36 照原生图标层约 29dp 放大对齐（旧 24dp 框里字形约 16dp），总高 53dp 在 64dp 栏内不重叠。
+- 微信（20:23：拖动没高亮点一下就有了、图标太小）：19:33 日志四格实心全未学到拖动暂用线框，点后选中捕获才记住。官方包 8.0.81 拆包：图标层自绘 TabIconView，字段 d=选中实心 icons_filled_*_hl、e=未选中线框 icons_outlined_*、f=过渡，切换只改 focusAlpha 交叉淡化、翻 selected 不换图；原生图标层 28x28dp，旧 44dp 裁格图塞 24dp 框墨迹只剩约 13dp。改法只微信分类新增 WechatIcons（白名单已加）：实心直取字段 d+paint m、线框直取字段 e+paint n 两态同尺寸同对齐，complementaryCrossfade 只微信开照原生 alpha 互补，iconDisplayDp=28 照原生图标层；字段是混淆短名，宿主大版本改名日志会报没认到退通用取图。
+- 淘宝（20:25：首页图标识别错误、图标太小、高亮已生效画勾一半、有重影落定拖动都有）：官方包 10.70.30 拆包，每格真图标层是字段 mIconView（52x52dp、两态图在 background 里），首页格多一层前景装扮 mIconForegroundView 内含 130x260px 大图，通用取图按面积认了装扮大图塞进图标框只剩半宽。改法只淘宝分类新增 TaobaoIcons（白名单已加）：iconOverride 只对格0直取 mIconView 本体按原生格内位置画进与其余四格同框型 44x34dp 画布，装扮层不进图，其余四格学图路和高亮已生效的路不动；代价明说首页覆盖图两态同图、拖动中首页不做颜色渐变胶囊高亮照常。iconDisplayDp=36（原生字形约 22dp，旧 24dp 框里约 12dp，36 框字形约 18dp，总高 53dp 不重叠）；五对两态图墨迹框完全一致只换灰↔橙，重影是同轮廓叠色，complementaryCrossfade 只淘宝开。
+- 共用层整合（默认关、只点名家开，其它家不变）：Spec 新增 lineIconOverride 默认空（只微信/京东实现，线框直取先于通用取图进缓存，选中/未选中捕获不许覆盖本家两态图）；fillIconOverrideFirst 默认关（只闲鱼/支付宝/京东开，通用假图/认错层占缓存时先问本家直取替换，wantFill 随之为假省探针）；animFrameNoFillCache 默认关（只闲鱼/支付宝开，见上）。build.sh 白名单加 JdIcons/JdIsland/WechatIcons/TaobaoIcons（PddIcons/QqIcons 上批已加）。
+- 本地验证：git diff --check（本批文件）、括号平衡、开关链 grep（默认关→只点名家开→共用层使用）、残留 grep；本地不能完整编译，CI 才是完整构建。真机未验，等山口批准再发 0.2.199。
+
+## 未发版（叠在 0.2.198+Muse闪退防护/腾讯先锋让开/丝目重影底色/YouTube颜色/Instagram头像/陌陌本地批之上，版本号仍 0.2.198，真机未验）联通/贴吧/得物拖动没高亮+图标大小+得物重影底色
+
+- 联通（2026-12-27 20:09 山口真机：拖动没高亮、点一下就有了；20:12 图标太大了）：19:33 日志五格实心假学状态探针裁格 156x128、线框同尺寸，拖动比例正常。官方包 13.3 核对：图标 main_tab_home_1/main_tab_home_select、其余 main_tab_*_1 未选中/main_tab_*_2 选中（60px@xxhdpi=20dp），宿主代码换图、翻 selected 不换图，通用资源名候选只找 _selected 等后缀找不到 _2/_select。改法只联通：Spec numberedTabResourceSibling 默认关、只 UnicomSpec 开，资源名候选先试 _1->_2/_select、_2/_select->_1（共用层只加默认关开关，其它家不变）；图标显示框 24->20dp 照原生（Spec iconDisplayDp 默认 24，只联通 20、得物 30，渲染层主层/取样层/兜底/角标锚点同口径，日志记显示尺寸）。
+- 贴吧（20:10：拖动没高亮点一下就有了，中间 + 不显示）：19:33 日志四格实心假学探针裁格 143x117、中间格 owf$i 裁格取图线框已学到实心未学到。官方包 23.0.1.0 反编译 MainTabBottomOptIndicator：选中/未选中资源 id 在字段 p/o（setSelectedResId/setNormalResId），onTabSelected 代码 setImageDrawable(WebPManager 纯图) 换图，翻 selected 不换图。改法只贴吧分类新增 TiebaIcons（build.sh 白名单已加）：实心直取字段 p 资源图（Spec fillIconOverride 默认 null、只贴吧/得物实现），中间 + 官方图 icon_tabbar_add_n 直取两态同图保持 +，中间格 popupSlot 不乐观选中。日志记选中/未选中资源 id、+ 资源 id/取图。
+- 得物（20:12：拖动没高亮点一下就有了、有重影、底色没去除、图标太小）：19:33 日志四格图标 DuImageLoaderView#iv_tab_*_dynamic_dark 137x104px、实心假学探针裁格 143x117/143x110，底色具名层已清但内容底 2545/2772 露出 227px。改法只得物：实心直取格内隐藏层动态图强制画（DewuIcons，build.sh 白名单已加，日志记隐藏层名/尺寸/格内图层）；重影开 complementaryCrossfade 只得物（共用开关默认关，丝目/陌陌/得物各自开）；底色改铺底——内容层（栏父层最高整宽可见兄弟）拉满父层底、下内边距补原生栏高保末端位置，内容从 Dock 后面过不刷色，日志记内容层名/底边/下内边距；图标显示框 24->30dp 照原生图标层约 42x32dp 调大。
+- 本地验证：git diff --check（本批文件）、括号平衡、残留 grep；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
+## 未发版（叠在 0.2.198+Muse闪退防护/腾讯先锋让开/丝目重影底色/YouTube颜色/Instagram头像本地批之上，版本号仍 0.2.198，真机未验）陌陌底色闪+拖动没高亮+重影
+
+- 山口真机（2026-12-27 20:06）：陌陌底色一直闪，拖动没高亮、点一下就有了，有重影；补充重影点击选中落定和拖动都有。19:33 日志陌陌段：图标=MomoSVGAImageView#iv_tab 104x104，线框 156x156 未选中捕获、实心假学状态探针裁格 143x117（不同路不同尺寸），拖到格4 松手点后实心=选中捕获 156x156；底色包装层/分隔线/DecorView 已清、内容底 2587/2772 露出 185px、切页导航栏写回白 0xffffffff 再压透明，复查没去净。官方包 9.23.9 核对：tab SVGA 资产 item_*_light/home_tab_*，选中态是 SVGA 动画末帧、翻 selected 不动帧，dex 有 setCurrentFrame/getCurrentFrame。
+- 底色闪根因：MomoBaseColor 旧版 60 帧复查每帧无条件 clearBg，背景已空也 setBackground(null)+清前景/tint，decor 全屏层每帧失效重绘，露出条在窗口白/透明间闪。改法只陌陌分类：背景非空才清、导航栏非透明才重压（navColor 实测）、连续稳定 12 帧停复查（写入钩子已登记拦截写回）；日志复查记本次实际清次数/稳定帧，下一轮能证明还闪不闪是写回还是重绘。
+- 拖动没高亮：Spec 新增 svgaEndFrameProbe 默认关、只 MomoSpec 开（共用层只加默认关开关+探针，其它家不变，明说）；探针 selector/隐藏层/资源名/翻状态都学不到时把 SVGA 推到末帧抓图再恢复原帧（总帧数读 videoItem，diag 记帧号/总帧/同图学到），同路基线比对判真假，不冒充。
+- 重影落定+拖动：线框全不透明打底、实心叠上，实心透明处线框透出双轮廓，落定也叠。MomoSpec 开 complementaryCrossfade（共用开关默认关，只陌陌和丝目各自开，其它家不变）：落定线框 alpha=0 只剩实心，拖动半程单张混色；日志每格记两态墨迹框/互补淡化开，下一轮判错位还是叠色。
+- 本地验证：git diff --check（本批文件）、括号平衡、残留 grep；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
+## 未发版（叠在 0.2.198+Muse闪退防护/腾讯先锋让开/丝目重影底色本地批之上，版本号仍 0.2.198，真机未验）YouTube 高亮颜色+Instagram 第五格头像保持头像
+
+- 山口真机（2026-12-27 20:03）：YouTube 高亮颜色不对，拖动高亮选中态颜色和原生不对。19:33 日志 YouTube 段：四格无标签，格0 线框=selector未选中态/实心=选中捕获，格1/2 线框=未选中捕获/实心=selector选中态，格3 头像本家覆盖图；拖动比例正常。渲染层不给图标 tint、keepColor 全开不翻色，颜色来自取图本身：selector 复制图（ConstantState.newDrawable 不带宿主主题）+ tint 状态对不上时，实心无彩色偏离原生选中色（深色应近白/浅色应近黑），根因推测标明、日志此前没记两态颜色无法实证。
+- 改法点到点只 YouTube：Spec 新增 fillInkFromNativeSelected 默认关、只 YoutubeSpec 开（共用层只加默认关开关+校正，其它 20 家不变）；按当前选中格原生图标实测无彩色主色校正各格实心无彩色像素（alpha 原样、彩色不碰、头像覆盖图不碰）。日志新增「YouTube:高亮实心色校正 原生选中实测主色=… 格i=来源/校正前->校正后」，下一轮能证明实心色来源和校正量。
+- 山口真机（2026-12-27 20:04）：Instagram 第五个头像高亮不需要别的东西，保持头像。19:33 日志格4：线框=CircularImageView#tab_avatar 头像 156x156，实心=状态探针选中态(裁格) 143x117，拖动高亮裁格图叠头像就是多余物。改法只 Instagram 分类：新增 InstagramAvatar 只认 #tab_avatar 本体直取头像（位图叶子圆裁/直绘兜底，抓空保留上一份），InstagramSpec.iconOverride 末格两态同图保持头像，不叠选中态/描边/变色；build.sh 白名单加 InstagramAvatar.java。日志记第五格头像抓到路径/两态同图，抓不到警告记候选。
+- 本地验证：git diff --check（本批文件）、括号平衡、残留 grep；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
+## 未发版（叠在 0.2.198+Muse闪退防护/腾讯先锋让开本地批之上，版本号仍 0.2.198，真机未验）丝目拖动重影+只有我的页底色去除
+
+- 山口真机（2026-12-27 19:58）：丝目拖动有高亮但是有重影；只有「我的」界面底色去除了，其它界面底色还在（截图我的页内容从 Dock 后面过、无底色带）。
+- 重影证据：19:33 日志丝目五格复合图 TextView、两态同 156x156、来源 selector/选中捕获/未选中捕获混合，拖动比例正常（胶囊 0.56/1.56/2.52/3.54，比例随拖动变）。官方包 5.18.0 核对：主栏 tab_index/news/dynamic/stream/useinfo 的 _n/_s 两态同一实心轮廓只换颜色（灰 94,94,104 ↔ 近白 247,247,255），墨迹框完全对齐（72x72/75x75 同框），原图不错位。根因：默认画法线框全不透明打底+实心按比例半透明叠，半程同轮廓双色叠影；胶囊取样层全格实心近白、透镜折射错位再叠一层。改法点到点只丝目：Spec 新增 complementaryCrossfade 默认关、只 SimuSpec 开，渲染层（IsoOverlay 主层+取样层、FallbackDock）线框 alpha=1-胶囊比例、实心 alpha=比例，取样层同口径不再全格实心；共用层只加默认关开关和推送，其它 20 家行为不变。日志丝目每格记两态墨迹框/尺寸/互补淡化开，拖动比例行照旧，下一轮能判错位还是叠色。
+- 底色生效代码（记清）：SimuBaseColor 老铺底——祖先链拉满 decor、container 伸屏底+下内边距归零+背景压透明、页根拉满+下内边距补 55dp 保卡片原生、导航栏压透明。19:33 日志格0 首页/格4 我的复查都报铺满露出 0px，但真机只有我的去净。其它页没生效三层：①复查只跑 60 帧约半秒，其它页异步加载/重排半秒后把边距内边距写回底色回来，我的页静态所以只有它去净；②只铺 container 直接子页，真层在页内一层（ViewPager/壳内页根底停原生栏上沿露窗口色带）没铺到；③预登记底栏子树写在 logTruth 里 frames==1 才登记，但 logTruth 60 帧后才调、登记从没发生。改法只改丝目分类 SimuBaseColor：复查延长 300 帧盖异步落定（apply 差值检查无变化不写）；递归铺页内可见整宽高页样层（≥container 95% 宽、高≥屏高一半、顶在上四分之一，深度 4 预算 120，卡片不碰）；贴底整宽矮纯色无字孪生带压透明；预登记挪到 apply 第 1 帧真执行；container 背景已空不重复压。日志复查记复查帧/container 子层逐层类名尺寸底边背景色，下一轮逐页能判真层哪层没清。
+- 本地验证：git diff --check（本批文件）、括号平衡、残留 grep；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
+## 未发版（叠在 0.2.198 之上，版本号仍 0.2.198，真机未验）Muse 闪退防护+腾讯先锋内容底部让开
+
+- 山口真机（2026-12-27 19:53）：装上 0.2.198 后 Muse 闪退。无闪退日志，根因推测标明：0.2.198 Muse 新代码里最可能在宿主布局/组合里崩且我们的 try/catch 兜不到的是对话框/箭头 offset 布局 lambda（X/3SE.A03+Proxy Function1 返回 Long，宿主布局拆 IntOffset 任一环对不上就崩）；其次改参后 proceed 抛错（PaddingValues 实现类塞不进参数类型）、90% 不透明每帧压 alpha+请重画形成重绘循环、实测抖动每帧请重排。
+- 改法（只改 Muse 分类 MuseBarHook，第 30 参 drawBehindNavigationBars=true 那处绝不动）：Proxy 布局 lambda 整套删除，对话框/箭头改回 0.2.197 真机没闪的固定 offset（X/3SE.A01），实测修正靠下一次重组读新 offset；本批四处新钩子（对话框抬高/箭头同步/90% 不透明/内容让开）逐个加熔断防护：任一处抛错就停用那一处退回原生、本进程不再重试，改参后 proceed 抛错用原生参数重试一次，防护命中记日志「闪退防护命中」；内容让开改参前验 PaddingValues 实现类塞得进参数类型，不对停用退回原生；90% 不透明同一节点只第一次压时请重画，后续帧绘制前压本帧生效，断重绘循环；请宿主重排只在 offset 变 >1dp 时发，防抖动循环。宁可不生效不能闪退。
+- 腾讯先锋（2026-12-27 19:54 山口真机：底色已去除，但最底部内容点不到）：底色老办法三件（负边距让位/摘孪生层/长高）不动，只改腾讯先锋分类 TxfBaseColor 内容底部让开——bleed 滚动层下内边距不再清零，改成 Dock 让开量（滚动层底边到 Dock 顶边+4dp，Dock 顶边=屏高-72dp），clipToPadding 仍关、内容照样从 Dock 后面过，滑到底最后一项停 Dock 上方 4dp 点得到，内容原生位置保持。日志记滚动层/内容底边/Dock 顶边/让开量。
+- 本地验证：git diff --check（本批文件）、括号平衡、残留 grep（Proxy/offsetLambda 只剩注释说明删除原因）；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
 ## 0.2.198（2026-12-27 19:43 山口批准发版，真机未验）学图判真假/小红书图标/Muse审批卡连对话框90%/箭头同步抬高
 
 - 含下面四批本地改动：20 家学图判真假/资源名找选中版/探针重试、小红书图标兜底、Muse 聊天页消息停对话框上方、审批卡连对话框 90% 不透明、回到底部箭头同步抬高。山口真机还报有的动画不正常、有的拖动先点 tab、有的重影，未逐家说，靠后续画面/日志判，不在本批宣称修好。

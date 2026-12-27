@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.jd;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -22,6 +23,51 @@ public final class JdSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "com.jingdong.app.mall.navigationbar.refactor.view.AiNavigationGroup"; }
     @Override public String anchorId() { return "fl"; }
     @Override public boolean noBaseColor() { return true; }
+    // 原生栏 alpha 写回拦截（只京东开）：19:33 日志锚点 alpha
+    // 一直 0.0、悬浮岛没去除不是 alpha 写回（真层在 JdIsland）；
+    // 开它防宿主切页/逛收圆时把锚点 alpha 抬回、原生图标在
+    // 收圆后跑出来。默认关的其它家不变。
+    @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 实心直取（JdIcons）：宿主 setClick/setDefault 换
+    // clickDrawable/defaultDrawable，翻 selected 不换图，通用
+    // 探针裁格假学（19:33 日志格1-4），拖动没高亮点后才有。
+    @Override public Bitmap fillIconOverride(int index, int count,
+            View cell) {
+        // 顺带早藏悬浮岛：本方法在挂载验真前的刷新里就被问，
+        // 比 onSelectedChanged（验真后）早一帧，岛不闪一下。
+        if (cell != null && cell.getParent() instanceof View
+                && ((View) cell.getParent()).getClass().getName()
+                        .endsWith(".AiNavigationGroup")) {
+            JdIsland.hide((View) cell.getParent(), -1);
+        }
+        return JdIcons.selectedIcon(index, cell);
+    }
+    // 线框直取：线框通用取图是 156 方画布里约 65px 墨迹的
+    // 带边图，和裁墨迹的实心图尺寸/位置对不上，拖动交叉
+    // 淡化会跳。两态同走 JdIcons 裁墨迹才对齐。
+    @Override public Bitmap lineIconOverride(int index, int count,
+            View cell) {
+        return JdIcons.normalIcon(index, cell);
+    }
+    // 实心直取优先：通用探针已把裁格假图学进实心缓存，
+    // fillIconOverride 只在缓存空时被问，永远轮不到。只京东
+    // 开 fillIconOverrideFirst，缓存来源不是本家实心图/选中
+    // 捕获时先问本家直取并替换。
+    @Override public boolean fillIconOverrideFirst() { return true; }
+    // 图标照原生字形定：拆包 e.o()=20dp 字形宽，裁墨迹后
+    // 字形填满显示框，框定 20dp（旧 24dp 框里带边取图墨迹
+    // 只剩约 10dp，山口 2026-12-27 真机：图标太小了）。
+    @Override public float iconDisplayDp() { return 20f; }
+    // 悬浮岛藏匿（JdIsland）：挂载后和每次选中变化复查，
+    // 宿主切 tab 会把选中胶囊重新显示。京东不去底色，这只
+    // 藏原生悬浮底栏本身（认栏的一部分），不动内容/高度。
+    @Override public void onSelectedChanged(View bar, ViewGroup decor,
+            int selected) {
+        JdIsland.hide(bar, selected);
+    }
+    @Override public void onTeardown(View bar) {
+        JdIsland.restore(bar);
+    }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 1; }
     @Override public String category() { return "购物"; }
@@ -52,6 +98,7 @@ public final class JdSpec implements UnifiedDock.Spec {
         }
         return false;
     }
-    // 京东只留三件：认栏替换（本规格）、角标（取原生格子）、京东逛收起（collapseOnHide）。
-    // 其余京东机制已整套删除。
+    // 京东只留：认栏替换（本规格）、角标（取原生格子）、京东逛
+    // 收起（collapseOnHide）、两态图标直取（JdIcons）、悬浮岛
+    // 藏匿（JdIsland）。其余京东机制已整套删除。
 }

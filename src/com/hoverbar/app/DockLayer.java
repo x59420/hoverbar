@@ -41,6 +41,16 @@ public interface DockLayer {
     /** 未选中图标保留官方原色（跳过黑白灰翻色）。 */
     void setTabKeepLineColors(boolean[] keepLine);
 
+    /**
+     * 两态同轮廓只换颜色的家（丝目）拖动互补交叉淡化：
+     * 线框 alpha=1-胶囊比例、实心 alpha=比例，主层与胶囊
+     * 取样层同口径，去半程双色叠影。默认关，其它家不变。
+     */
+    void setComplementaryCrossfade(boolean enabled);
+
+    /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
+    void setIconDisplayDp(float dp);
+
     /** 每格角标编码：0 不画、-1 纯红点、-2 文字、-3 图片、1~99 数字、100 = 99+。 */
     void setBadges(int[] counts);
 

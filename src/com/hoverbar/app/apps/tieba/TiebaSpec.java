@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.tieba;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -22,6 +23,17 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 中间发布格弹出型：点开面板不切 tab，不乐观选中。
+    @Override public boolean popupSlot(int index) { return index == 2; }
+    // 中间 + 官方图 icon_tabbar_add_n 直取，两态同图保持 +。
+    @Override public Bitmap iconOverride(int index, int count, View cell) {
+        return index == 2 && count >= 5 ? TiebaIcons.plusIcon(cell) : null;
+    }
+    // 实心图读格子字段 p 选中资源 id（o 未选中），宿主代码换图
+    // 翻 selected 不换图，通用探针学不到。
+    @Override public Bitmap fillIconOverride(int index, int count, View cell) {
+        return index == 2 ? null : TiebaIcons.selectedIcon(index, cell);
+    }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动百度贴吧）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TiebaBaseColor.onSelectedChanged(bar, decor, selected);

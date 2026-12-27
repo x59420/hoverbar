@@ -22,6 +22,13 @@ public final class MomoSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return "tabwidget"; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 重影（2026-12-27 20:06 山口真机：点击选中落定和拖动都有）：
+    // 线框 156x156 打底、实心叠上，实心透明处线框透出来双轮廓；
+    // 互补淡化落定线框 alpha=0、拖动半程单张混色。共用开关
+    // 默认关，只陌陌（和丝目各自）开，其它家不变。
+    @Override public boolean complementaryCrossfade() { return true; }
+    // 拖动没高亮点一下就有了：选中态是 SVGA 末帧，探针推末帧学。
+    @Override public boolean svgaEndFrameProbe() { return true; }
     @Override public String category() { return "社交"; }
     @Override public String shortName() { return "MM"; }
     @Override public String desc() { return "原生底栏"; }

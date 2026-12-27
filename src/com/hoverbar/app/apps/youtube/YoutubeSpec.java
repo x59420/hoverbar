@@ -141,6 +141,11 @@ public final class YoutubeSpec implements UnifiedDock.Spec {
         }
     }
 
+    /** 高亮实心色照原生选中实测色（山口 2026-12-27 20:03：
+     *  YouTube 高亮颜色不对）。selector 复制图不带宿主主题/tint
+     *  状态时实心色会偏离原生选中色，统一层按当前选中格原生
+     *  图标实测主色校正实心无彩色像素，头像格不碰。 */
+    @Override public boolean fillInkFromNativeSelected() { return true; }
     /** 切格后本家底色复查。 */
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         YoutubeBaseColor.onSelectedChanged(bar, decor, selected);

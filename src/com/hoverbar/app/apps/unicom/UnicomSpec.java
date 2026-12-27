@@ -23,6 +23,11 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return "main_tab_layout"; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 选中图编号版 main_tab_*_1->_2（首页 _1->_select），
+    // 通用资源名候选找不到，只联通开编号候选。
+    @Override public boolean numberedTabResourceSibling() { return true; }
+    // 原生图标 drawable 60px@xxhdpi=20dp，24dp 框太大照原生。
+    @Override public float iconDisplayDp() { return 20f; }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         UnicomBaseColor.onSelectedChanged(bar, decor, selected);

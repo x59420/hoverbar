@@ -21,6 +21,17 @@ public final class PddSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "com.xunmeng.pinduoduo.ui_home_activity.widget.tab.PddTabView"; }
     @Override public String anchorId() { return "pdd"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 实心图直取宿主 Bitmap 缓存/本地兜底（PddIcons，服务端
+    // URL 图翻 selected 不换图，通用学图学不到）。
+    @Override public android.graphics.Bitmap fillIconOverride(
+            int index, int count, View cell) {
+        return PddIcons.fillIcon(index, cell);
+    }
+    // 首页上滑藏原生栏时宿主写回导航栏深色，栏藏着也要压透明
+    // （山口 2026-12-27：上滑底色出现、下滑没有）。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 1; }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动拼多多）。

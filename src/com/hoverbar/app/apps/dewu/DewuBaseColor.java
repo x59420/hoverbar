@@ -62,9 +62,8 @@ public final class DewuBaseColor {
             Glass.log("得物:底色复查 " + detail);
         } else if (bar.getBackground()==null && nav==0 && gap>2
                 && truth.endsWith("还在画的层=无")) {
-            Glass.warn("得物:底色复查没去净 原因=父链/窗口背景已清，但内容底"
-                    + "未到屏底露出"+gap+"px透明条，无真层可清，"
-                    + "不铺底不改内容位置 " + detail);
+            Glass.warn("得物:底色复查没去净 原因=父链/窗口背景已清，"
+                    + "铺底后内容底仍未到屏底露出"+gap+"px " + detail);
         } else if (bar.getBackground()==null && nav==0
                 && bar.getAlpha()>0.01f) {
             Glass.warn("得物:底色复查没去净 原因=底色层已清，但宿主切格动画"
@@ -141,6 +140,48 @@ public final class DewuBaseColor {
         if(po instanceof View) namedLayers(bar,(View)po,st,0);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
+        paveContent(bar, decor, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+    // 底色没去除真层（2026-12-27 20:12 山口真机；19:33 日志
+    // 内容底 2545/2772 露出 227px、具名层已清无真层可清）：
+    // 内容停在原生栏上沿，压透明只露出窗口色带。改铺底：
+    // 内容层（栏父层里最高整宽可见兄弟）拉满父层底，下内边距
+    // 补原生栏高保滚动末端/卡片原生位置，内容从 Dock 后面过，
+    // 不刷色、不改内容位置。日志记内容层名/底边/让开量。
+    private static void paveContent(View bar, ViewGroup decor, State st) {
+        Object po = bar.getParent();
+        if (!(po instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) po;
+        View content = null;
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View c = parent.getChildAt(i);
+            if (c == null || c == bar || c.getVisibility() != View.VISIBLE) continue;
+            String id = idName(c);
+            if ("llHomeBackgroundColor".equals(id)
+                    || "llHomeForegroundColor".equals(id)
+                    || "viewDivider".equals(id)
+                    || "flBottomFloatingContainer".equals(id)) continue;
+            if (parent.getWidth() > 0
+                    && c.getWidth() < parent.getWidth() * 0.9f) continue;
+            if (decor.getHeight() > 0
+                    && c.getHeight() < decor.getHeight() * 0.5f) continue;
+            if (content == null || c.getHeight() > content.getHeight()) {
+                content = c;
+            }
+        }
+        if (content == null) {
+            st.note = "铺底=没认到内容层";
+            return;
+        }
+        int barH = barH(bar);
+        int beforeBottom = content.getBottom();
+        UnifiedDock.stretchToParentBottomExternal(bar, content);
+        UnifiedDock.paveContentWithPaddingExternal(bar, content, barH, 0);
+        st.note = "铺底内容层=" + simple(content)
+                + (idName(content) == null ? "" : "#" + idName(content))
+                + " 底边" + beforeBottom + "->" + content.getBottom()
+                + "/" + decor.getHeight()
+                + " 下内边距=" + content.getPaddingBottom() + "px";
     }
 }

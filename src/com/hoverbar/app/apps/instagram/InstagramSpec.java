@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.instagram;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -42,6 +43,12 @@ public final class InstagramSpec implements UnifiedDock.Spec {
     // 收成圆后原生底栏图标跑出来。只 Instagram 开 alpha 写回拦截，
     // 原生栏本身保持隐藏，展开/收圆都不露原生。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
+    /** 第五格头像：两态同图保持头像，高亮不叠选中态/描边/变色
+     *  （山口 2026-12-27 20:04 定；探针裁格实心叠头像是多余物）。 */
+    @Override public Bitmap iconOverride(int index, int count, View cell) {
+        return index == count - 1 && count >= 5
+                ? InstagramAvatar.capture(cell) : null;
+    }
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         InstagramLog.onBarSeen(bar, decor, selected);
     }

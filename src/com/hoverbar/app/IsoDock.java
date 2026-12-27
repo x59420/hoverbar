@@ -69,6 +69,8 @@ public final class IsoDock implements DockLayer {
     private final Method setSelectedOnlyMethod;
     private final Method setTabFillsMethod;
     private final Method setTabKeepLineMethod;
+    private final Method setComplementaryCrossfadeMethod;
+    private final Method setIconDisplayDpMethod;
     private final Method setBadgesMethod;
     private final Method setBadgeTextsMethod;
     private final Method setBadgeImagesMethod;
@@ -90,6 +92,10 @@ public final class IsoDock implements DockLayer {
         this.setSelectedOnlyMethod = iso.getMethod("setSelectedOnly", int.class);
         this.setTabFillsMethod = iso.getMethod("setTabFills", Bitmap[].class);
         this.setTabKeepLineMethod = iso.getMethod("setTabKeepLineColors", boolean[].class);
+        this.setComplementaryCrossfadeMethod =
+                iso.getMethod("setComplementaryCrossfade", boolean.class);
+        this.setIconDisplayDpMethod =
+                iso.getMethod("setIconDisplayDp", float.class);
         this.setBadgesMethod = iso.getMethod("setBadges", int[].class);
         this.setBadgeTextsMethod = iso.getMethod("setBadgeTexts", String[].class);
         this.setBadgeImagesMethod = iso.getMethod("setBadgeImages", Bitmap[].class);
@@ -302,6 +308,17 @@ public final class IsoDock implements DockLayer {
     @Override
     public void setTabKeepLineColors(boolean[] keepLine) {
         invoke(setTabKeepLineMethod, "setTabKeepLineColors", (Object) keepLine);
+    }
+
+    @Override
+    public void setComplementaryCrossfade(boolean enabled) {
+        invoke(setComplementaryCrossfadeMethod,
+                "setComplementaryCrossfade", enabled);
+    }
+
+    @Override
+    public void setIconDisplayDp(float dp) {
+        invoke(setIconDisplayDpMethod, "setIconDisplayDp", dp);
     }
 
     @Override

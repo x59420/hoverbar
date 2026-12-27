@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.wechat;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -31,6 +32,28 @@ public final class WechatSpec implements UnifiedDock.Spec {
     }
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动微信）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 两态同轮廓、原生就是 focusAlpha 交叉淡化（TabIconView
+    // onDraw 两张图 alpha 互补）：互补淡化只微信开。
+    @Override public boolean complementaryCrossfade() { return true; }
+    // 实心图直取 TabIconView 字段 d（icons_filled_*_hl）+
+    // paint m，宿主翻 selected 不换图、通用探针学不到
+    // （2026-12-27 山口真机：拖动没高亮、点一下就有了）。
+    @Override public Bitmap fillIconOverride(int index, int count,
+            View cell) {
+        return WechatIcons.selectedIcon(index, cell);
+    }
+    // 线框图直取 TabIconView 字段 e（icons_outlined_*）+
+    // paint n，和实心同尺寸同对齐。只微信实现线框覆盖，
+    // 通用裁格线框不再进缓存。
+    @Override public Bitmap lineIconOverride(int index, int count,
+            View cell) {
+        return WechatIcons.lineIcon(index, cell);
+    }
+    // 原生图标层 TabIconView 28x28dp（官方包布局 by5 实测，
+    // 24dp 矢量解码放大 1.1666 到 28dp 等效），照原生定
+    // 28dp；旧 24dp 框装 44dp 宽裁格图墨迹只剩约 13dp，
+    // 山口 2026-12-27 真机说图标太小。
+    @Override public float iconDisplayDp() { return 28f; }
     @Override public String category() { return "社交"; }
     @Override public String shortName() { return "WX"; }
     @Override public String desc() { return "原生四格"; }

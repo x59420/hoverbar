@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.qq;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -22,6 +23,23 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 实心图直取 TabDragAnimationView 的 ENTER Lottie 末帧
+    // （QqIcons）：宿主 setPressChanged 代码切 ENTER/BACK
+    // 播 xxx.json/xxx_back.json，翻 selected 不换图，通用
+    // 探针学不到、拖动没高亮点一下才有（2026-12-27 20:22
+    // 山口真机，19:33 日志未选中格实心未学到）。
+    @Override public Bitmap fillIconOverride(int index, int count,
+                                             View cell) {
+        return QqIcons.selectedIcon(index, cell);
+    }
+    // 图标太小照原生调：原生图标层 TabDragAnimationView
+    // Lottie 尺寸 29dp（官方包 k() 主题变化 setIconSize
+    // 29dp、画布 58x58），通用裁格图是 44dp 宽窗口
+    // （19:33 日志取图 140x107px、density 3.1875），24dp
+    // 框里图标层只剩约 16dp；36dp 框图标层约 24dp，
+    // 总高 36+3+14=53dp 在 64dp 栏内不重叠。下一轮日志
+    // QqIcons 记图标层实测尺寸验真。
+    @Override public float iconDisplayDp() { return 36f; }
     // 底色本家复查（2026-12-27 山口纠正补上，只补去底色）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         QqBaseColor.onSelectedChanged(bar, decor, selected);
