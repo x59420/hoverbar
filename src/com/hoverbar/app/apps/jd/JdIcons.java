@@ -2,6 +2,7 @@ package com.hoverbar.app.apps.jd;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
@@ -11,6 +12,7 @@ import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -40,20 +42,63 @@ import java.util.WeakHashMap;
  * 只占约 65/156，24dp 框里字形只剩约 10dp。裁墨迹后字形
  * 填满显示框，框照原生字形 20dp 定（JdSpec.iconDisplayDp）。
  *
- * <p>日志逐格记字段命中/bitmap 尺寸/墨迹框/isCheck，下一轮
- * 能证明学没学到、墨迹占比多少。
+ * <p>选中图有时变很小（山口 2026-12-28 00:22 真机 0.2.199）：
+ * 本家裁墨迹图墨迹长边恒填满 20dp 显示框，自己不会变小；
+ * 变小的是异框型通用图混进了实心显示/缓存——156x156 带边
+ * 方画布墨迹约 65px，塞进 20dp 框只剩约 8dp。三条混入路：
+ * 一、动画轻帧：点格/拖动松手后共用层逐帧把通用轻帧
+ * （readCell 当前捕获 156 带边图）当实心推画面、还写进
+ * 实心缓存（京东没开 animFrameNoFillCache、没给 animIcon），
+ * 跟随结束全量刷时本方法又被 1.5 秒节流挡回 null（节流
+ * 在缓存命中检查之前，缓存里明明有裁墨迹图也不给），小图
+ * 就留在画面/缓存里，等下一次恰好触发刷新才恢复，所以
+ * 「有时候」小。二、选中捕获锁死：本家直取一时取不到
+ * （bitmap 异步没到/节流）时通用选中捕获 156 带边图进实心
+ * 缓存，fillIconOverrideFirst 的共用条件把「选中捕获」排除
+ * 在替换之外，之后再也不问本家，这格选中图长期小。三、
+ * 探针裁格图同理一时占缓存。修法只京东：JdSpec 开
+ * animFrameNoFillCache+animIcon 直取本家落定图（动画帧同
+ * 框型）、dynamicFillIcon 每轮刷新重问本家替换异框型缓存；
+ * 本类缓存命中不被节流挡、取不到新图时退回上次同框型图
+ * 绝不返回 null 把通用异框型放进缓存（从没学到过才 null）。
+ *
+ * <p>两态同框型：实心/线框都裁墨迹后居中放进同一边长
+ * （48dp*density）的方画布，图尺寸恒同、墨迹长边恒填满，
+ * 显示框 aspect-fit 不再因图框型不同忽大忽小；drawable
+ * 本体 bitmap 被宿主原地换掉（异步加载/装扮换图）时按
+ * bitmap 身份判变重裁，不拿旧缓存顶新图。
+ *
+ * <p>日志逐格记来源/原图尺寸/墨迹框/取图尺寸/显示墨迹
+ * dp，退回上次图也记原因，下一轮能证明哪格哪次变小。
  */
 public final class JdIcons {
     private JdIcons() {}
 
+    /** 一张 drawable 裁好的同框型图及其来源证据。 */
+    private static final class Entry {
+        Bitmap src;       // bitmap 字段本体；栅格路线为 null
+        String route;
+        Bitmap out;       // 方画布裁墨迹图
+        Rect inkInOut;    // 墨迹在 out 里的框
+    }
+
     // 两态分开节流：同一轮刷新实心/线框先后问同一格，
-    // 共用一个时间戳会把后问的那态挡掉 1.5 秒。
+    // 共用一个时间戳会把后问的那态挡掉 1.5 秒。节流只挡
+    // 重裁/栅格，缓存命中和退回上次图不挡。
     private static final Map<View, Long> LAST_TRY_FILL =
             Collections.synchronizedMap(new WeakHashMap<View, Long>());
     private static final Map<View, Long> LAST_TRY_LINE =
             Collections.synchronizedMap(new WeakHashMap<View, Long>());
-    private static final Map<Object, Bitmap> CACHE =
-            Collections.synchronizedMap(new WeakHashMap<Object, Bitmap>());
+    private static final Map<Object, Entry> CACHE =
+            Collections.synchronizedMap(new WeakHashMap<Object, Entry>());
+    private static final Map<String, Field> FIELDS =
+            Collections.synchronizedMap(new HashMap<String, Field>());
+    // 每格每态上次同框型图：新图一时取不到退它，不返回
+    // null 让通用带边图/裁格图进缓存把选中图变小。
+    private static final Bitmap[] LAST_FILL = new Bitmap[8];
+    private static final Bitmap[] LAST_LINE = new Bitmap[8];
+    private static final String[] LAST_FILL_DESC = new String[8];
+    private static final String[] LAST_LINE_DESC = new String[8];
 
     /** 选中态（实心）直取：clickDrawable.bitmap。 */
     public static Bitmap selectedIcon(int index, View cell) {
@@ -65,21 +110,91 @@ public final class JdIcons {
         return icon(index, cell, false);
     }
 
+    /**
+     * 选中动画帧：同框型落定实心图打底，图标层当帧缩放/
+     * 位移/透明度照原生带上（同方画布同尺寸，墨迹只随原生
+     * 动画本身变，不被通用轻帧 156 带边图换成约 8dp 小图）。
+     * 无变换返回落定图同一对象，轻帧不白推画面。
+     */
+    public static Bitmap animIcon(int index, View cell) {
+        Bitmap base = selectedIcon(index, cell);
+        if (base == null || cell == null) return base;
+        try {
+            View iconView = findIconView(cell);
+            if (iconView == null) return base;
+            float sx = iconView.getScaleX();
+            float sy = iconView.getScaleY();
+            float ty = iconView.getTranslationY();
+            float alpha = iconView.getAlpha();
+            if (sx == 1f && sy == 1f && ty == 0f && alpha == 1f) {
+                return base;
+            }
+            Glass.logOnce("jd-anim-transform-" + index,
+                    "京东:动画帧 格" + index + " 图标层变换 scale="
+                            + sx + "x" + sy + " translationY=" + ty
+                            + " alpha=" + alpha
+                            + " 同框型落定图带变换推帧，图="
+                            + base.getWidth() + "x" + base.getHeight());
+            Bitmap frame = Bitmap.createBitmap(base.getWidth(),
+                    base.getHeight(), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(frame);
+            // 落定图长边 48dp*density 像素显示 20dp，宿主
+            // 位移 dp 照 1:1 进显示，换算到图上乘 48/20。
+            canvas.translate(base.getWidth() / 2f,
+                    base.getHeight() / 2f + ty * 2.4f);
+            canvas.scale(sx, sy);
+            canvas.translate(-base.getWidth() / 2f,
+                    -base.getHeight() / 2f);
+            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            paint.setAlpha(Math.round(255f
+                    * Math.max(0f, Math.min(1f, alpha))));
+            canvas.drawBitmap(base, 0f, 0f, paint);
+            return frame;
+        } catch (Throwable t) {
+            return base;
+        }
+    }
+
+    private static Bitmap lastGood(int index, boolean selected) {
+        if (index < 0 || index >= LAST_FILL.length) return null;
+        Bitmap bmp = selected ? LAST_FILL[index] : LAST_LINE[index];
+        return bmp != null && !bmp.isRecycled() ? bmp : null;
+    }
+
+    private static String lastGoodDesc(int index, boolean selected) {
+        if (index < 0 || index >= LAST_FILL.length) return "无";
+        String desc = selected
+                ? LAST_FILL_DESC[index] : LAST_LINE_DESC[index];
+        return desc == null ? "无" : desc;
+    }
+
+    /** 取不到新图时的退路：有上次同框型图就退它并记原因。 */
+    private static Bitmap fallback(int index, boolean selected,
+            String state, String reason) {
+        Bitmap last = lastGood(index, selected);
+        Glass.logOnce("jd-icon-fallback-" + index + "-" + selected
+                        + "-" + reason,
+                "京东:" + state + "直取 格" + index + " " + reason
+                        + (last == null
+                                ? " 且从没学到过，返回空退通用学图"
+                                        + "（异框型一时进缓存，"
+                                        + "dynamicFillIcon 下轮刷新替换）"
+                                : " 退上次同框型图 " + last.getWidth()
+                                        + "x" + last.getHeight()
+                                        + " 来源=" + lastGoodDesc(
+                                                index, selected)
+                                        + "，不让通用带边图进缓存变小"));
+        return last;
+    }
+
     private static Bitmap icon(int index, View cell, boolean selected) {
-        if (cell == null) return null;
-        Map<View, Long> lastTry = selected ? LAST_TRY_FILL : LAST_TRY_LINE;
-        long now = android.os.SystemClock.uptimeMillis();
-        Long last = lastTry.get(cell);
-        if (last != null && now - last.longValue() < 1500L) return null;
-        lastTry.put(cell, now);
+        if (cell == null) return lastGood(index, selected);
         String state = selected ? "实心" : "线框";
         try {
             View iconView = findIconView(cell);
             if (iconView == null) {
-                Glass.logOnce("jd-icon-noview-" + index + "-" + selected,
-                        "京东:" + state + "直取 格" + index
-                                + " 格内没认到 AiNavigationIconView，退通用学图");
-                return null;
+                return fallback(index, selected, state,
+                        "格内没认到 AiNavigationIconView");
             }
             Object drawable = field(iconView,
                     selected ? "clickDrawable" : "defaultDrawable");
@@ -88,58 +203,105 @@ public final class JdIcons {
             Object isCheck = field(iconView, "isCheck");
             Object navigationId = field(iconView, "navigationId");
             if (drawable == null) {
-                Glass.logOnce("jd-icon-nodr-" + index + "-" + selected,
-                        "京东:" + state + "直取 格" + index
-                                + " 图标层=" + iconView.getClass().getName()
+                return fallback(index, selected, state,
+                        "图标层=" + iconView.getClass().getName()
                                 + " " + (selected ? "clickDrawable"
                                         : "defaultDrawable")
                                 + "=空 另一态=" + (other == null ? "空" : "有")
                                 + " isCheck=" + isCheck
-                                + " navigationId=" + navigationId
-                                + " 没学到");
-                return null;
+                                + " navigationId=" + navigationId);
             }
-            Bitmap cached = CACHE.get(drawable);
-            if (cached != null && !cached.isRecycled()) return cached;
-            Bitmap src = null;
             Object bmpField = field(drawable, "bitmap");
-            if (bmpField instanceof Bitmap) src = (Bitmap) bmpField;
+            Bitmap srcField = bmpField instanceof Bitmap
+                    && !((Bitmap) bmpField).isRecycled()
+                    ? (Bitmap) bmpField : null;
+            // 缓存命中先于节流：同 drawable 且 bitmap 本体没
+            // 被宿主原地换掉，直接给同框型图。旧版节流在前，
+            // 动画跟随结束全量刷被挡回 null，小图留缓存。
+            Entry cached = CACHE.get(drawable);
+            if (cached != null && cached.out != null
+                    && !cached.out.isRecycled()
+                    && cached.src == srcField) {
+                remember(index, selected, cached);
+                return cached.out;
+            }
+            Map<View, Long> lastTry =
+                    selected ? LAST_TRY_FILL : LAST_TRY_LINE;
+            long now = android.os.SystemClock.uptimeMillis();
+            Long last = lastTry.get(cell);
+            if (last != null && now - last.longValue() < 1500L) {
+                return fallback(index, selected, state,
+                        "重裁节流中(drawable="
+                                + System.identityHashCode(drawable)
+                                + " bitmap本体="
+                                + (srcField == null ? "空"
+                                        : System.identityHashCode(
+                                                srcField))
+                                + " 与缓存不一致)");
+            }
+            lastTry.put(cell, now);
+            Bitmap src = srcField;
             String route = "bitmap字段";
-            if (src == null || src.isRecycled()) {
+            if (src == null) {
                 src = rasterDrawable(drawable, cell);
                 route = "drawable栅格(关角标自绘)";
             }
             if (src == null) {
-                Glass.logOnce("jd-icon-nobmp-" + index + "-" + selected,
-                        "京东:" + state + "直取 格" + index
-                                + " drawable=" + drawable.getClass().getName()
+                return fallback(index, selected, state,
+                        "drawable=" + drawable.getClass().getName()
                                 + " bitmap字段=" + bmpField
-                                + " isCheck=" + isCheck + " 没学到");
-                return null;
+                                + " isCheck=" + isCheck);
             }
             Rect ink = inkBox(src);
-            Bitmap out = trimAndScale(src, ink, cell);
+            Entry entry = trimToSquare(src, ink, cell);
+            if (entry == null) {
+                return fallback(index, selected, state,
+                        "来源=" + route + " 原图=" + src.getWidth()
+                                + "x" + src.getHeight() + " 无墨迹");
+            }
+            entry.src = srcField;
+            entry.route = route;
+            CACHE.put(drawable, entry);
+            remember(index, selected, entry);
+            float inkWDp = 20f * entry.inkInOut.width()
+                    / (float) entry.out.getWidth();
+            float inkHDp = 20f * entry.inkInOut.height()
+                    / (float) entry.out.getHeight();
             Glass.logOnce("jd-icon-" + index + "-" + selected + "-"
-                            + System.identityHashCode(drawable),
+                            + System.identityHashCode(drawable) + "-"
+                            + (srcField == null ? 0
+                                    : System.identityHashCode(srcField))
+                            + "-" + route,
                     "京东:" + state + "直取 格" + index
                             + " 来源=" + route
                             + " drawable=" + drawable.getClass().getName()
                             + " 原图=" + src.getWidth() + "x"
                             + src.getHeight()
-                            + " 墨迹框=" + (ink == null ? "无墨迹"
-                                    : ink.left + "," + ink.top + "-"
-                                            + ink.right + "," + ink.bottom)
-                            + " 取图=" + (out == null ? "无"
-                                    : out.getWidth() + "x" + out.getHeight())
+                            + " 墨迹框=" + ink.left + "," + ink.top
+                            + "-" + ink.right + "," + ink.bottom
+                            + " 取图=" + entry.out.getWidth() + "x"
+                            + entry.out.getHeight() + "(两态同方画布)"
+                            + " 显示墨迹约" + String.format("%.1f", inkWDp)
+                            + "x" + String.format("%.1f", inkHDp)
+                            + "dp(20dp框)"
                             + " isCheck=" + isCheck
                             + " navigationId=" + navigationId
                             + " 两态同drawable=" + (drawable == other));
-            if (out != null) CACHE.put(drawable, out);
-            return out;
+            return entry.out;
         } catch (Throwable t) {
-            Glass.logOnce("jd-icon-err-" + index + "-" + selected,
-                    "京东:" + state + "直取 格" + index + " 异常 " + t);
-            return null;
+            return fallback(index, selected, state, "异常 " + t);
+        }
+    }
+
+    private static void remember(int index, boolean selected,
+            Entry entry) {
+        if (index < 0 || index >= LAST_FILL.length) return;
+        if (selected) {
+            LAST_FILL[index] = entry.out;
+            LAST_FILL_DESC[index] = entry.route;
+        } else {
+            LAST_LINE[index] = entry.out;
+            LAST_LINE_DESC[index] = entry.route;
         }
     }
 
@@ -228,8 +390,13 @@ public final class JdIcons {
         return new Rect(minX, minY, maxX + 1, maxY + 1);
     }
 
-    /** 裁墨迹框（留 2px 边）并等比缩到长边 48dp*density（显示 2 倍余量）。 */
-    private static Bitmap trimAndScale(Bitmap src, Rect ink, View cell) {
+    /**
+     * 裁墨迹框（留 2px 边）、等比缩到长边 48dp*density，
+     * 再居中放进同边长方画布：两态图尺寸恒同、墨迹长边恒
+     * 填满，20dp 显示框 aspect-fit 后墨迹大小只由原生字形
+     * 决定，不随来源框型变。
+     */
+    private static Entry trimToSquare(Bitmap src, Rect ink, View cell) {
         if (ink == null) return null;
         int pad = 2;
         int x = Math.max(0, ink.left - pad);
@@ -240,28 +407,57 @@ public final class JdIcons {
         Bitmap cropped = Bitmap.createBitmap(src, x, y, w, h);
         float d = cell.getResources().getDisplayMetrics().density;
         int target = Math.max(1, (int) (48 * d));
-        int longEdge = Math.max(w, h);
-        if (longEdge == target) return cropped;
-        float scale = target / (float) longEdge;
-        Bitmap scaled = Bitmap.createScaledBitmap(cropped,
-                Math.max(1, Math.round(w * scale)),
-                Math.max(1, Math.round(h * scale)), true);
+        float scale = target / (float) Math.max(w, h);
+        int scaledW = Math.max(1, Math.round(w * scale));
+        int scaledH = Math.max(1, Math.round(h * scale));
+        Bitmap scaled = scaledW == w && scaledH == h ? cropped
+                : Bitmap.createScaledBitmap(cropped, scaledW, scaledH,
+                        true);
         if (scaled != cropped) cropped.recycle();
-        return scaled;
+        Bitmap square = Bitmap.createBitmap(target, target,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(square);
+        int offX = (target - scaledW) / 2;
+        int offY = (target - scaledH) / 2;
+        canvas.drawBitmap(scaled, offX, offY,
+                new Paint(Paint.FILTER_BITMAP_FLAG));
+        scaled.recycle();
+        Entry entry = new Entry();
+        entry.out = square;
+        entry.inkInOut = new Rect(
+                offX + Math.round((ink.left - x) * scale),
+                offY + Math.round((ink.top - y) * scale),
+                offX + Math.round((ink.right - x) * scale),
+                offY + Math.round((ink.bottom - y) * scale));
+        return entry;
     }
 
     private static Object field(Object target, String name) {
         if (target == null) return null;
+        String key = target.getClass().getName() + "#" + name;
+        synchronized (FIELDS) {
+            if (FIELDS.containsKey(key)) {
+                Field cached = FIELDS.get(key);
+                if (cached == null) return null;
+                try {
+                    return cached.get(target);
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+        }
         Class<?> cls = target.getClass();
         while (cls != null) {
             try {
                 Field f = cls.getDeclaredField(name);
                 f.setAccessible(true);
+                synchronized (FIELDS) { FIELDS.put(key, f); }
                 return f.get(target);
             } catch (Throwable ignored) {
                 cls = cls.getSuperclass();
             }
         }
+        synchronized (FIELDS) { FIELDS.put(key, null); }
         return null;
     }
 

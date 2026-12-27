@@ -78,16 +78,81 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             return null;
         }
         Bitmap bmp = captureCached(iv);
-        if (bmp != null) {
-            Glass.logOnce("xianyu-post-icon",
-                    "闲鱼:中间发布图标取自 post_wrapper 内 "
-                            + iv.getClass().getSimpleName() + "#" + idName(iv)
-                            + " " + iv.getWidth() + "x" + iv.getHeight()
-                            + " vis=" + iv.getVisibility()
-                            + " drawable=" + iv.getDrawable().getClass().getSimpleName()
-                            + " 取图=" + bmp.getWidth() + "x" + bmp.getHeight());
+        if (bmp == null) return null;
+        // 中间卖闲置按钮太小（山口 2026-12-28 真机）：官方包
+        // main_post_layout 发布图层原生 82x72dp（比其它格
+        // 28dp 图标大近 3 倍、探出 50dp 原生栏），Dock 显示框
+        // 是整家固定 24dp，整图等比塞进去只有 24dp 宽。闲鱼
+        // 分类内先裁掉透明边让墨迹占满显示框；再放大要共用层
+        // 每格显示框（默认关、只闲鱼中间格开），已汇报整合，
+        // 本家不改共用层。日志记原生层/墨迹/显示尺寸对账。
+        Bitmap cropped = cropInkCached(bmp);
+        float density = iv.getResources().getDisplayMetrics().density;
+        android.graphics.Rect ink = inkBounds(bmp);
+        Glass.logOnce("xianyu-post-icon-" + iv.getWidth() + "x"
+                        + iv.getHeight() + "-" + cropped.getWidth() + "x"
+                        + cropped.getHeight(),
+                "闲鱼:中间发布图标取自 post_wrapper 内 "
+                        + iv.getClass().getSimpleName() + "#" + idName(iv)
+                        + " 原生层=" + Math.round(iv.getWidth() / density)
+                        + "x" + Math.round(iv.getHeight() / density) + "dp"
+                        + " vis=" + iv.getVisibility()
+                        + " drawable=" + iv.getDrawable().getClass().getSimpleName()
+                        + " intrinsic=" + iv.getDrawable().getIntrinsicWidth()
+                        + "x" + iv.getDrawable().getIntrinsicHeight()
+                        + " 取图=" + bmp.getWidth() + "x" + bmp.getHeight()
+                        + " 墨迹框=" + (ink == null ? "无"
+                                : ink.left + "," + ink.top + "-"
+                                        + ink.right + "," + ink.bottom)
+                        + " 裁后=" + cropped.getWidth() + "x"
+                        + cropped.getHeight()
+                        + " 显示框=24dp固定框等比（原生82x72dp，"
+                        + "放大待共用每格显示框）");
+        return cropped;
+    }
+
+    private static Bitmap postCropSource;
+    private static Bitmap postCropResult;
+
+    private static synchronized Bitmap cropInkCached(Bitmap bmp) {
+        if (postCropSource == bmp && postCropResult != null) {
+            return postCropResult;
         }
-        return bmp;
+        android.graphics.Rect ink = inkBounds(bmp);
+        Bitmap out = bmp;
+        if (ink != null && (ink.left > 0 || ink.top > 0
+                || ink.right < bmp.getWidth()
+                || ink.bottom < bmp.getHeight())) {
+            out = Bitmap.createBitmap(bmp, ink.left, ink.top,
+                    ink.width(), ink.height());
+        }
+        postCropSource = bmp;
+        postCropResult = out;
+        return out;
+    }
+
+    /** 墨迹框：alpha>24 的像素包围盒；全透明返回 null。 */
+    private static android.graphics.Rect inkBounds(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        int left = w;
+        int top = h;
+        int right = -1;
+        int bottom = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((px[y * w + x] >>> 24) > 24) {
+                    if (x < left) left = x;
+                    if (x > right) right = x;
+                    if (y < top) top = y;
+                    if (y > bottom) bottom = y;
+                }
+            }
+        }
+        return right < 0 ? null
+                : new android.graphics.Rect(left, top, right + 1, bottom + 1);
     }
 
     private static View shellOf(View cell) {
@@ -154,17 +219,177 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                 && lottie.getWidth() > 0 && lottie.getHeight() > 0) {
             Bitmap frame = drawView(lottie);
             if (frame != null && hasInk(frame)) {
-                Glass.logOnce("xianyu-lottie-anim",
-                        "闲鱼:选中动画取 Lottie 层 "
+                // 动画时图标有背景（山口 2026-12-28 真机）：官方包
+                // tab_icon_animation_*.json 画布 84x84 无背景色、
+                // 只有图标层+遮罩，落定选中图边角也透明（黄底衬
+                // 是原生设计、保留）；整片背景只能是画 View 时
+                // 带进的层底色。帧图只留墨迹：drawView 先摘 Lottie
+                // 层自身 background，帧里再把边框连通的整片底色
+                // 压透明，日志记背景色/剥掉像素/墨迹框对账。
+                StripResult stripped = stripBorderBackground(frame);
+                Glass.logOnce("xianyu-lottie-anim-" + index + "-"
+                                + stripped.key,
+                        "闲鱼:格" + index + "选中动画取 Lottie 层 "
                                 + lottie.getClass().getSimpleName() + "#"
                                 + idName(lottie) + " " + lottie.getWidth()
                                 + "x" + lottie.getHeight()
+                                + " 层background=" + backgroundDesc(lottie)
+                                + " 帧背景=" + stripped.desc
+                                + " 墨迹框=" + inkDesc(stripped.bmp)
                                 + "（tab_icon 只是选中静态图）");
-                return frame;
+                return stripped.bmp;
             }
         }
         ImageView iv = findTabIcon(cell, 0);
-        return iv == null ? null : captureCached(iv);
+        if (iv == null) return null;
+        Bitmap settled = captureCached(iv);
+        // 落定图同口径去背景（边角透明时原样返回同一对象，
+        // 不破同图缓存身份快路）。
+        return settled == null ? null
+                : stripBorderBackground(settled).bmp;
+    }
+
+    private static String backgroundDesc(View v) {
+        Drawable bg = v.getBackground();
+        if (bg == null) return "无";
+        if (bg instanceof android.graphics.drawable.ColorDrawable) {
+            return "ColorDrawable#"
+                    + Integer.toHexString(
+                            ((android.graphics.drawable.ColorDrawable) bg)
+                                    .getColor());
+        }
+        return bg.getClass().getSimpleName();
+    }
+
+    private static String inkDesc(Bitmap bmp) {
+        android.graphics.Rect ink = inkBounds(bmp);
+        return ink == null ? "无"
+                : ink.left + "," + ink.top + "-" + ink.right + ","
+                        + ink.bottom + "/" + bmp.getWidth() + "x"
+                        + bmp.getHeight();
+    }
+
+    private static final class StripResult {
+        final Bitmap bmp;
+        final String desc;
+        // logOnce 键用稳定分类（剥掉像素数逐帧变，进键会刷屏）。
+        final String key;
+
+        StripResult(Bitmap bmp, String desc) {
+            this(bmp, desc, desc);
+        }
+
+        StripResult(Bitmap bmp, String desc, String key) {
+            this.bmp = bmp;
+            this.desc = desc;
+            this.key = key;
+        }
+    }
+
+    /**
+     * 只留图标墨迹：帧边框被同一种不透明颜色占满大半时，那是
+     * 进帧的底色层，从边框连通域把同色像素压透明（图标内部
+     * 同色不连边框的不碰，黄底衬边角透明整图不触发）。边角
+     * 透明/边框不齐色时原样返回同一 Bitmap 对象。
+     */
+    private static StripResult stripBorderBackground(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w < 4 || h < 4) return new StripResult(bmp, "图太小不剥");
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        int[] corners = {px[0], px[w - 1], px[(h - 1) * w],
+                px[h * w - 1]};
+        int bg = 0;
+        int opaqueCorners = 0;
+        for (int c : corners) {
+            if ((c >>> 24) >= 200) {
+                opaqueCorners++;
+                bg = c;
+            }
+        }
+        if (opaqueCorners < 3) {
+            return new StripResult(bmp,
+                    "边角透明不剥(不透明角=" + opaqueCorners + "/4)",
+                    "corners-" + opaqueCorners);
+        }
+        int border = 0;
+        int borderBg = 0;
+        for (int x = 0; x < w; x++) {
+            border += 2;
+            if (sameColor(px[x], bg)) borderBg++;
+            if (sameColor(px[(h - 1) * w + x], bg)) borderBg++;
+        }
+        for (int y = 1; y < h - 1; y++) {
+            border += 2;
+            if (sameColor(px[y * w], bg)) borderBg++;
+            if (sameColor(px[y * w + w - 1], bg)) borderBg++;
+        }
+        if (borderBg * 5 < border * 3) {
+            return new StripResult(bmp, "边框底色占比低不剥("
+                    + borderBg + "/" + border + ")", "border-low");
+        }
+        boolean[] seen = new boolean[w * h];
+        int[] stack = new int[w * h];
+        int sp = 0;
+        for (int x = 0; x < w; x++) {
+            if (sameColor(px[x], bg)) stack[sp++] = x;
+            int b = (h - 1) * w + x;
+            if (sameColor(px[b], bg)) stack[sp++] = b;
+        }
+        for (int y = 1; y < h - 1; y++) {
+            if (sameColor(px[y * w], bg)) stack[sp++] = y * w;
+            int r = y * w + w - 1;
+            if (sameColor(px[r], bg)) stack[sp++] = r;
+        }
+        int stripped = 0;
+        while (sp > 0) {
+            int p = stack[--sp];
+            if (seen[p] || !sameColor(px[p], bg)) continue;
+            seen[p] = true;
+            px[p] = 0;
+            stripped++;
+            int x = p % w;
+            int y = p / w;
+            if (x > 0) stack[sp++] = p - 1;
+            if (x < w - 1) stack[sp++] = p + 1;
+            if (y > 0) stack[sp++] = p - w;
+            if (y < h - 1) stack[sp++] = p + w;
+        }
+        if (stripped == 0) {
+            return new StripResult(bmp, "边框无连通底色不剥");
+        }
+        // 抗锯齿边：紧挨剥掉区域、颜色接近底色的半透明像素
+        // 压一半 alpha，免留一圈浅色晕；不透明墨迹不碰。
+        for (int p = 0; p < px.length; p++) {
+            if (seen[p]) continue;
+            int a = px[p] >>> 24;
+            if (a == 0 || a >= 255) continue;
+            int x = p % w;
+            int y = p / w;
+            boolean near = (x > 0 && seen[p - 1])
+                    || (x < w - 1 && seen[p + 1])
+                    || (y > 0 && seen[p - w])
+                    || (y < h - 1 && seen[p + w]);
+            if (near && channelDiff(px[p], bg) <= 48) {
+                px[p] = ((a / 2) << 24) | (px[p] & 0x00FFFFFF);
+            }
+        }
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        out.setPixels(px, 0, w, 0, 0, w, h);
+        return new StripResult(out, "剥底色#"
+                + Integer.toHexString(bg) + " " + stripped + "px/"
+                + (w * h) + "px", "strip-" + Integer.toHexString(bg));
+    }
+
+    private static boolean sameColor(int c, int bg) {
+        return (c >>> 24) >= 200 && channelDiff(c, bg) <= 12;
+    }
+
+    private static int channelDiff(int a, int b) {
+        return Math.max(Math.abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF)),
+                Math.max(Math.abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF)),
+                        Math.abs((a & 0xFF) - (b & 0xFF))));
     }
 
     private static View findLottie(View v, int depth) {
@@ -185,9 +410,15 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             Bitmap bmp = Bitmap.createBitmap(v.getWidth(), v.getHeight(),
                     Bitmap.Config.ARGB_8888);
             float oldAlpha = v.getAlpha();
+            // 动画帧有背景：View.draw 会把层自身 background 一起
+            // 画进帧。画帧时临时摘掉、画完原样装回，只取 Lottie
+            // 本体墨迹；background 本来为空时不碰、不触发布局。
+            Drawable bg = v.getBackground();
+            if (bg != null) v.setBackground(null);
             v.setAlpha(1f);
             v.draw(new android.graphics.Canvas(bmp));
             v.setAlpha(oldAlpha);
+            if (bg != null) v.setBackground(bg);
             return bmp;
         } catch (Throwable t) {
             return null;
@@ -212,6 +443,17 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     // 进行中拖动胶囊用落定实心，不被 Lottie 中间帧带变。
     @Override public boolean fillIconOverrideFirst() { return true; }
     @Override public boolean animFrameNoFillCache() { return true; }
+    // 高亮已生效但整格渐变不对（山口 2026-12-28）：实心按
+    // 胶囊覆盖裁剪露出，盖多少露多少，只闲鱼（和微信各自）开。
+    @Override public boolean fillRevealByCapsuleClip() {
+        return true;
+    }
+    // 中间卖闲置原生发布图层 82x72dp，24dp 框里太小
+    // （山口 2026-12-28）：只格2 显示框 46dp，约 40dp 高
+    // 放得进 64dp 栏和格宽。
+    @Override public float iconDisplayDp(int index, int count) {
+        return index == 2 && count >= 5 ? 46f : 24f;
+    }
 
     // 闲鱼实心真图在格子 tag 的 pageParam.iconSelectedResId
     // （官方包 ViewHolder.setTabIconSelected 选中时
@@ -257,12 +499,18 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             copy.setBounds(0, 0, bw, bh);
             copy.draw(new android.graphics.Canvas(bmp));
             if (!hasInk(bmp)) return null;
+            // 落定图和动画帧同口径去背景：边框整片底色压透明，
+            // 边角透明（黄底衬原生设计）原样保留。
+            StripResult stripped = stripBorderBackground(bmp);
+            bmp = stripped.bmp;
             FILL_CACHE.put(resId, bmp);
             Glass.logOnce("xianyu-fill-" + index,
                     "闲鱼:格" + index + "实心直取 pageParam.iconSelectedResId=0x"
                             + Integer.toHexString(resId) + " 资源名="
                             + cell.getResources().getResourceEntryName(resId)
                             + " 取图=" + bw + "x" + bh
+                            + " 背景=" + stripped.desc
+                            + " 墨迹框=" + inkDesc(bmp)
                             + "（不取探针裁格图）");
             return bmp;
         } catch (Throwable t) {

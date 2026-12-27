@@ -54,6 +54,32 @@ public final class JdSpec implements UnifiedDock.Spec {
     // 开 fillIconOverrideFirst，缓存来源不是本家实心图/选中
     // 捕获时先问本家直取并替换。
     @Override public boolean fillIconOverrideFirst() { return true; }
+    // 选中图有时变很小（山口 2026-12-28 00:22 真机 0.2.199）：
+    // 本家裁墨迹图墨迹恒填满 20dp 框，变小的是通用 156 带边
+    // 方画布图（墨迹约 65px、框里只剩约 8dp）混进实心。
+    // fillIconOverrideFirst 共用条件排除「选中捕获」，一时
+    // 取不到本家图时选中捕获进缓存就锁死小图；只京东开
+    // dynamicFillIcon，每轮刷新重问本家直取替换异框型缓存
+    // （返回上次同框型图也不让异框型留着，JdIcons 保证
+    // 学到过就不返回空）。默认关的其它家不变。
+    @Override public boolean dynamicFillIcon(int index) {
+        return true;
+    }
+    // 动画帧同框型：点格/松手后逐帧跟随，通用轻帧是 156
+    // 带边捕获图，当实心推画面选中图立刻变小、还写进实心
+    // 缓存。只京东开 animFrameNoFillCache（帧不进缓存、拖
+    // 动开始换回落定图），animIcon 直取本家落定实心图带
+    // 图标层当帧变换，帧图与落定图同方画布同尺寸。
+    @Override public boolean animFrameNoFillCache() { return true; }
+    @Override public Bitmap animIcon(int index, View cell) {
+        return JdIcons.animIcon(index, cell);
+    }
+    // 拖动高亮口径（山口 2026-12-28 真机 0.2.199：京东
+    // 高亮生效，但和微信一样整格渐变不对）：只京东开
+    // fillRevealByCapsuleClip，胶囊盖住图标多少、选中
+    // 实心图就按覆盖区间露出多少，没盖住的部分仍是
+    // 线框图，不再整格 alpha 渐变。默认关的其它家不变。
+    @Override public boolean fillRevealByCapsuleClip() { return true; }
     // 图标照原生字形定：拆包 e.o()=20dp 字形宽，裁墨迹后
     // 字形填满显示框，框定 20dp（旧 24dp 框里带边取图墨迹
     // 只剩约 10dp，山口 2026-12-27 真机：图标太小了）。

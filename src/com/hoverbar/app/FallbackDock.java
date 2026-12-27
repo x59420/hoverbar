@@ -153,8 +153,23 @@ public final class FallbackDock implements DockLayer {
     }
 
     @Override
+    public void setCapsuleRefractsSampledContent(boolean enabled) {
+        // 兜底 Dock 只画一遍，没有取样层折射复制，无事可做。
+    }
+
+    @Override
+    public void setFillRevealByCapsuleClip(boolean enabled) {
+        glass.setFillRevealByCapsuleClip(enabled);
+    }
+
+    @Override
     public void setIconDisplayDp(float dp) {
         glass.setIconDisplayDp(dp);
+    }
+
+    @Override
+    public void setIconDisplayDps(float[] dps) {
+        glass.setIconDisplayDps(dps);
     }
 
     @Override
@@ -231,7 +246,9 @@ public final class FallbackDock implements DockLayer {
         private Bitmap[] fills = new Bitmap[0];
         private boolean[] keepLines = new boolean[0];
         private boolean complementaryCrossfade;
+        private boolean fillRevealByCapsuleClip;
         private float iconDisplayDp = 24f;
+        private float[] iconDisplayDps = new float[0];
         private int selectedLabelColor;
         private int unselectedLabelColor;
         private int selected;
@@ -306,8 +323,19 @@ public final class FallbackDock implements DockLayer {
             invalidate();
         }
 
+        public void setFillRevealByCapsuleClip(boolean enabled) {
+            this.fillRevealByCapsuleClip = enabled;
+            invalidate();
+        }
+
         public void setIconDisplayDp(float dp) {
             if (dp > 0f) this.iconDisplayDp = dp;
+            invalidate();
+        }
+
+        public void setIconDisplayDps(float[] dps) {
+            this.iconDisplayDps = dps == null
+                    ? new float[0] : dps.clone();
             invalidate();
         }
 
@@ -528,7 +556,7 @@ public final class FallbackDock implements DockLayer {
             float cell = tabs.width() / (float) count;
             // 固定大小同玻璃层口径：图标默认 24dp 框、文字恒
             // 12dp；得物/联通照原生单独调显示框（山口定）。
-            float iconSize = Math.min(dp(iconDisplayDp),
+            float iconSizeBase = Math.min(dp(iconDisplayDp),
                     tabs.height() * 0.62f);
             float labelSize = Math.min(dp(12f), tabs.height() * 0.22f);
             text.setTextSize(labelSize);
@@ -553,6 +581,11 @@ public final class FallbackDock implements DockLayer {
                 // 和标签基线各算各的，栏矮时图标底压到文字上。
                 String label0 = i < labels.length ? labels[i] : "";
                 boolean hasLabel = label0 != null && label0.length() > 0;
+                float cellIconDp = i < iconDisplayDps.length
+                        && iconDisplayDps[i] > 0f
+                        ? iconDisplayDps[i] : iconDisplayDp;
+                float iconSize = Math.min(dp(cellIconDp),
+                        tabs.height() * 0.78f);
                 float gap = dp(3f);
                 float labelLine = dp(14f);
                 float groupH = hasLabel
@@ -571,8 +604,27 @@ public final class FallbackDock implements DockLayer {
                         image.setAlpha(complementaryCrossfade
                                 ? Math.round(255f * (1f - overlap)) : 255);
                         drawIconFit(canvas, line, cx, centerY, iconSize);
-                        image.setAlpha(Math.round(255f * overlap));
-                        drawIconFit(canvas, fillIcon, cx, centerY, iconSize);
+                        if (fillRevealByCapsuleClip) {
+                            // 胶囊盖多少露多少：实心只画盖住那截。
+                            float cellLeft = tabs.left + cell * i;
+                            float capLeft = tabs.left
+                                    + cell * dragIndex;
+                            int save = canvas.save();
+                            canvas.clipRect(
+                                    Math.max(cellLeft, capLeft),
+                                    tabs.top,
+                                    Math.min(cellLeft + cell,
+                                            capLeft + cell),
+                                    tabs.bottom);
+                            image.setAlpha(255);
+                            drawIconFit(canvas, fillIcon, cx,
+                                    centerY, iconSize);
+                            canvas.restoreToCount(save);
+                        } else {
+                            image.setAlpha(Math.round(255f * overlap));
+                            drawIconFit(canvas, fillIcon, cx,
+                                    centerY, iconSize);
+                        }
                     } else {
                         image.setAlpha(255);
                         drawIconFit(canvas, shownIcon, cx, centerY, iconSize);

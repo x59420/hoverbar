@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -414,8 +415,14 @@ class IsoOverlay private constructor(
     private var keepLineFlags by mutableStateOf<List<Boolean>>(emptyList())
     /** 两态同轮廓只换颜色（丝目）：拖动互补交叉淡化去重影。 */
     private var crossfadeState by mutableStateOf(false)
+    /** 胶囊折射取样层图标/文字（默认开）；丝目/陌陌关防重影。 */
+    private var capsuleRefractState by mutableStateOf(true)
+    /** 实心按胶囊覆盖裁剪露出（默认关，微信/闲鱼开）。 */
+    private var fillRevealClipState by mutableStateOf(false)
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
     private var iconDpState by mutableStateOf(ICON_DP)
+    /** 每格显示框 dp（闲鱼中间格大图）；空=整家 iconDpState。 */
+    private var iconDpsState by mutableStateOf<List<Float>>(emptyList())
     /** 未选中图标原位图（翻色在组合时按当前深浅派生，不改原图）。 */
     private var iconBitmaps by mutableStateOf<List<Bitmap?>>(emptyList())
     /** 选中（实心）标签指定色；0=跟实心图标主色。 */
@@ -512,7 +519,10 @@ class IsoOverlay private constructor(
                     fillInks = fillInks,
                     keepLineFlags = keepLineFlags,
                     complementaryCrossfade = crossfadeState,
+                    capsuleRefractsSampledContent = capsuleRefractState,
+                    fillRevealByCapsuleClip = fillRevealClipState,
                     iconDisplayDp = iconDpState,
+                    iconDisplayDps = iconDpsState,
                     iconBitmaps = iconBitmaps,
                     selectedLabelColor = selectedLabelColorState,
                     unselectedLabelColor = unselectedLabelColorState,
@@ -650,6 +660,34 @@ class IsoOverlay private constructor(
         }
     }
 
+    /** 胶囊是否折射取样层图标/文字；关时只折射宿主背景。 */
+    fun setCapsuleRefractsSampledContent(enabled: Boolean) {
+        if (disposed) return
+        if (capsuleRefractState != enabled) {
+            capsuleRefractState = enabled
+            log("胶囊取样内容=" + if (enabled) "开" else "关")
+        }
+    }
+
+    /** 实心按胶囊覆盖裁剪露出，不整格 alpha 渐变。 */
+    fun setFillRevealByCapsuleClip(enabled: Boolean) {
+        if (disposed) return
+        if (fillRevealClipState != enabled) {
+            fillRevealClipState = enabled
+            log("实心覆盖裁剪露出=" + if (enabled) "开" else "关")
+        }
+    }
+
+    /** 每格图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
+    fun setIconDisplayDps(dps: FloatArray?) {
+        if (disposed) return
+        val list = (dps ?: FloatArray(0)).toList()
+        if (iconDpsState != list) {
+            iconDpsState = list
+            log("每格图标显示尺寸=" + list.joinToString(",") + "dp")
+        }
+    }
+
     /** 本家图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
     fun setIconDisplayDp(dp: Float) {
         if (disposed || dp <= 0f) return
@@ -760,7 +798,10 @@ private fun GlassSurface(
     fillInks: List<Int> = emptyList(),
     keepLineFlags: List<Boolean> = emptyList(),
     complementaryCrossfade: Boolean = false,
+    capsuleRefractsSampledContent: Boolean = true,
+    fillRevealByCapsuleClip: Boolean = false,
     iconDisplayDp: Float = ICON_DP,
+    iconDisplayDps: List<Float> = emptyList(),
     iconBitmaps: List<Bitmap?> = emptyList(),
     selectedLabelColor: Int = 0,
     unselectedLabelColor: Int = 0,
@@ -931,6 +972,8 @@ private fun GlassSurface(
                     },
                     onDragLog = onDragLog,
                     collapseProgress = collapseProgress,
+                    capsuleRefractsSampledContent =
+                        capsuleRefractsSampledContent,
                     onCollapsedTap = onFeedExpand
                 ) { activate, drag, collapse ->
                     // 拖动时高亮跟着手指那一颗走：progress 就是当前拖动位置，
@@ -1013,7 +1056,9 @@ private fun GlassSurface(
                             // 高亮格用宿主原生的「实心」版，其余格用原生「线性」版；
                             // 实心版没取到才退回线性版。长按拖动高亮经过的那一格，
                             // 显示的就是它「点击时」的那套图标。图标恒 24dp。
-                            val iconDp = iconDisplayDp
+                            val iconDp = iconDisplayDps.getOrNull(i)
+                    ?.takeIf { it > 0f } ?: iconDisplayDps.getOrNull(index)
+                                ?.takeIf { it > 0f } ?: iconDisplayDp
                             // 收起时格宽只剩约 8dp，Modifier.size 会被父约束
                             // 压到格宽，24dp 图标实际只画约 8dp；
                             // requiredSize 无视父约束，按 24dp 真尺寸画。
@@ -1054,7 +1099,10 @@ private fun GlassSurface(
                                 displayInks.getOrNull(index)
                                     ?.takeIf { it != 0 }
                             }
-                            val inkFraction = if (crossfade) overlap
+                            val inkFraction = if (fillRevealByCapsuleClip
+                                && !sampled && collapse == 0f) {
+                                if (overlap > 0.5f) 1f else 0f
+                            } else if (crossfade) overlap
                             else if (sampled || collapse > 0f) {
                                 if (isSelected) 1f else 0f
                             } else overlap
@@ -1097,12 +1145,42 @@ private fun GlassSurface(
                                         colorFilter = null
                                     )
                                 }
+                                val revealClip = fillRevealByCapsuleClip
+                                    && !sampled && collapse == 0f
+                                    && lineIcon != null
+                                    && fillIcon != null
+                                    && lineIcon !== fillIcon
+                                val cellWDp = if (labels.isNotEmpty()) {
+                                    fullWDp / labels.size
+                                } else fullWDp
+                                val iconLeftDp = (cellWDp - iconDp) / 2f
+                                val revealLeft = ((drag - index) * cellWDp
+                                    - iconLeftDp) / iconDp
+                                val revealRight = ((drag - index + 1f)
+                                    * cellWDp - iconLeftDp) / iconDp
                                 androidx.compose.foundation.Image(
                                     bitmap = nativeIcon,
                                     contentDescription = null,
                                     modifier = iconSizeModifier
+                                        .then(
+                                            if (revealClip) {
+                                                Modifier.drawWithContent {
+                                                    clipRect(
+                                                        left = size.width *
+                                                            revealLeft
+                                                                .coerceIn(0f, 1f),
+                                                        top = 0f,
+                                                        right = size.width *
+                                                            revealRight
+                                                                .coerceIn(0f, 1f),
+                                                        bottom = size.height
+                                                    ) { drawContent() }
+                                                }
+                                            } else Modifier
+                                        )
                                         .graphicsLayer {
-                                            alpha = if ((crossfade || !sampled)
+                                            alpha = if (revealClip) 1f
+                                            else if ((crossfade || !sampled)
                                                 && collapse == 0f
                                                 && lineIcon != null
                                                 && fillIcon != null
@@ -1185,7 +1263,7 @@ private fun GlassSurface(
                     tabsRect.top + (tabsRect.height() - iconPx) / 2f
                 } else {
                     tabsRect.top + with(density) {
-                        (4f + (56f - (iconDisplayDp + ICON_LABEL_GAP_DP
+                        (4f + (56f - (iconDp + ICON_LABEL_GAP_DP
                             + LABEL_LINE_DP)) / 2f).dp.toPx()
                     }
                 }) + iconPx * (anchor?.getOrNull(1) ?: 0f)

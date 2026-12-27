@@ -25,12 +25,14 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public boolean collapseOnHide() { return false; }
     // 中间发布格弹出型：点开面板不切 tab，不乐观选中。
     @Override public boolean popupSlot(int index) { return index == 2; }
-    // 中间 + 官方图 icon_tabbar_add_n 直取，两态同图保持 +。
+    // 中间 +：官方图只是白色加号字形无圆底，先合成原生格内
+    // 图层（圆底+加号），只有白字形就按皮肤色重染，两态同图。
     @Override public Bitmap iconOverride(int index, int count, View cell) {
         return index == 2 && count >= 5 ? TiebaIcons.plusIcon(cell) : null;
     }
-    // 实心图读格子字段 p 选中资源 id（o 未选中），宿主代码换图
-    // 翻 selected 不换图，通用探针学不到。
+    // 实心图读格子字段 p 选中资源 id（o 未选中），宿主用
+    // getPureDrawable 按皮肤色 CAM_X0105 重染纯图才上屏，
+    // 直取原图近黑不带皮肤色，TiebaIcons 按原生层实测色重染。
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
         return index == 2 ? null : TiebaIcons.selectedIcon(index, cell);
     }

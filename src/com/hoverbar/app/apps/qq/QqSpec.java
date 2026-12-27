@@ -23,23 +23,42 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
-    // 实心图直取 TabDragAnimationView 的 ENTER Lottie 末帧
+    // 两态图直取 TabDragAnimationView 图标层本身
     // （QqIcons）：宿主 setPressChanged 代码切 ENTER/BACK
     // 播 xxx.json/xxx_back.json，翻 selected 不换图，通用
     // 探针学不到、拖动没高亮点一下才有（2026-12-27 20:22
-    // 山口真机，19:33 日志未选中格实心未学到）。
+    // 山口真机，19:33 日志未选中格实心未学到）。线框翻
+    // BACK 末帧、实心翻 ENTER 末帧，两张同尺寸同对齐，
+    // 不再用 44dp 宽整格裁格图（带格内留白、字形中心和
+    // 显示框中心对不上，2026-12-28 00:05 山口真机
+    // 0.2.199：图标和文字位置偏移）。
     @Override public Bitmap fillIconOverride(int index, int count,
                                              View cell) {
         return QqIcons.selectedIcon(index, cell);
     }
-    // 图标太小照原生调：原生图标层 TabDragAnimationView
-    // Lottie 尺寸 29dp（官方包 k() 主题变化 setIconSize
-    // 29dp、画布 58x58），通用裁格图是 44dp 宽窗口
-    // （19:33 日志取图 140x107px、density 3.1875），24dp
-    // 框里图标层只剩约 16dp；36dp 框图标层约 24dp，
-    // 总高 36+3+14=53dp 在 64dp 栏内不重叠。下一轮日志
-    // QqIcons 记图标层实测尺寸验真。
-    @Override public float iconDisplayDp() { return 36f; }
+    @Override public Bitmap lineIconOverride(int index, int count,
+                                             View cell) {
+        return QqIcons.lineIcon(index, cell);
+    }
+    // 选中动画帧直画图标层当帧（QqIcons.animIcon）：通用
+    // 动画轻帧不裁格、QQ 格内无 ImageView，每帧取图为空，
+    // 全量刷新又被实心缓存的 ENTER 末帧挡住，动画一张帧
+    // 都推不到画面（2026-12-28 00:05 山口真机：动画没有
+    // 了）。ENTER 动画约 0.3-0.4 秒，默认跟随 42 帧够。
+    // 中间帧不进实心缓存，拖动胶囊用落定末帧不被带变。
+    @Override public Bitmap animIcon(int index, View cell) {
+        return QqIcons.animIcon(index, cell);
+    }
+    @Override public boolean animFrameNoFillCache() { return true; }
+    // 显示框照原生图标层 29dp（官方包 setIconSize 29dp、
+    // Lottie 画布 58x58）：图就是图标层本身，29dp 框里
+    // 字形是原生大小；总高 29+3+14=46dp，图标中心在
+    // 64dp 栏顶下 23.5dp（和标准 24dp 框同中心）、文字
+    // 顶 41dp。0.2.199 的 36dp 框装 44dp 裁格图，总高
+    // 53dp 把文字顶到 44.5dp、图标框顶上移，整组偏移，
+    // 撤掉。下一轮日志 QqIcons 记图标层实测尺寸/墨迹框
+    // 验真 29dp 和字形对齐。
+    @Override public float iconDisplayDp() { return 29f; }
     // 底色本家复查（2026-12-27 山口纠正补上，只补去底色）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         QqBaseColor.onSelectedChanged(bar, decor, selected);

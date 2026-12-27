@@ -114,6 +114,9 @@ fun LiquidBottomTabs(
      *  不缩放不位移（panelOffset 恒 0）。设置页手机预览用——
      *  预览 Dock 要能拖，按住时页面界面不要动。 */
     staticContainer: Boolean = false,
+    /** 胶囊透镜折射取样层图标/文字（默认开，Kyant 原样）；
+     *  丝目/陌陌关：折射复制就是重影，胶囊只折射宿主背景。 */
+    capsuleRefractsSampledContent: Boolean = true,
     content: @Composable RowScope.((Int) -> Unit, Float, Float) -> Unit
 ) {
     val isLightTheme = !(darkOverride ?: isSystemInDarkTheme())
@@ -565,7 +568,11 @@ fun LiquidBottomTabs(
                         // 胶囊只绘制不接手势：整条拖动在容器层，
                         // 任意一格按下都能拖（同设置页底栏）。
                         .drawBackdrop(
-                            backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
+                            backdrop = if (capsuleRefractsSampledContent) {
+                                rememberCombinedBackdrop(backdrop, tabsBackdrop)
+                            } else {
+                                backdrop
+                            },
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress

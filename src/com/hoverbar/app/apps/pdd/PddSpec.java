@@ -23,6 +23,12 @@ public final class PddSpec implements UnifiedDock.Spec {
     @Override public boolean pressTransparentBase() { return true; }
     // 实心图直取宿主 Bitmap 缓存/本地兜底（PddIcons，服务端
     // URL 图翻 selected 不换图，通用学图学不到）。
+    // 实心直取优先（2026-12-28 山口 0.2.199 真机仍拖动没高
+    // 亮、点一下才有）：没开时通用探针裁格假图先占实心缓存，
+    // 共用层只在缓存空时问 fillIconOverride，本家直取永远轮
+    // 不到。共用开关默认关，只拼多多在本家开，假图占缓存也
+    // 先问 PddIcons 替换；直取 miss 时每轮刷新再问。
+    @Override public boolean fillIconOverrideFirst() { return true; }
     @Override public android.graphics.Bitmap fillIconOverride(
             int index, int count, View cell) {
         return PddIcons.fillIcon(index, cell);

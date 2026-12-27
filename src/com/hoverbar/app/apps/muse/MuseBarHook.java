@@ -636,6 +636,36 @@ public final class MuseBarHook {
     // 退回原生，本进程不再重试；宁可不生效不能闪退。命中记日志。
     private static volatile boolean composerGuardTripped;
     private static volatile boolean arrowGuardTripped;
+    // 位置飘移防护（2026-12-27 23:42 山口真机 0.2.199：对话框刚
+    // 打开位置对得上，有时跑上面、有时去最底下；23:43 对话内容
+    // 只在 Dock 上方）。代码判读三处：①实测反馈回路——重组已换
+    // 新 offset、绘制实测的还是旧帧/另一对话框整列时，旧代码拿
+    // 新 offset 减旧底边，原生底边算错，下一轮 offset 反向放大
+    // 来回飘；②键盘动画/审批段的底边被直接学成原生底边；
+    // ③闪退防护一命中本进程永久停用，对话框回最底下再也不抬。
+    // 改法：offset 变更后 50ms 内不学原生底边、原生底边只认屏底
+    // 附近合理带、大跳变要连续 3 次同值才认、offset 钳制到
+    // -84..0dp（原生底边至多屏底、目标 Dock 顶边上方 4dp，
+    // 抬高量不可能超过约 76dp）、防护改 10 秒冷却后重试
+    // （proceed 抛错本就用原生参数重试、兜得住，不永久停用）。
+    private static volatile long composerGuardTrippedAtMs;
+    private static volatile int composerGuardTripCount;
+    private static volatile long arrowGuardTrippedAtMs;
+    private static volatile int arrowGuardTripCount;
+    private static volatile long composerOffsetChangedAtMs;
+    private static volatile float composerLoggedOffsetDp = Float.NaN;
+    private static volatile int composerNativeCandidatePx = -1;
+    private static volatile int composerNativeCandidateCount;
+    private static volatile int composerNativeLearnedScreenH = -1;
+    private static volatile long composerLearnSkipLoggedAtMs;
+    private static volatile long composerMeasureLoggedAtMs;
+    /** 单对话框段实测高 px（不含审批卡）；-1 没量到。 */
+    private static volatile int composerMainHeightPx = -1;
+    /** 审批卡段顶边 px 与最近量到时刻；审批消失后整体高要缩回。 */
+    private static volatile int approvalTopPx = -1;
+    /** 单对话框段顶边 px；审批段判据认它，不认整体顶边。 */
+    private static volatile int composerMainTopPx = -1;
+    private static volatile long approvalLastSeenMs;
     private static volatile boolean opacityGuardTripped;
     private static volatile boolean clearanceGuardTripped;
     /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
@@ -651,11 +681,17 @@ public final class MuseBarHook {
         if (dockTop > 0 && nativeBottom > 0 && density > 0f) {
             float target = dockTop - 4f * density;
             float off = (target - nativeBottom) / density;
-            if (off < -140f) off = -140f;
+            if (off < -84f) off = -84f;
             if (off > 0f) off = 0f;
             composerOffsetDp = off;
         }
         return composerOffsetDp;
+    }
+
+    /** 防护冷却：命中后 10 秒内停用退回原生，之后重试，不永久停用。 */
+    private static boolean guardCoolingDown(boolean tripped, long trippedAtMs) {
+        return tripped
+                && android.os.SystemClock.uptimeMillis() - trippedAtMs < 10000L;
     }
 
     private static void hookComposerBox(final ClassLoader cl) {
@@ -681,7 +717,9 @@ public final class MuseBarHook {
                 Object[] orig = args == null ? null : args.clone();
                 boolean mutated = false;
                 try {
-                    if (!composerGuardTripped && args != null
+                    if (!guardCoolingDown(composerGuardTripped,
+                                    composerGuardTrippedAtMs)
+                            && args != null
                             && args.length > 2 && args[2] != null
                             && isComposerContent(args[2])
                             && MuseDockController.suppressNative()) {
@@ -690,12 +728,31 @@ public final class MuseBarHook {
                         if (raised != null) {
                             args[1] = raised;
                             mutated = true;
+                            if (Math.abs(offDp - composerAppliedOffsetDp)
+                                    > 0.5f) {
+                                composerOffsetChangedAtMs =
+                                        android.os.SystemClock
+                                                .uptimeMillis();
+                            }
                             composerAppliedOffsetDp = offDp;
-                            if (COMPOSER_RAISED.incrementAndGet() == 1) {
+                            int raisedCount =
+                                    COMPOSER_RAISED.incrementAndGet();
+                            if (raisedCount == 1
+                                    || Float.isNaN(composerLoggedOffsetDp)
+                                    || Math.abs(offDp
+                                            - composerLoggedOffsetDp) > 2f) {
+                                composerLoggedOffsetDp = offDp;
                                 Glass.log("Muse:对话框整框已抬高 offset="
-                                        + offDp + "dp（整列固定offset最外层，"
-                                        + "0.2.197真机没闪的路子；实测原生"
-                                        + "底边后下一次重组修正到底边停"
+                                        + offDp + "dp 原生底边="
+                                        + composerNativeBottomPx
+                                        + " Dock顶边="
+                                        + MuseDockController.dockTopPx()
+                                        + " 屏高="
+                                        + MuseDockController.screenH()
+                                        + " 防护命中次数="
+                                        + composerGuardTripCount
+                                        + "（整列固定offset最外层，"
+                                        + "0.2.197真机没闪的路子；底边停"
                                         + "Dock顶边上方4dp，形状不变；"
                                         + "第30参drawBehindNavigationBars未动，"
                                         + "底色复查看内容层底/骨架留白行）");
@@ -707,8 +764,14 @@ public final class MuseBarHook {
                     }
                 } catch (Throwable t) {
                     composerGuardTripped = true;
-                    Glass.warnOnce("muse-guard-composer",
-                            "Muse:闪退防护命中 对话框抬高已停用退回原生 " + t);
+                    composerGuardTrippedAtMs =
+                            android.os.SystemClock.uptimeMillis();
+                    composerGuardTripCount++;
+                    Glass.log("Muse:闪退防护命中 对话框抬高停用10秒"
+                            + "退回原生 第" + composerGuardTripCount
+                            + "次 offset=" + composerAppliedOffsetDp
+                            + "dp Dock顶边="
+                            + MuseDockController.dockTopPx() + " " + t);
                     args = orig;
                     mutated = false;
                 }
@@ -717,9 +780,13 @@ public final class MuseBarHook {
                 } catch (Throwable t) {
                     if (mutated && orig != null) {
                         composerGuardTripped = true;
-                        Glass.warnOnce("muse-guard-composer-proceed",
-                                "Muse:闪退防护命中 对话框抬高proceed抛错"
-                                        + " 已停用并用原生参数重试 " + t);
+                        composerGuardTrippedAtMs =
+                                android.os.SystemClock.uptimeMillis();
+                        composerGuardTripCount++;
+                        Glass.log("Muse:闪退防护命中 对话框抬高"
+                                + "proceed抛错 停用10秒并用原生参数重试 第"
+                                + composerGuardTripCount + "次 offset="
+                                + composerAppliedOffsetDp + "dp " + t);
                         return chain.proceed(orig);
                     }
                     throw t;
@@ -853,10 +920,17 @@ public final class MuseBarHook {
                 Object[] orig = args == null ? null : args.clone();
                 boolean mutated = false;
                 try {
-                    if (!arrowGuardTripped && args != null
+                    if (!guardCoolingDown(arrowGuardTripped,
+                                    arrowGuardTrippedAtMs)
+                            && args != null
                             && args.length == 9
                             && MuseDockController.suppressNative()) {
-                        float offDp = composerOffsetDp();
+                        // 箭头跟对话框实际已应用的 offset 走，不跟
+                        // 刚算出的新值走：对话框还没重组到新值时
+                        // 箭头先跑就是相对位置飘。
+                        float offDp = COMPOSER_RAISED.get() > 0
+                                ? composerAppliedOffsetDp
+                                : composerOffsetDp();
                         Object off = fixedOffsetModifier(cl, offDp);
                         if (off != null) {
                             Class<?> mod = Class.forName("X.3du",
@@ -894,9 +968,12 @@ public final class MuseBarHook {
                     }
                 } catch (Throwable t) {
                     arrowGuardTripped = true;
-                    Glass.warnOnce("muse-guard-arrow",
-                            "Muse:闪退防护命中 回到底部箭头同步抬高"
-                                    + "已停用退回原生 " + t);
+                    arrowGuardTrippedAtMs =
+                            android.os.SystemClock.uptimeMillis();
+                    arrowGuardTripCount++;
+                    Glass.log("Muse:闪退防护命中 回到底部箭头同步"
+                            + "抬高停用10秒退回原生 第"
+                            + arrowGuardTripCount + "次 " + t);
                     args = orig;
                     mutated = false;
                 }
@@ -905,9 +982,12 @@ public final class MuseBarHook {
                 } catch (Throwable t) {
                     if (mutated && orig != null) {
                         arrowGuardTripped = true;
-                        Glass.warnOnce("muse-guard-arrow-proceed",
-                                "Muse:闪退防护命中 箭头同步抬高proceed抛错"
-                                        + " 已停用并用原生参数重试 " + t);
+                        arrowGuardTrippedAtMs =
+                                android.os.SystemClock.uptimeMillis();
+                        arrowGuardTripCount++;
+                        Glass.log("Muse:闪退防护命中 箭头同步抬高"
+                                + "proceed抛错 停用10秒并用原生参数重试 第"
+                                + arrowGuardTripCount + "次 " + t);
                         return chain.proceed(orig);
                     }
                     throw t;
@@ -969,14 +1049,25 @@ public final class MuseBarHook {
             // 停 Dock 顶边上方 4dp。高度上限 240→520dp：带
             // 审批卡的整体比单对话框高，旧上限会把整体量拒
             // 掉、offset 停在默认值，审批卡露一截在 Dock 后面。
-            if (composerTopPx > 0 && composerDrawnBottomPx > 0
-                    && rect.bottom >= composerTopPx - 24f * density
-                    && rect.bottom <= composerTopPx + 24f * density
-                    && rect.top < composerTopPx) {
+            // 判据认单对话框段顶边 composerMainTopPx，不认整体
+            // 顶边 composerTopPx：认中审批段后整体顶边已上移
+            // 到审批顶边，下一帧审批段底边（=对话框顶边）对
+            // 整体顶边差一整段审批高、判据必落空，审批段掉进
+            // 下面主段学习、把审批底边学成原生底边，offset 被
+            // 带跑向上（位置飘移主嫌疑，2026-12-27 23:42）。
+            int mainTopForApproval = composerMainTopPx > 0
+                    ? composerMainTopPx : composerTopPx;
+            if (mainTopForApproval > 0 && composerDrawnBottomPx > 0
+                    && rect.bottom >= mainTopForApproval - 24f * density
+                    && rect.bottom <= mainTopForApproval + 24f * density
+                    && rect.top < mainTopForApproval) {
                 int wholeHeight = composerDrawnBottomPx - rect.top;
                 boolean changed = Math.abs(wholeHeight
                         - composerHeightPx) > 2
                         || Math.abs(rect.top - composerTopPx) > 2;
+                approvalTopPx = rect.top;
+                approvalLastSeenMs =
+                        android.os.SystemClock.uptimeMillis();
                 composerTopPx = rect.top;
                 composerHeightPx = wholeHeight;
                 if (changed) {
@@ -992,34 +1083,102 @@ public final class MuseBarHook {
                 }
                 return true;
             }
-            if (rect.bottom < dockTop - 160f * density
+            if (rect.bottom < dockTop - 200f * density
                     || rect.bottom > screenH) return false;
-            int nativeBottom = rect.bottom
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            int impliedNative = rect.bottom
                     - Math.round(composerAppliedOffsetDp * density);
-            boolean changed = Math.abs(nativeBottom
-                    - composerNativeBottomPx) > 2
-                    || Math.abs(rect.height() - composerHeightPx) > 2;
-            composerNativeBottomPx = nativeBottom;
-            // 整体高只许变大不许被单段量小：审批卡段拼上后
-            // 单对话框段再量到时不许把整体高改回单段高。
-            if (composerDrawnBottomPx == rect.bottom
-                    && composerHeightPx > rect.height()
-                    && composerTopPx > 0
-                    && composerTopPx < rect.top) {
-                // 保持整体高/顶边，只更新底边登记。
+            // 原生底边学习三道闸（位置飘移反馈回路，见字段注释）：
+            // ①offset 刚变更 50ms 内的绘制可能是旧帧/另一整列，
+            //   减新 offset 必算错，不学；
+            // ②原生底边只可能在屏底附近（自带让开约 44dp），
+            //   键盘动画/量错节点推出的底边不在合理带，不学；
+            // ③已学到的底边大跳变（>24dp）要连续 3 次同值才认，
+            //   单帧错量不许把 offset 带跑；屏高变了（旋转）
+            //   旧值作废、立即重学。
+            boolean learn = true;
+            String skipWhy = null;
+            if (nowMs - composerOffsetChangedAtMs < 50L
+                    && composerOffsetChangedAtMs > 0L) {
+                learn = false;
+                skipWhy = "offset刚变更旧帧未落定";
+            } else if (impliedNative < screenH - 110f * density
+                    || impliedNative > screenH + 8f * density) {
+                learn = false;
+                skipWhy = "原生底边不在屏底合理带(键盘动画/量错节点)";
+            } else if (composerNativeBottomPx > 0
+                    && composerNativeLearnedScreenH == screenH
+                    && Math.abs(impliedNative - composerNativeBottomPx)
+                            > 24f * density) {
+                if (Math.abs(impliedNative - composerNativeCandidatePx)
+                        <= 2) {
+                    composerNativeCandidateCount++;
+                } else {
+                    composerNativeCandidatePx = impliedNative;
+                    composerNativeCandidateCount = 1;
+                }
+                if (composerNativeCandidateCount < 3) {
+                    learn = false;
+                    skipWhy = "原生底边大跳变待连续确认"
+                            + composerNativeCandidateCount + "/3";
+                }
+            }
+            if (!learn && nowMs - composerLearnSkipLoggedAtMs > 2000L) {
+                composerLearnSkipLoggedAtMs = nowMs;
+                Glass.log("Muse:对话框实测不学原生底边 原因=" + skipWhy
+                        + " 实测底边=" + rect.bottom
+                        + " 推算原生底边=" + impliedNative
+                        + " 已学原生底边=" + composerNativeBottomPx
+                        + " 已应用offset=" + composerAppliedOffsetDp + "dp"
+                        + " Dock顶边=" + dockTop + " 屏高=" + screenH
+                        + " 防护命中次数=" + composerGuardTripCount);
+            }
+            int nativeBottom = learn ? impliedNative
+                    : composerNativeBottomPx;
+            boolean changed = learn
+                    && (Math.abs(nativeBottom - composerNativeBottomPx) > 2
+                    || Math.abs(rect.height() - composerMainHeightPx) > 2);
+            if (learn) {
+                composerNativeBottomPx = nativeBottom;
+                composerNativeLearnedScreenH = screenH;
+                composerNativeCandidatePx = -1;
+                composerNativeCandidateCount = 0;
+            }
+            composerMainHeightPx = rect.height();
+            composerMainTopPx = rect.top;
+            // 整体高跟审批卡新鲜度走：审批段 1 秒内量到才算整体，
+            // 审批消失后缩回单对话框高。旧代码整体高只许变大，
+            // 审批没了聊天让开量还按大高算，内容只露 Dock 上方
+            // 一大截空白（2026-12-27 23:43 山口真机）。
+            boolean approvalFresh = approvalLastSeenMs > 0L
+                    && nowMs - approvalLastSeenMs < 1000L
+                    && approvalTopPx > 0 && approvalTopPx < rect.top;
+            if (approvalFresh) {
+                composerHeightPx = rect.bottom - approvalTopPx;
+                composerTopPx = approvalTopPx;
             } else {
                 composerHeightPx = rect.height();
                 composerTopPx = rect.top;
             }
             composerDrawnBottomPx = rect.bottom;
-            if (changed) {
+            int targetBottom = Math.round(dockTop - 4f * density);
+            boolean deviated = Math.abs(rect.bottom - targetBottom)
+                    > 6f * density;
+            if (changed || (deviated
+                    && nowMs - composerMeasureLoggedAtMs > 2000L)) {
+                composerMeasureLoggedAtMs = nowMs;
                 Glass.log("Muse:对话框实测底边=" + rect.bottom
                         + " 原生底边=" + nativeBottom
                         + " 高=" + Math.round(rect.height() / density) + "dp"
-                        + " 顶边=" + rect.top
+                        + " 整体高px=" + composerHeightPx
+                        + " 审批新鲜=" + approvalFresh
+                        + " 顶边=" + composerTopPx
                         + " Dock顶边=" + dockTop
-                        + " 目标底边=" + Math.round(dockTop - 4f * density)
-                        + " offset=" + composerOffsetDp() + "dp"
+                        + " 目标底边=" + targetBottom
+                        + " 偏差px=" + (rect.bottom - targetBottom)
+                        + " 已应用offset=" + composerAppliedOffsetDp + "dp"
+                        + " 计算offset=" + composerOffsetDp() + "dp"
+                        + " 防护命中次数=" + composerGuardTripCount
                         + "（下一次重组读新固定offset修正停位，底边停Dock顶边"
                         + "上方4dp不多抬；聊天让开量跟实测高走；"
                         + "对话框/审批卡不透明度90%；"
@@ -1291,10 +1450,21 @@ public final class MuseBarHook {
      */
     private static float chatClearanceDp() {
         float density = MuseDockController.density();
-        float heightDp = composerHeightPx > 0 && density > 0f
-                ? composerHeightPx / density : 64f;
+        // 让开量只按当前真整体高算：审批卡 1 秒内量到才含审批段，
+        // 审批消失立即缩回单对话框高，不许旧整体高把消息顶到
+        // 只露 Dock 上方（2026-12-27 23:43 山口真机对话内容只在
+        // Dock 上方）。内容视口仍满高、滑动从 Dock 后面过，
+        // 让开量只决定滑到底最后一项停整体上方 8dp。
+        boolean approvalFresh = approvalLastSeenMs > 0L
+                && android.os.SystemClock.uptimeMillis()
+                        - approvalLastSeenMs < 1000L;
+        int effHeightPx = approvalFresh ? composerHeightPx
+                : composerMainHeightPx;
+        float heightDp = effHeightPx > 0 && density > 0f
+                ? effHeightPx / density : 64f;
         if (heightDp < 36f) heightDp = 36f;
-        if (heightDp > 240f) heightDp = 240f;
+        float maxDp = approvalFresh ? 240f : 160f;
+        if (heightDp > maxDp) heightDp = maxDp;
         return Math.round(dockClearanceDp() + heightDp + 8f);
     }
 
@@ -1390,6 +1560,11 @@ public final class MuseBarHook {
                         + MuseDockController.dockTopPx() + " 屏高="
                         + MuseDockController.screenH()
                         + " 对话框高px=" + composerHeightPx
+                        + " 单段高px=" + composerMainHeightPx
+                        + " 审批最近量到ms前="
+                        + (approvalLastSeenMs > 0L
+                                ? android.os.SystemClock.uptimeMillis()
+                                        - approvalLastSeenMs : -1L)
                         + " 对话框顶边=" + composerTopPx
                         + "，滑到底最后一项停" + what + "上方点得到；"
                         + "第30参未动、骨架留白仍0、内容仍从Dock后面过）"

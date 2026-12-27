@@ -4,191 +4,343 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
- * QQ实心图直取（只QQ分类）：
- * 官方包 QQ 9.5.0（classes4.dex）实测：格内图标层是
- * TabDragAnimationView（普通 View，类名不带 Lottie，格内
- * 没有 ImageView），选中态是宿主代码 setPressChanged(true)
- * 切 TabLottieHelper.STATE ENTER 并 playAnimation() 播
- * assets/tab/default_day|night.zip 里的 xxx.json（消息
- * conversation、频道 channel、联系人 contact 等，画布
- * 58x58），未选中播 xxx_back.json；翻 selected/activated
- * 不换图，通用 selector/资源名/状态探针/Lottie 类名探针
- * 全学不到，19:33 日志未选中格实心=未学到(拖动暂用线框)，
- * 所以拖动没高亮、点一下选中捕获后才有。
- * 本家直取：把图标层字段 I（pressed）和缓存 v0 的状态
- * 字段 f 临时翻到 true/ENTER，ENTER 的 LottieDrawable
- * （缓存 g 的 a=白天/c=夜晚）推到末帧 progress=1，按通用
- * 裁格同一几何（44dp 宽居中、裁到标签顶）画整格，画完
- * 原样恢复 I/状态/当前 drawable s/各进度/动画。非 Lottie
- * 主题 onDraw 同样按 I 选 pressed 图，这条路一并覆盖。
- * 画之前先按未翻状态画基线裁格，两张同图就判没学到返回
- * null，不许未选中图冒充实心进缓存挡住后续学习。
- * 日志记 json 名/状态/图标层尺寸/裁格尺寸/同图判定，
- * 下一轮能证明学图来源和原生图标尺寸。
+ * QQ图标两态+动画帧直取（只QQ分类）。
+ *
+ * <p>官方包 QQ 9.5.0（classes4.dex）实测：格内图标层是
+ * TabDragAnimationView（普通 View，格内没有 ImageView），
+ * 选中态是宿主代码 setPressChanged(true) 切 TabLottieHelper
+ * .STATE ENTER 并播 assets/tab/default_day|night.zip 里的
+ * xxx.json（画布 58x58，ip=10、op≈19-22、30fps，动画约
+ * 0.3-0.4 秒），未选中播 xxx_back.json；翻 selected/
+ * activated 不换图，通用 selector/资源名/状态探针全学不到。
+ * 图标层字段 I=pressed，缓存 v0（TabLottieHelper$g）字段
+ * a-e 是五张 LottieDrawable（白天/夜晚 ENTER+BACK、沉浸
+ * BACK）、f=当前 STATE，图标层 s=当前 drawable、A0=另一张
+ * LottieDrawable，o=ENTER json 名、p=BACK json 名。
+ *
+ * <p>0.2.199 的两个毛病（山口 2026-12-28 00:05 真机：
+ * 图标和文字位置偏移、动画没有了）根因：
+ * ①偏移：两态图都是 44dp 宽的整格裁格图（高裁到标签顶
+ * 约 33.6dp，图标层 29dp 只占中间、上下还带格内留白），
+ * iconDisplayDp 又放大到 36dp 方框，裁格图按宽等比塞进
+ * 方框后字形中心和框中心对不上；图标+间隔+文字总高
+ * 36+3+14=53dp 在 64dp 栏内居中，文字被顶到栏顶下
+ * 44.5dp（标准 24dp 框是 38.5dp），图标框顶又上移，
+ * 图标和文字整组和胶囊/其它家错位。
+ * ②动画没了：通用动画轻帧 readCell(light) 不裁格
+ * （cropCellIcon 只在 !light 时跑），QQ 格内没有
+ * ImageView，轻帧每帧取图为空、跟随帧一张都不推；全量
+ * 刷新时实心缓存里又是本家直取的 ENTER 末帧图，选中
+ * 捕获被「本家实心图」来源挡住，画面永远停在末帧。
+ *
+ * <p>改法（照微信/京东已验证口径，只动 QQ）：线框、实心、
+ * 动画帧三张图都只画 TabDragAnimationView 图标层本身
+ * （不带整格留白、不带格内角标层），同尺寸同对齐；
+ * 显示框照原生图标层 29dp（QqSpec.iconDisplayDp），总高
+ * 29+3+14=46dp，图标中心回到栏顶下 23.5dp（和标准
+ * 24dp 框同中心），文字顶 41dp。线框=临时翻 I=false/
+ * BACK、五张缓存图全推末帧抓图；实心=翻 I=true/ENTER
+ * 同法；动画帧=不翻状态直接画图标层当帧，逐帧推画面
+ * （QqSpec.animIcon + animFrameNoFillCache，中间帧不进
+ * 实心缓存、拖动用落定末帧）。抓图后原样恢复 I/状态/
+ * 当前 drawable/各进度/播放。翻状态后和翻前基线同图只在
+ * 「翻的是反态」时判没学到（已在目标态落定时同图是真
+ * 落定图，不许返回 null 让通用裁格图污染几何）。
+ * 两态图按 json 名+深色+层尺寸缓存同对象，刷新不反复
+ * 翻状态打扰宿主动画。日志记图标层实测尺寸/墨迹框/
+ * 动画帧状态进度，下一轮能验层尺寸是不是 29dp、字形
+ * 在框内偏没偏、动画帧推没推。
  */
 public final class QqIcons {
     private QqIcons() {}
 
     private static final String ICON_VIEW =
             "com.tencent.mobileqq.widget.TabDragAnimationView";
-    private static final Map<View, Long> LAST_TRY =
-            Collections.synchronizedMap(new WeakHashMap<View, Long>());
+    private static final int SLOTS = 8;
+    private static final Bitmap[] LINE_CACHE = new Bitmap[SLOTS];
+    private static final Bitmap[] FILL_CACHE = new Bitmap[SLOTS];
+    private static final String[] LINE_KEY = new String[SLOTS];
+    private static final String[] FILL_KEY = new String[SLOTS];
+    private static final long[][] FAIL_AT = new long[SLOTS][2];
+    private static final Set<String> ANIM_LOGGED = new HashSet<>();
 
+    /** 未选中线框图：翻 BACK 末帧画图标层。 */
+    public static Bitmap lineIcon(int index, View cell) {
+        return capture(index, cell, false);
+    }
+
+    /** 选中实心图：翻 ENTER 末帧画图标层。 */
     public static Bitmap selectedIcon(int index, View cell) {
-        if (cell == null || cell.getWidth() <= 0
-                || cell.getHeight() <= 0) return null;
-        long now = android.os.SystemClock.uptimeMillis();
-        Long last = LAST_TRY.get(cell);
-        if (last != null && now - last.longValue() < 1500L) return null;
-        LAST_TRY.put(cell, now);
+        return capture(index, cell, true);
+    }
+
+    /**
+     * 选中动画当帧：不翻状态画图标层本身。通用轻帧对 QQ
+     * 取不到图（格内无 ImageView、轻帧不裁格），不接这条
+     * 动画帧一张都推不到画面。空帧返回 null 保住上一帧，
+     * 不许闪没图标。
+     */
+    public static Bitmap animIcon(int index, View cell) {
+        if (cell == null) return null;
+        try {
+            View icon = findIconView(cell, 0);
+            if (icon == null) return null;
+            Bitmap frame = drawLayer(icon);
+            if (frame == null || !hasInk(frame)) {
+                if (frame != null) frame.recycle();
+                return null;
+            }
+            String key = "qq-anim-" + index + "-"
+                    + stringField(icon, "o");
+            boolean first;
+            synchronized (ANIM_LOGGED) {
+                first = ANIM_LOGGED.add(key);
+            }
+            if (first) {
+                Object cache = field(icon, "v0");
+                Object current = field(icon, "s");
+                float density = cell.getResources()
+                        .getDisplayMetrics().density;
+                Glass.logOnce(key, "QQ:动画帧直取 格" + index
+                        + " enter=" + stringField(icon, "o")
+                        + " I=" + boolField(icon, "I")
+                        + " 状态=" + (cache == null ? "无缓存"
+                                : field(cache, "f"))
+                        + " 当前图进度=" + (current == null ? "无"
+                                : String.valueOf(progress(current)))
+                        + " 播放中=" + (current != null
+                                && isAnimating(current))
+                        + " 图标层=" + icon.getWidth() + "x"
+                        + icon.getHeight() + "px(约"
+                        + Math.round(icon.getWidth() / density) + "x"
+                        + Math.round(icon.getHeight() / density)
+                        + "dp) 帧图=" + frame.getWidth() + "x"
+                        + frame.getHeight() + "px 墨迹框="
+                        + inkBox(frame));
+            }
+            return frame;
+        } catch (Throwable t) {
+            Glass.warnOnce("qq-anim-err-" + index,
+                    "QQ:动画帧直取 格" + index + " 异常 " + t);
+            return null;
+        }
+    }
+
+    private static Bitmap capture(int index, View cell,
+                                  boolean fill) {
+        if (cell == null || index < 0 || index >= SLOTS) return null;
+        String stateName = fill ? "实心" : "线框";
         try {
             View icon = findIconView(cell, 0);
             if (icon == null) {
-                Glass.warnOnce("qq-fill-nolayer-" + index,
-                        "QQ:实心直取 格" + index
+                Glass.warnOnce("qq-icon-nolayer-" + index,
+                        "QQ:" + stateName + "直取 格" + index
                                 + " 格内没找到 TabDragAnimationView"
                                 + " 子层=" + childClasses(cell, 0)
-                                + " 没学到，拖动暂用线框");
+                                + " 没学到，退通用取图");
                 return null;
             }
+            int dark = (cell.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration
+                            .UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration
+                            .UI_MODE_NIGHT_YES ? 1 : 0;
+            String json = stringField(icon, fill ? "o" : "p");
+            String key = json + "|" + dark + "|"
+                    + icon.getWidth() + "x" + icon.getHeight();
+            Bitmap[] cacheBmp = fill ? FILL_CACHE : LINE_CACHE;
+            String[] cacheKey = fill ? FILL_KEY : LINE_KEY;
+            synchronized (QqIcons.class) {
+                if (cacheBmp[index] != null
+                        && !cacheBmp[index].isRecycled()
+                        && key.equals(cacheKey[index])) {
+                    return cacheBmp[index];
+                }
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - FAIL_AT[index][fill ? 1 : 0] < 1500L) {
+                return null;
+            }
+
             float density = cell.getResources()
                     .getDisplayMetrics().density;
-            int labelTop = labelTopPx(cell);
-            Bitmap baseline = cropCell(cell, labelTop, density);
-
+            Bitmap baseline = drawLayer(icon);
             Object cache = field(icon, "v0");
             Object oldState = cache == null ? null : field(cache, "f");
             boolean oldPressed = boolField(icon, "I");
             Object oldCurrent = field(icon, "s");
-            String enterJson = stringField(icon, "o");
-            String backJson = stringField(icon, "p");
             boolean lottieOn = boolField(icon, "w0");
 
-            // ENTER 图还没预加载（宿主 setTabDrawable 后台预载
-            // o()）时同步补载一次，不然 onDraw 现场建的图停在
-            // 首帧，画出来不是选中末帧。
-            Object enterDay = cache == null ? null : field(cache, "a");
-            Object enterNight = cache == null ? null : field(cache, "c");
-            if (enterDay == null && enterNight == null) {
+            // ENTER/BACK 图还没预加载（宿主 setTabDrawable
+            // 后台预载 o()）时同步补载一次，不然 onDraw
+            // 现场建的图停在首帧，画出来不是落定末帧。
+            if (cache != null && field(cache, "a") == null
+                    && field(cache, "c") == null) {
                 invokeNoArg(icon, "o");
-                enterDay = cache == null ? null : field(cache, "a");
-                enterNight = cache == null ? null : field(cache, "c");
             }
-            Object[] enters = new Object[]{enterDay, enterNight,
-                    field(icon, "A0")};
-            float[] oldProgress = new float[enters.length];
-            boolean[] wasAnimating = new boolean[enters.length];
-            Bitmap fill = null;
+            // 五张缓存图+当前图全推末帧：不猜哪张是白天/
+            // 夜晚/沉浸的 BACK，目标态那张必在其中，其余
+            // 推末帧不画、恢复进度后不影响宿主。
+            List<Object> drawables = new ArrayList<>();
+            if (cache != null) {
+                for (String name
+                        : new String[]{"a", "b", "c", "d", "e"}) {
+                    addUnique(drawables, field(cache, name));
+                }
+            }
+            addUnique(drawables, field(icon, "A0"));
+            addUnique(drawables, oldCurrent);
+            float[] oldProgress = new float[drawables.size()];
+            boolean[] wasAnimating = new boolean[drawables.size()];
+            Bitmap shot = null;
             try {
-                for (int i = 0; i < enters.length; i++) {
-                    if (enters[i] == null) continue;
-                    oldProgress[i] = progress(enters[i]);
-                    wasAnimating[i] = isAnimating(enters[i]);
+                for (int i = 0; i < drawables.size(); i++) {
+                    oldProgress[i] = progress(drawables.get(i));
+                    wasAnimating[i] = isAnimating(drawables.get(i));
                     if (wasAnimating[i]) {
-                        invokeNoArg(enters[i], "pauseAnimation");
+                        invokeNoArg(drawables.get(i), "pauseAnimation");
                     }
-                    setProgress(enters[i], 1f);
+                    setProgress(drawables.get(i), 1f);
                 }
-                setField(icon, "I", Boolean.TRUE);
+                setField(icon, "I", Boolean.valueOf(fill));
                 if (cache != null) {
-                    Object enter = enumValue(cache, "f", "ENTER");
-                    if (enter != null) setField(cache, "f", enter);
+                    Object target = enumValue(cache, "f",
+                            fill ? "ENTER" : "BACK");
+                    if (target != null) setField(cache, "f", target);
                 }
-                fill = cropCell(cell, labelTop, density);
+                shot = drawLayer(icon);
             } finally {
                 setField(icon, "I", Boolean.valueOf(oldPressed));
                 if (cache != null && oldState != null) {
                     setField(cache, "f", oldState);
                 }
                 setField(icon, "s", oldCurrent);
-                for (int i = 0; i < enters.length; i++) {
-                    if (enters[i] == null) continue;
-                    setProgress(enters[i], oldProgress[i]);
+                for (int i = 0; i < drawables.size(); i++) {
+                    setProgress(drawables.get(i), oldProgress[i]);
                     if (wasAnimating[i]) {
-                        invokeNoArg(enters[i], "resumeAnimation");
+                        invokeNoArg(drawables.get(i),
+                                "resumeAnimation");
                     }
                 }
             }
 
-            String layer = "图标层=TabDragAnimationView "
-                    + icon.getWidth() + "x" + icon.getHeight() + "px"
+            String diag = "QQ:" + stateName + "直取 格" + index
+                    + " json=" + json
+                    + " lottie开关=" + lottieOn
+                    + " 翻前I=" + oldPressed + " 状态=" + oldState
+                    + " 缓存图=" + drawables.size() + "张"
+                    + " 图标层=" + icon.getWidth() + "x"
+                    + icon.getHeight() + "px(约"
+                    + Math.round(icon.getWidth() / density) + "x"
+                    + Math.round(icon.getHeight() / density) + "dp)"
                     + " u/v=" + intField(icon, "u") + "x"
                     + intField(icon, "v") + "px"
                     + " x/y=" + intField(icon, "x") + "x"
                     + intField(icon, "y") + "px"
-                    + " 约" + Math.round(icon.getWidth() / density)
-                    + "x" + Math.round(icon.getHeight() / density)
-                    + "dp";
-            String diag = "QQ:实心直取 格" + index
-                    + " enter=" + enterJson + " back=" + backJson
-                    + " lottie开关=" + lottieOn
-                    + " 翻前I=" + oldPressed + " 状态=" + oldState
-                    + " ENTER图=白天" + (enterDay != null)
-                    + "/夜晚" + (enterNight != null)
-                    + " " + layer
-                    + " 裁格=" + (fill == null ? "无"
-                            : fill.getWidth() + "x" + fill.getHeight()
-                                    + "px");
-            if (fill == null || !hasInk(fill)) {
-                Glass.warnOnce("qq-fill-blank-" + index + enterJson,
-                        diag + " 结果=空图没学到，拖动暂用线框");
+                    + " 图=" + (shot == null ? "无"
+                            : shot.getWidth() + "x" + shot.getHeight()
+                                    + "px")
+                    + " 墨迹框=" + inkBox(shot)
+                    + " 基线墨迹框=" + inkBox(baseline)
+                    + " 显示框=29dp总高46dp";
+            // 翻的是反态却和基线同图=翻状态没换图，没学到；
+            // 已在目标态时同图是落定图本身，照收。
+            boolean flippedFromOpposite = fill != oldPressed;
+            if (shot == null || !hasInk(shot)
+                    || (flippedFromOpposite && baseline != null
+                            && visuallySame(shot, baseline))) {
+                FAIL_AT[index][fill ? 1 : 0] = now;
+                Glass.warnOnce("qq-icon-fail-" + index + stateName
+                                + json + dark,
+                        diag + " 结果=没学到（"
+                                + (shot == null || !hasInk(shot)
+                                        ? "空图" : "翻反态与基线同图")
+                                + "），退通用取图");
+                if (shot != null) shot.recycle();
                 if (baseline != null) baseline.recycle();
                 return null;
             }
-            if (baseline != null && visuallySame(fill, baseline)) {
-                Glass.warnOnce("qq-fill-same-" + index + enterJson,
-                        diag + " 结果=与未翻基线同图没学到"
-                                + "（已选中格靠选中捕获，其余格"
-                                + "拖动暂用线框）");
-                fill.recycle();
-                baseline.recycle();
-                return null;
-            }
             if (baseline != null) baseline.recycle();
-            Glass.logOnce("qq-fill-ok-" + index + enterJson,
-                    diag + " 结果=已学到(ENTER末帧，与基线不同图)");
-            return fill;
+            synchronized (QqIcons.class) {
+                cacheBmp[index] = shot;
+                cacheKey[index] = key;
+            }
+            Glass.logOnce("qq-icon-ok-" + index + stateName + json
+                            + dark,
+                    diag + " 结果=已学到("
+                            + (fill ? "ENTER" : "BACK") + "末帧图标层)");
+            return shot;
         } catch (Throwable t) {
-            Glass.warnOnce("qq-fill-err-" + index,
-                    "QQ:实心直取 格" + index + " 异常 " + t
-                            + " 没学到，拖动暂用线框");
+            FAIL_AT[index][fill ? 1 : 0] =
+                    android.os.SystemClock.uptimeMillis();
+            Glass.warnOnce("qq-icon-err-" + index + stateName,
+                    "QQ:" + stateName + "直取 格" + index + " 异常 "
+                            + t + " 没学到，退通用取图");
             return null;
         }
     }
 
-    /** 通用裁格同一几何：44dp 宽居中、高不超过 36dp/标签顶。 */
-    private static Bitmap cropCell(View cell, int labelTopPx,
-                                   float density) {
-        int w = cell.getWidth();
-        int h = cell.getHeight();
+    /**
+     * 只画图标层本身：不带整格留白和格内角标。层不是方形
+     * 时居中裁方（字形在层内居中），和 29dp 方形显示框
+     * 同几何，线框/实心/动画帧三张图对齐不跳。
+     */
+    private static Bitmap drawLayer(View icon) {
+        int w = icon.getWidth();
+        int h = icon.getHeight();
         if (w <= 0 || h <= 0) return null;
         Bitmap full = Bitmap.createBitmap(w, h,
                 Bitmap.Config.ARGB_8888);
-        float oldAlpha = cell.getAlpha();
-        cell.setAlpha(1f);
-        cell.draw(new Canvas(full));
-        cell.setAlpha(oldAlpha);
-        int cropH = Math.min(h, (int) (36 * density));
-        if (labelTopPx > 12 * density) {
-            cropH = Math.min(cropH, labelTopPx);
+        float oldAlpha = icon.getAlpha();
+        icon.setAlpha(1f);
+        icon.draw(new Canvas(full));
+        icon.setAlpha(oldAlpha);
+        int side = Math.min(w, h);
+        if (side == w && side == h) return full;
+        Bitmap square = Bitmap.createBitmap(full,
+                (w - side) / 2, (h - side) / 2, side, side);
+        if (square != full) full.recycle();
+        return square;
+    }
+
+    /** 墨迹包围盒（图内坐标），日志验字形在框内偏没偏。 */
+    private static String inkBox(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return "无图";
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((bmp.getPixel(x, y) >>> 24) > 40) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
         }
-        int cropW = Math.min(w, (int) (44 * density));
-        int x = Math.max(0, (w - cropW) / 2);
-        if (cropW <= 0 || cropH <= 0) return full;
-        Bitmap icon = Bitmap.createBitmap(full, x, 0, cropW, cropH);
-        if (icon != full) full.recycle();
-        return icon;
+        if (maxX < 0) return "无墨迹";
+        return "[" + minX + "," + minY + "-" + maxX + "," + maxY
+                + "]/" + w + "x" + h;
+    }
+
+    private static void addUnique(List<Object> list, Object obj) {
+        if (obj == null) return;
+        for (Object o : list) {
+            if (o == obj) return;
+        }
+        list.add(obj);
     }
 
     private static View findIconView(View v, int depth) {
@@ -224,40 +376,6 @@ public final class QqIcons {
             }
         }
         return sb.toString();
-    }
-
-    /** 标签顶（相对格子）：同通用读法，取最靠下的有字 TextView。 */
-    private static int labelTopPx(View cell) {
-        TextView best = null;
-        java.util.List<TextView> texts = new java.util.ArrayList<>();
-        collectTexts(cell, texts, 0);
-        for (TextView tv : texts) {
-            CharSequence cs = tv.getText();
-            if (cs == null || cs.length() == 0) continue;
-            if (best == null || tv.getTop() >= best.getTop()) best = tv;
-        }
-        if (best == null) return -1;
-        int top = 0;
-        View cur = best;
-        while (cur != null && cur != cell) {
-            top += cur.getTop();
-            android.view.ViewParent parent = cur.getParent();
-            cur = parent instanceof View ? (View) parent : null;
-        }
-        return cur == cell ? top : -1;
-    }
-
-    private static void collectTexts(View v,
-                                     java.util.List<TextView> out,
-                                     int depth) {
-        if (v == null || depth > 6) return;
-        if (v instanceof TextView) out.add((TextView) v);
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                collectTexts(g.getChildAt(i), out, depth + 1);
-            }
-        }
     }
 
     private static boolean hasInk(Bitmap bmp) {

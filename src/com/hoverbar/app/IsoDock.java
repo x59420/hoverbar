@@ -70,7 +70,10 @@ public final class IsoDock implements DockLayer {
     private final Method setTabFillsMethod;
     private final Method setTabKeepLineMethod;
     private final Method setComplementaryCrossfadeMethod;
+    private final Method setCapsuleRefractsSampledContentMethod;
+    private final Method setFillRevealByCapsuleClipMethod;
     private final Method setIconDisplayDpMethod;
+    private final Method setIconDisplayDpsMethod;
     private final Method setBadgesMethod;
     private final Method setBadgeTextsMethod;
     private final Method setBadgeImagesMethod;
@@ -94,8 +97,16 @@ public final class IsoDock implements DockLayer {
         this.setTabKeepLineMethod = iso.getMethod("setTabKeepLineColors", boolean[].class);
         this.setComplementaryCrossfadeMethod =
                 iso.getMethod("setComplementaryCrossfade", boolean.class);
+        this.setCapsuleRefractsSampledContentMethod =
+                iso.getMethod("setCapsuleRefractsSampledContent",
+                        boolean.class);
+        this.setFillRevealByCapsuleClipMethod =
+                iso.getMethod("setFillRevealByCapsuleClip",
+                        boolean.class);
         this.setIconDisplayDpMethod =
                 iso.getMethod("setIconDisplayDp", float.class);
+        this.setIconDisplayDpsMethod =
+                iso.getMethod("setIconDisplayDps", float[].class);
         this.setBadgesMethod = iso.getMethod("setBadges", int[].class);
         this.setBadgeTextsMethod = iso.getMethod("setBadgeTexts", String[].class);
         this.setBadgeImagesMethod = iso.getMethod("setBadgeImages", Bitmap[].class);
@@ -317,8 +328,26 @@ public final class IsoDock implements DockLayer {
     }
 
     @Override
+    public void setCapsuleRefractsSampledContent(boolean enabled) {
+        invoke(setCapsuleRefractsSampledContentMethod,
+                "setCapsuleRefractsSampledContent", enabled);
+    }
+
+    @Override
+    public void setFillRevealByCapsuleClip(boolean enabled) {
+        invoke(setFillRevealByCapsuleClipMethod,
+                "setFillRevealByCapsuleClip", enabled);
+    }
+
+    @Override
     public void setIconDisplayDp(float dp) {
         invoke(setIconDisplayDpMethod, "setIconDisplayDp", dp);
+    }
+
+    @Override
+    public void setIconDisplayDps(float[] dps) {
+        invoke(setIconDisplayDpsMethod, "setIconDisplayDps",
+                (Object) dps);
     }
 
     @Override

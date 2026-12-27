@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.tencentpioneer;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -39,6 +40,16 @@ public final class TxfSpec implements UnifiedDock.Spec {
     }
     @Override public int[] labelColors(View bar, List<View> cells, int selected) {
         return TxfHighlight.labelColors(cells, selected);
+    }
+    // 两态图直取 tab 数据实体（TxfIcons）：宿主代码换图
+    // （选中 APNG/资源），翻 selected 不换图，通用探针学不到
+    // 实心，拖动没高亮、点一下选中捕获才有。a()=选中资源、
+    // e()=未选中资源；服务端 URL 路取不到如实日志退通用学图。
+    @Override public Bitmap fillIconOverride(int index, int count, View cell) {
+        return TxfIcons.selectedIcon(index, count, cell);
+    }
+    @Override public Bitmap lineIconOverride(int index, int count, View cell) {
+        return TxfIcons.lineIcon(index, count, cell);
     }
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TxfBaseColor.onSelectedChanged(bar, decor, selected);

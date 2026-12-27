@@ -26,11 +26,34 @@ public final class DewuSpec implements UnifiedDock.Spec {
     // 得物切格动画把原生栏 alpha 写回 1.0（2026-12-27 日志格1/2/3
     // 背景已清但 alpha=1.0，原生图标露在 Dock 后面）：开 alpha 拦截。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
-    // 两态同轮廓只换色/透明，落定+拖动都叠影：互补淡化只得物开
-    // （共用开关默认关，丝目/陌陌各自开，其它家不变）。
-    @Override public boolean complementaryCrossfade() { return true; }
-    // 实心图直取格内隐藏层动态图强制画，通用隐藏层读 drawable
-    // 对 DuImageLoaderView 取不到。
+    // 重影（山口 2026-12-28 00:19 真机 0.2.199：拖动没高亮、
+    // 点一下就有了、有重影）：得物两态不是同轮廓换色，是线框
+    // ↔实心两张不同图（官方包 6.7.0 两态位图实测，未选中墨迹
+    // 13-18%、选中 33-41%），0.2.199 开互补淡化是把丝目同轮廓
+    // 的画法用错了家——半程线框/实心各半透明叠在一起就是双
+    // 轮廓重影。关互补（共用默认关，这里明写防再开），改实心
+    // 按胶囊覆盖裁剪露出：线框全不透明打底，胶囊盖多少实心
+    // 露多少，和微信/闲鱼各自开的同一共用开关，只得物开。
+    @Override public boolean complementaryCrossfade() { return false; }
+    @Override public boolean fillRevealByCapsuleClip() {
+        return true;
+    }
+    // 胶囊不折射取样内容，只得物关（共用默认开，丝目/陌陌各自
+    // 关）：取样行全格实心经透镜色差折射错位叠回主层是重影的
+    // 第二层，得物选中图本身还带红/青边缘，折射复制更明显。
+    // 关了胶囊只折射宿主背景，图标/文字只在主层画一遍。
+    @Override public boolean capsuleRefractsSampledContent() {
+        return false;
+    }
+    // 实心图本家直取（DewuIcons）：格内只有 dynamic（浅色）/
+    // dynamic_dark（深色）两层同态图，隐藏层是另一主题不是
+    // 选中态，通用 selector/隐藏层/探针都学不到选中图。
+    // 直取优先于通用学图：通用探针裁格假图先占实心缓存时
+    // （19:33 日志四格实心假学探针裁格），fillIconOverride 只在
+    // 缓存空时被问就永远轮不到，拖过去不变样、点一下靠动画
+    // 帧才有。开了优先，缓存来源不是本家实心图/选中捕获时
+    // 每轮先问本家替换。只得物开，其它家不变。
+    @Override public boolean fillIconOverrideFirst() { return true; }
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
         return DewuIcons.selectedIcon(index, cell);
     }

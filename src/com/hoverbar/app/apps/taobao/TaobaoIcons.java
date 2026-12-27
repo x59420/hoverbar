@@ -2,6 +2,7 @@ package com.hoverbar.app.apps.taobao;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -10,138 +11,285 @@ import android.widget.ImageView;
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * 淘宝首页图标直取（只淘宝分类）：
- * 官方包 10.70.30 拆 NavigationTabIndicatorView 实证：
+ * 淘宝图标两态直取（只淘宝分类）。
+ *
+ * <p>官方包 10.70.30 拆 NavigationTabIndicatorView 实证：
  * 每格真图标层是代码创建的 mIconView（TUrlImageView，
- * 无 id，52x52dp，gravity=81 底边居中），选中/未选中图
- * 以 StateListDrawable 装在它的 background 里
- * （mSelectedDrawable/mUnSelectedDrawable），ImageView
- * 本体 drawable 为空——所以其余四格通用候选为空、
- * 走裁格子图标区 143x110px。首页格多一层前景装扮
- * mIconForegroundView（setForegroundView 插入），里面有
- * HImageView#iv_image 130x260px（40x80dp，高过 56dp
- * 原生栏，底边锚定向上探出）；前景生效时宿主把
- * mIconView 藏成 INVISIBLE。2026-12-27 19:33 日志格0
- * 通用取图按面积认了这张装扮大图，整张 40x80 塞进图标框
- * 只剩半宽，山口真机报首页图标识别错误、太小，且线框
- * 探针裁格 143x117 与实心捕获 78x156 两态框型不同叠重影。
- * 这里只认格子字段 mIconView 本体直取：临时显形按它在
- * 格内的原生位置画进与其余四格裁格同框型 44x34dp 画布
- * （裁格 143x110px@3.25），装扮层和烘焙文字不进图，
- * 首页字形大小/位置与其余四格一致。当前选中态由宿主
- * setSelect 同步到 mIconView 的 selected，background
- * selector 自己换图，覆盖图随每次刷新取当前态，落定
- * 颜色对；拖动中首页不做两态颜色渐变（胶囊高亮照常），
- * 其余四格学图路不动。日志记来源层/尺寸/偏移/两态
- * drawable/取图/墨迹框，下一轮能证明。
+ * 无 id，52x52dp，gravity=81 底边居中在 56dp 高的格里，
+ * 顶边 4dp），选中/未选中图以 StateListDrawable 装在
+ * 它的 background 里（字段 mSelectedDrawable/
+ * mUnSelectedDrawable），ImageView 本体 drawable 为空；
+ * 标题 mTitleView 在文字图标分离模式下 gravity 顶边
+ * 居中、topMargin 34dp、11sp（2026-12-27 19:33 日志
+ * 格 256x182px、裁格高 110px=33.8dp 对上标题顶）。
+ * 首页格多一层前景装扮 mIconForegroundView，里面有
+ * HImageView#iv_image 130x260px，前景生效时宿主把
+ * mIconView 藏成 INVISIBLE，通用取图按面积认装扮大图
+ * 是旧首页图标识别错误根因。
+ *
+ * <p>图标/文字位置偏移根因（山口 2026-12-28 00:17
+ * 真机，0.2.199）：五格图都是 44x33.8dp 裁格图，
+ * 字形上方带约 12.5dp 格内留白，iconDisplayDp 又放大
+ * 到 36dp 方框，总高 53dp 把文字顶到 44.5dp，字形顶
+ * 落在栏顶下约 19.9dp、只剩约 18.6dp。官方两态图
+ * （uik_nav_*_normal/_selected，xxxhdpi 208x208px=
+ * 52dp 画布）实测墨迹：字形 y34-124px（8.5-31.25dp，
+ * 高 22.75dp，x 约 55-150px 居中），下段 y142-183px
+ * （35.5-46dp）是烘焙文字；分离版（uik_nav_video_
+ * separate_* 等）同画布只有字形带、墨迹框一致。两态
+ * 同轮廓只换灰↔橙，墨迹框完全对齐。
+ *
+ * <p>改法（只动淘宝）：线框/实心都直画 mIconView 的
+ * 两态 drawable 本体（字段取不到才翻 mIconView
+ * selected 画层本身兜底），裁字形带 30dp 方画布：
+ * 画布中心对字形中心（52dp 画布 x26dp、y19.875dp），
+ * 上下左右各留约 3.6dp，画布底 34.875dp 在烘焙文字
+ * 35.5dp 之前，装扮层和烘焙文字都不进图。显示框照
+ * 这张原生字形画布定 30dp（TaobaoSpec.iconDisplayDp），
+ * 字形回原生 22.75dp，总高 30+3+14=47dp，字形顶约
+ * 12.1dp/底约 34.9dp，和原生 56dp 栏里字形
+ * 12.5-35.25dp 对齐，文字顶 41.5dp。两态同画布同
+ * 对齐，拖动胶囊裁剪露出实心时边缘不跳、不叠影。
+ * 两态图按 drawable 身份+图标层尺寸+深色+颜色滤镜
+ * 缓存同对象，刷新不反复画；取不到如实记警告退通用
+ * 取图。日志逐格记图标层尺寸/取图/墨迹框/显示框/
+ * 总高，下一轮能验字形在框内偏没偏。
  */
 public final class TaobaoIcons {
     private TaobaoIcons() {}
 
-    public static Bitmap homeIcon(View cell) {
-        if (cell == null) return null;
-        List<ImageView> images = new ArrayList<>();
-        collect(cell, images, 0);
-        StringBuilder diag = new StringBuilder();
-        for (ImageView iv : images) {
-            diag.append(iv.getClass().getSimpleName()).append('#')
-                    .append(idName(iv)).append(' ').append(iv.getWidth())
-                    .append('x').append(iv.getHeight())
-                    .append(" vis=").append(iv.getVisibility())
-                    .append(" alpha=").append(iv.getAlpha())
-                    .append(" drawable=").append(iv.getDrawable() == null
-                            ? "无" : iv.getDrawable().getClass()
-                                    .getSimpleName())
-                    .append(" bg=").append(iv.getBackground() == null
-                            ? "无" : iv.getBackground().getClass()
-                                    .getSimpleName())
-                    .append(';');
-        }
-        View iconView = fieldView(cell, "mIconView");
-        if (iconView == null) {
-            // 字段名对不上时退认格内直属的无 id 图标层
-            // （mIconView 代码创建无 id，装扮层在前景容器里）。
-            if (cell instanceof ViewGroup) {
-                ViewGroup g = (ViewGroup) cell;
-                for (int i = 0; i < g.getChildCount(); i++) {
-                    View c = g.getChildAt(i);
-                    if (c instanceof ImageView
-                            && c.getId() == View.NO_ID
-                            && c.getBackground() != null) {
-                        iconView = c;
-                        break;
+    // 字形带方画布边长（dp，52dp 原生画布坐标系）：
+    // 字形墨迹高 22.75dp 上下各留约 3.6dp，底边
+    // 34.875dp 不碰烘焙文字 35.5dp。
+    private static final float CANVAS_DP = 30f;
+    // 字形中心在 52dp 原生画布里的 y（墨迹
+    // 8.5-31.25dp 的中点）；x 居中 26dp。
+    private static final float GLYPH_CENTER_Y_DP = 19.875f;
+    private static final float NATIVE_CANVAS_DP = 52f;
+
+    private static final int SLOTS = 8;
+    private static final Bitmap[] LINE_CACHE = new Bitmap[SLOTS];
+    private static final Bitmap[] FILL_CACHE = new Bitmap[SLOTS];
+    private static final String[] LINE_KEY = new String[SLOTS];
+    private static final String[] FILL_KEY = new String[SLOTS];
+    private static final long[][] FAIL_AT = new long[SLOTS][2];
+
+    /** 未选中线框图：直画 mUnSelectedDrawable 字形带。 */
+    public static Bitmap lineIcon(int index, View cell) {
+        return capture(index, cell, false);
+    }
+
+    /** 选中实心图：直画 mSelectedDrawable 字形带。 */
+    public static Bitmap selectedIcon(int index, View cell) {
+        return capture(index, cell, true);
+    }
+
+    private static Bitmap capture(int index, View cell,
+                                  boolean fill) {
+        if (cell == null || index < 0 || index >= SLOTS) return null;
+        String stateName = fill ? "实心" : "线框";
+        try {
+            View iconView = fieldView(cell, "mIconView");
+            if (iconView == null) {
+                // 字段名对不上时退认格内直属的无 id 图标层
+                // （mIconView 代码创建无 id，装扮层在前景
+                // 容器里不在直属层）。
+                if (cell instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) cell;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View c = g.getChildAt(i);
+                        if (c instanceof ImageView
+                                && c.getId() == View.NO_ID
+                                && c.getBackground() != null) {
+                            iconView = c;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        if (iconView == null || iconView.getWidth() <= 0
-                || iconView.getHeight() <= 0) {
-            Glass.logOnce("taobao-home-icon-none",
-                    "淘宝:首页图标直取 没认到mIconView 格内图层=["
-                            + diag + "] 退通用取图");
-            return null;
-        }
-        try {
-            float d = cell.getResources().getDisplayMetrics().density;
-            int canvasW = Math.round(44f * d);
-            int canvasH = Math.round(34f * d);
-            int[] offset = offsetInCell(cell, iconView);
-            int cropX = cell.getWidth() > canvasW
-                    ? (cell.getWidth() - canvasW) / 2 : 0;
-            Bitmap bmp = Bitmap.createBitmap(canvasW, canvasH,
-                    Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            canvas.translate(offset[0] - cropX, offset[1]);
-            int oldVis = iconView.getVisibility();
-            float oldAlpha = iconView.getAlpha();
-            try {
-                iconView.setVisibility(View.VISIBLE);
-                iconView.setAlpha(1f);
-                iconView.draw(canvas);
-            } finally {
-                iconView.setVisibility(oldVis);
-                iconView.setAlpha(oldAlpha);
-            }
-            String ink = inkBox(bmp);
-            if (ink == null) {
-                bmp.recycle();
-                Glass.logOnce("taobao-home-icon-blank",
-                        "淘宝:首页图标直取 mIconView "
-                                + iconView.getWidth() + "x"
-                                + iconView.getHeight()
-                                + " 画出来无墨迹 格内图层=[" + diag
-                                + "] 退通用取图");
+            if (iconView == null || iconView.getWidth() <= 0
+                    || iconView.getHeight() <= 0) {
+                Glass.warnOnce("taobao-icon-nolayer-" + index
+                                + stateName,
+                        "淘宝:" + stateName + "直取 格" + index
+                                + " 没认到mIconView或尺寸为0"
+                                + " 格=" + cell.getWidth() + "x"
+                                + cell.getHeight()
+                                + " 没学到，退通用取图");
                 return null;
             }
-            Glass.logOnce("taobao-home-icon-" + ink + "-"
-                            + iconView.getWidth() + "x"
-                            + iconView.getHeight(),
-                    "淘宝:首页图标直取 来源="
-                            + iconView.getClass().getName()
-                            + "(mIconView) " + iconView.getWidth()
-                            + "x" + iconView.getHeight()
-                            + " vis=" + oldVis
-                            + " 格内偏移=" + offset[0] + "," + offset[1]
-                            + " 选中drawable="
-                            + drawableName(fieldDrawable(cell,
-                                    "mSelectedDrawable"))
-                            + " 未选中drawable="
-                            + drawableName(fieldDrawable(cell,
-                                    "mUnSelectedDrawable"))
-                            + " 取图=" + canvasW + "x" + canvasH
-                            + " 墨迹框=" + ink
-                            + " 显示框=36dp 格内图层=[" + diag + "]");
-            return bmp;
+            Drawable selected = fieldDrawable(cell,
+                    "mSelectedDrawable");
+            Drawable unselected = fieldDrawable(cell,
+                    "mUnSelectedDrawable");
+            Drawable target = fill ? selected : unselected;
+            int dark = (cell.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration
+                            .UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration
+                            .UI_MODE_NIGHT_YES ? 1 : 0;
+            String key = System.identityHashCode(selected) + "|"
+                    + System.identityHashCode(unselected) + "|"
+                    + iconView.getWidth() + "x"
+                    + iconView.getHeight() + "|" + dark + "|"
+                    + fieldValue(cell, "mSelectedColorFilter")
+                    + "|"
+                    + fieldValue(cell, "mUnselectedColorFilter")
+                    + "|"
+                    + fieldValue(cell, "mIsTextIconSeparate");
+            Bitmap[] cacheBmp = fill ? FILL_CACHE : LINE_CACHE;
+            String[] cacheKey = fill ? FILL_KEY : LINE_KEY;
+            synchronized (TaobaoIcons.class) {
+                if (cacheBmp[index] != null
+                        && !cacheBmp[index].isRecycled()
+                        && key.equals(cacheKey[index])) {
+                    return cacheBmp[index];
+                }
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - FAIL_AT[index][fill ? 1 : 0] < 1500L) {
+                return null;
+            }
+
+            float density = cell.getResources()
+                    .getDisplayMetrics().density;
+            Bitmap shot = drawGlyphBand(iconView, target, fill,
+                    density);
+            String diag = "淘宝:" + stateName + "直取 格" + index
+                    + " 来源=" + (target != null
+                            ? (fill ? "mSelectedDrawable"
+                                    : "mUnSelectedDrawable")
+                            : "mIconView翻selected画层")
+                    + " 图标层=" + iconView.getWidth() + "x"
+                    + iconView.getHeight() + "px(约"
+                    + Math.round(iconView.getWidth() / density)
+                    + "x"
+                    + Math.round(iconView.getHeight() / density)
+                    + "dp) vis=" + iconView.getVisibility()
+                    + " 选中drawable=" + drawableName(selected)
+                    + " 未选中drawable=" + drawableName(unselected)
+                    + " 分离模式="
+                    + fieldValue(cell, "mIsTextIconSeparate")
+                    + " 取图=" + (shot == null ? "无"
+                            : shot.getWidth() + "x"
+                                    + shot.getHeight() + "px")
+                    + " 墨迹框=" + inkBox(shot)
+                    + " 显示框=30dp总高47dp文字顶41.5dp";
+            if (shot == null || !hasInk(shot)) {
+                FAIL_AT[index][fill ? 1 : 0] = now;
+                Glass.warnOnce("taobao-icon-fail-" + index
+                                + stateName + key,
+                        diag + " 结果=没学到（空图），退通用取图");
+                if (shot != null) shot.recycle();
+                return null;
+            }
+            synchronized (TaobaoIcons.class) {
+                cacheBmp[index] = shot;
+                cacheKey[index] = key;
+            }
+            Glass.logOnce("taobao-icon-ok-" + index + stateName
+                            + key,
+                    diag + " 结果=已学到(30dp字形带画布)");
+            return shot;
         } catch (Throwable t) {
-            Glass.logOnce("taobao-home-icon-err",
-                    "淘宝:首页图标直取 异常 " + t + " 格内图层=["
-                            + diag + "] 退通用取图");
+            FAIL_AT[index][fill ? 1 : 0] =
+                    android.os.SystemClock.uptimeMillis();
+            Glass.warnOnce("taobao-icon-err-" + index + stateName,
+                    "淘宝:" + stateName + "直取 格" + index
+                            + " 异常 " + t + " 没学到，退通用取图");
             return null;
         }
+    }
+
+    /**
+     * 只画字形带：30dp 方画布中心对字形中心，画布外
+     * 的格内留白、烘焙文字和前景装扮都不进图。优先
+     * 直画两态 drawable 本体（颜色滤镜在 drawable 上，
+     * 一并带上；不翻宿主状态）；字段 drawable 为空才
+     * 临时显形翻 mIconView selected 画层本身，画完
+     * 原样恢复显隐/alpha/selected。
+     */
+    private static Bitmap drawGlyphBand(View iconView,
+                                        Drawable target,
+                                        boolean fill,
+                                        float density) {
+        int w = iconView.getWidth();
+        int h = iconView.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        int side = Math.max(1, Math.round(
+                Math.min(w, h) * CANVAS_DP / NATIVE_CANVAS_DP));
+        float centerX = w / 2f;
+        float centerY = h * GLYPH_CENTER_Y_DP / NATIVE_CANVAS_DP;
+        Bitmap bmp = Bitmap.createBitmap(side, side,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.translate(side / 2f - centerX,
+                side / 2f - centerY);
+        if (target != null) {
+            Rect oldBounds = new Rect(target.getBounds());
+            int oldAlpha = target.getAlpha();
+            try {
+                target.setBounds(0, 0, w, h);
+                target.setAlpha(255);
+                target.draw(canvas);
+            } finally {
+                target.setBounds(oldBounds);
+                target.setAlpha(oldAlpha);
+            }
+            return bmp;
+        }
+        int oldVis = iconView.getVisibility();
+        float oldAlpha = iconView.getAlpha();
+        boolean oldSelected = iconView.isSelected();
+        try {
+            iconView.setVisibility(View.VISIBLE);
+            iconView.setAlpha(1f);
+            iconView.setSelected(fill);
+            iconView.draw(canvas);
+        } finally {
+            iconView.setVisibility(oldVis);
+            iconView.setAlpha(oldAlpha);
+            iconView.setSelected(oldSelected);
+        }
+        return bmp;
+    }
+
+    /** 墨迹包围盒（图内坐标），日志验字形在框内偏没偏。 */
+    private static String inkBox(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return "无图";
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((bmp.getPixel(x, y) >>> 24) > 24) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < 0) return "无墨迹";
+        return "[" + minX + "," + minY + "-" + maxX + "," + maxY
+                + "]/" + w + "x" + h;
+    }
+
+    private static boolean hasInk(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return false;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int step = Math.max(1, Math.max(w, h) / 48);
+        int ink = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                if ((bmp.getPixel(x, y) >>> 24) > 24
+                        && ++ink >= 4) return true;
+            }
+        }
+        return false;
     }
 
     private static View fieldView(View cell, String name) {
@@ -173,59 +321,5 @@ public final class TaobaoIcons {
         return dr.getClass().getSimpleName() + " "
                 + dr.getIntrinsicWidth() + "x"
                 + dr.getIntrinsicHeight();
-    }
-
-    private static int[] offsetInCell(View cell, View target) {
-        int x = 0;
-        int y = 0;
-        View cur = target;
-        while (cur != null && cur != cell) {
-            x += cur.getLeft();
-            y += cur.getTop();
-            android.view.ViewParent parent = cur.getParent();
-            cur = parent instanceof View ? (View) parent : null;
-        }
-        return new int[]{x, y};
-    }
-
-    private static String inkBox(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int minX = w;
-        int minY = h;
-        int maxX = -1;
-        int maxY = -1;
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                if ((bmp.getPixel(x, y) >>> 24) > 24) {
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
-            }
-        }
-        if (maxX < 0) return null;
-        return minX + "," + minY + "-" + maxX + "," + maxY;
-    }
-
-    private static void collect(View v, List<ImageView> out, int depth) {
-        if (v == null || depth > 6) return;
-        if (v instanceof ImageView) out.add((ImageView) v);
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                collect(g.getChildAt(i), out, depth + 1);
-            }
-        }
-    }
-
-    private static String idName(View v) {
-        try {
-            return v.getId() == View.NO_ID ? null
-                    : v.getResources().getResourceEntryName(v.getId());
-        } catch (Throwable t) {
-            return null;
-        }
     }
 }

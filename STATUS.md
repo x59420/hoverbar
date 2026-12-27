@@ -1,3 +1,36 @@
+## 0.2.200（2026-12-28 00:28 山口批准发版，改完这版就这样，真机未验）Muse对话框飘移/贴吧先锋丝目陌陌微信QQ支付宝闲鱼淘宝拼多多得物京东
+
+- 含下面叠在 0.2.199 之上的全部本地批次：Muse 对话框位置飘移+对话内容停对话框上方，贴吧高亮颜色/中间+、腾讯先锋/拼多多/得物/陌陌拖动高亮、丝目/陌陌/淘宝/得物重影、微信/闲鱼/淘宝/得物/京东胶囊盖多少露多少、QQ 位置动画、支付宝大小动画视频首页回顶部、闲鱼动画背景/中间按钮、淘宝位置、京东选中图标变小。YouTube/Instagram 山口已确认没问题画勾。全部真机未验，不宣称修好，画面为准。
+
+## 未发版（叠在 0.2.199+Muse 对话框本地批之上，版本号仍 0.2.199，真机未验）贴吧/腾讯先锋/丝目/陌陌/微信/QQ/支付宝/闲鱼/淘宝/拼多多/得物/京东
+
+- 证据范围：山口 2026-12-27 23:58 上传日志 hoverbar-log-1227-2358 只有腾讯先锋/丝目/陌陌三家；贴吧/QQ/支付宝/闲鱼/淘宝/拼多多/得物/京东不在这份日志里，靠官方包拆包+代码+山口画面判读，不声称日志判过。YouTube/Instagram 山口 23:53 确认没问题画勾：YouTube 生效代码 YoutubeSpec fillInkFromNativeSelected() 选中墨迹照原生实测色；Instagram 生效代码 InstagramAvatar+InstagramSpec.iconOverride 第五格两态保持头像、不叠描边不变色。
+- 贴吧（23:55 高亮颜色不对、23:56 中间+不对）：宿主 p()/q() 用 WebPManager.getPureDrawable(资源,CAM_X0105 皮肤色) 给纯图上色，直取字段 p 资源原图不带皮肤色。改只贴吧 TiebaIcons：实心直取 p 资源后量原生图标层字段 e 当前图主色当真皮肤色、整图墨迹重染（取不到退 CAM_X0105 资源色含深色）；中间+先合成原生格内圆底+加号层（排除文字/角标），合成不出或只有白墨迹才拿官方 icon_tabbar_add_n 字形染皮肤色。日志记格/资源 id/原主色/皮肤色/重染主色/合成层名尺寸。
+- 腾讯先锋（23:56 拖动没高亮点一下就有了；底色已去除、底部让开不动）：23:58 日志格1-4 线框学到实心未学、点格4 变 APNGDrawable 才学到。官方包 8.0.0.7029501：栏字段 c 是 tab 数据 List、格 tag=下标，宿主 q() 换图不调 setSelected，实体 a()=选中资源/e()=未选中/d()=APNG。改只先锋新增 TxfIcons（白名单已加）：fill 直取 a()、line 直取 e()（格0 线框也没学到，附带项可单独摘），URL 路 a()=0 如实记日志不冒充。画面预期进先锋五格两态齐、拖动按比例变实心、点格 APNG 照常。
+- 丝目（23:57 还是重影、底色未去除）：23:58 日志两态学到不同图、互补淡化开、墨迹框对齐。重影第二层是胶囊折射取样层图标文字（LiquidBottomTabs combined backdrop+lens 色差）叠主层。改共用开关 capsuleRefractsSampledContent 默认开（Kyant 原样）、只丝目/陌陌/淘宝/得物关，胶囊只折射宿主背景。底色：容器底=页根底=2772 露出 0 是假通过，内容停 2593、条带 2593-2772 只有 DecorView/窗口色 0xff100e1c 在画，旧 paveInner 被页根 55dp 下内边距挡住够不到。改只丝目 SimuBaseColor：页内最深整宽滚动层负下边距穿过条带到屏底、下内边距补原生栏高保末端、粘性控件不动、拆除还原；复查认条带覆盖层真像素、没有就警告说窗口色在画，不假成功。
+- 陌陌（23:57 拖动没高亮点一下就有了、重影）：23:58 日志 SVGA=无帧方法。帧方法不在 View 上在 SVGADrawable（getCurrentFrame/setCurrentFrame$svgalibrary_release/getVideoItem().getFrames），旧探针在 View 上找必然没方法；两态同资产帧0/末帧。改只陌陌新增 MomoIcons（白名单已加）：iv_tab drawable 推帧0抓线框、末帧抓实心、恢复原帧，只认 getItemSvga/iv_tab 不认隐藏 bubble_temp_img（全画幅图污染缓存是重影一层）；fillIconOverrideFirst+animFrameNoFillCache 只陌陌开、删陌陌无效 svgaEndFrameProbe、互补保留、胶囊取样折射关。日志记 url/总帧/线框帧/实心帧/恢复原帧/墨迹框。
+- 微信（12-28 00:04 拖动高亮渐变不对）/闲鱼（00:14 高亮可以了但和微信一样，半勾）/淘宝（00:17 重影、和微信一样）/得物（00:19 拖动没高亮、重影）/京东（00:21 和微信一样，半勾）：整格 alpha 渐变不对，正确胶囊盖多少露多少。改共用开关 fillRevealByCapsuleClip 默认关、只微信/闲鱼/淘宝/得物/京东开：线框不透明打底，实心 alpha=1 只画胶囊覆盖图标框的那截横向区间（IsoOverlay 主层 clip+FallbackDock 同口径），文字墨迹覆盖过半硬切。微信撤 complementaryCrossfade；淘宝/得物互补关+胶囊取样折射关（半程双轮廓+折射第二层=重影）；丝目/陌陌同轮廓换色保留互补只关折射。
+- QQ（00:05 图标文字位置偏移、动画没有了）：旧两态 44dp 整格裁图塞 36dp 框、总高 53dp 文字顶 44.5dp 整组偏；动画轻帧不裁格、QQ 无 ImageView 轻帧恒空没帧推。改只 QQ QqIcons 重写：线框/实心/动画都画 TabDragAnimationView 层本体同尺寸对齐（翻 I/BACK、I/ENTER 推 Lottie 末帧抓、恢复状态进度），iconDisplayDp 36->29 照原生层、总高 46dp，animIcon 直取当前层帧、animFrameNoFillCache 只 QQ 开。画面预期图标居中原生大小、点格 ENTER 动画约 0.3-0.4s 逐帧推。
+- 支付宝（00:07 大小不一致动画怪、00:08 动画图标变小、00:09 视频 tab 图标不对、00:10 首页图标不完全对、首页上滑回顶部、00:11 回顶部了还在显示回顶部）：各格 tab_icon 画布留白不同塞 24dp 框墨迹高不一致；动画 APNG 画布 150/180 字形只占约 43%/36% 动画中变小、跟随 42 帧截断 0.47-1.17s 动画；视频格只有自定义开关开才显 selected_iv 发布图、关时是 tab_selected_life 高亮，旧无条件取发布图认错；首页真选中图是 selected_fl 大图标层（currentShowIcon 1=首页 2=回顶部 3=推荐），通用学的是普通图、实心缓存被本家图保护不重问所以回顶部后不恢复。改只支付宝 AlipaySpec+共用 dynamicFillIcon 默认关只支付宝格0/2（京东后全格借用见下）：五格两态直取 tab_icon selector、首页直取 selected_fl 合成、视频按自定义开关选发布/高亮，五格+动画帧按落定墨迹高比例中位归一同方画布同墨迹高、动画首帧定缩放后同变换、跟随 42->150 帧，状态变 350ms 后同值 setText 触发刷新抓落定态。日志逐格记来源/墨迹框/墨迹高比/首页状态/视频自定义/动画缩放。
+- 闲鱼（00:16 动画图标有背景、中间卖闲置太小）：Lottie 画布 84x84 无背景色，整块背景是 animIcon drawView 带层背景。改只闲鱼：动画帧临时摘 Lottie 层背景+边框同色洪泛去背景（内部同色不连边不动、透明角黄底不触发返回同对象），落定/实心同去；中间发布层原生 82x72dp 塞 24dp 框太小，共用每格 iconDisplayDp(index,count) 默认同整家、只闲鱼格2=46dp 其余 24dp（IsoOverlay/FallbackDock/角标锚点同口径）。
+- 淘宝（00:17 图标文字位置不对）：官方 mIconView 52dp 画布字形墨迹 y8.5-31.25dp、下段烘焙文字，旧 44x33.8 裁格图带 12.5dp 留白塞 36dp 框整组偏。改只淘宝 TaobaoIcons：五格两态直取 mUnSelectedDrawable/mSelectedDrawable 裁字形带 30dp 方画布（中心对字形中心、不碰烘焙文字、首页装扮层不进图），显示框 36->30dp 总高 47dp，撤旧首页单图 iconOverride，fillIconOverrideFirst+animIcon 落定实心+animFrameNoFillCache 只淘宝开。
+- 拼多多（00:18 拖动没高亮点一下就有了）：PddSpec 没开 fillIconOverrideFirst，通用探针假图占缓存直取轮不到；且宿主 ir1.e.c 先把 URL 映射成资源 id 字符串再查 Bitmap 缓存，旧直取拿原始 URL 查两头 miss。改只拼多多：fillIconOverrideFirst 只拼多多开，PddIcons 候选字段 bizSetImageSelected/image_selected（全空才 bizSetImage）/gif_image_selected，先宿主映射再多键查缓存、映射数字 id 直接解资源。自定义 URL 没点过可能仍先不高亮、日志写明哪格 miss。
+- 得物（00:19）：每格只有浅/深两层动态图，隐藏层是另一主题同态图不是选中态，旧把隐藏浅色未选中当实心学、深色上拖等于没高亮；没开 fillIconOverrideFirst 假图占缓存。改只得物 DewuIcons 重写：选中图取官方本地资源、取前可见层与本地四图逐像素验真对上才返回同主题选中图，对不上如实返回空警告不冒充；fillIconOverrideFirst 只得物开。活动动态图/宿主更新 id 漂移时学不到、日志警告。
+- 京东（00:22 选中图标有时变很小）：本家裁墨迹图不会变小，变小是通用 156 带边图墨迹约 65px 塞 20dp 框只剩约 8dp 混进实心（动画轻帧写缓存+节流挡回本家图、选中捕获锁死不替换、探针裁格）。改只京东 JdIcons/JdSpec：两态裁墨迹居中同边长方画布、缓存命中先于节流、学到过不返回 null 退上次同框型图、animIcon 同框型落定图带原生变换，dynamicFillIcon 全格+animFrameNoFillCache 只京东开破锁死；noBaseColor/悬浮岛/20dp/fillReveal 不动。
+- 共用层整合（默认关/开只点名家，其它家不变）：capsuleRefractsSampledContent 默认开只丝目/陌陌/淘宝/得物关；fillRevealByCapsuleClip 默认关只微信/闲鱼/淘宝/得物/京东开；dynamicFillIcon 默认关只支付宝格0/2+京东全格；每格 iconDisplayDp 默认同整家只闲鱼格2=46；fillIconOverrideFirst 新增只拼多多/得物/淘宝开（闲鱼/支付宝/京东/陌陌此前已开）；animFrameNoFillCache 新增只 QQ/淘宝/京东开。build.sh 白名单加 TxfIcons/MomoIcons（其余本批文件此前已在白名单）。
+- 本地验证：git diff --check 全仓通过、括号平衡（3 文件括号计数差在字符串/注释里，各子批 javac 桩编译通过）、开关链 grep、残留 grep（陌陌 svgaEndFrameProbe 残留 0）、版本号仍 0.2.199/399。本地不能完整编译，CI 才是完整构建。全部真机未验，等山口批准再发下一版。
+
+## 未发版（叠在 0.2.199 之上，版本号仍 0.2.199，真机未验）Muse 对话框位置飘移+对话内容只在 Dock 上方
+
+- 山口真机 0.2.199（2026-12-27 23:42）：Muse 对话只在 Dock 上方，对话框刚打开软件位置对得上，有时跑上面、有时去最底下；23:43 补充对话内容只在 Dock 上方。无新日志，以下根因是代码判读、标明推测，下一轮日志逐项证明。
+- 跑上面主嫌疑：审批卡段判据认整体顶边，认中后整体顶边上移到审批顶边，下一帧审批段底边（=对话框顶边）对不上判据、掉进主段学习，把审批底边学成原生底边，offset 算大带跑向上。改法只 Muse 分类 MuseBarHook：审批判据改认单对话框段顶边 composerMainTopPx，审批段每帧都认中、不进主段学习。
+- 来回飘反馈回路：重组换新 offset 后旧帧/另一整列绘制实测仍减新 offset，原生底边算错、下一轮反向放大；键盘动画底边也被直接学。改法：offset 变更后 50ms 内不学原生底边；原生底边只认屏底 110dp 合理带；大跳变（>24dp）连续 3 次同值才认，屏高变立即重学；offset 钳制 -84..0dp（原生底边至多屏底、目标 Dock 顶边上方 4dp，抬高量不可能超约 76dp）；实测窗放宽到 Dock 顶边上方 200dp，跑上去也量得回。
+- 去最底下：闪退防护一命中本进程永久停用。改法：对话框/箭头防护改 10 秒冷却后重试（proceed 抛错本就原生参数重试兜得住），命中记次数+offset+Dock 顶边，不再 warnOnce 只记一次。箭头改跟对话框实际已应用 offset 走，不跟刚算新值走，相对位置不飘。
+- 内容只在 Dock 上方：整体高旧代码只许变大，审批消失后聊天让开量还按审批整体大高算（最高钳 240dp），消息被顶到只露 Dock 上方一大截空白。改法：单段高/审批顶边/审批最近量到时刻分开记，审批 1 秒内量到才算整体高，消失缩回单段高（单段钳 160dp、整体钳 240dp）；内容视口仍满高、滑动从 Dock 后面过，让开量只决定滑到底最后一项停整体上方 8dp，消息停对话框整体上方保持。
+- 日志：对话框抬高 offset 变 >2dp 记 offset/原生底边/Dock 顶边/屏高/防护次数；实测记底边/原生底边/单段高/整体高/审批新鲜/顶边/Dock 顶边/目标底边/偏差/已应用 offset/计算 offset/防护次数（偏差 >6dp 每 2 秒记）；不学原生底边记原因/推算值/已学值；让开记单段高/审批最近量到毫秒前。下一轮能证明位置为什么飘、哪道闸拦的。
+- 底线：第 30 参 drawBehindNavigationBars=true 那处绝不动，底色去除保持；审批卡连对话框 90% 不透明、箭头同步、侧边栏右移保持。只改 Muse 分类 MuseBarHook.java+STATUS.md，版本号不动。
+- 本地验证：git diff --check、括号平衡、残留 grep；本地无 javac 不能完整编译，CI 才是完整构建。真机未验，等山口批准再发。
+
 ## 0.2.199（2026-12-27 20:53 山口批准发版，真机未验）Muse闪退防护/腾讯先锋让开/丝目/YouTube/Instagram/陌陌/联通贴吧得物/拼多多京东闲鱼支付宝QQ微信淘宝
 
 - 含下面叠在 0.2.198 之上的全部本地批次：Muse 闪退防护+审批卡连对话框 90% 不透明+箭头同步抬高、腾讯先锋内容底部让开、丝目重影+底色、YouTube 高亮颜色、Instagram 第五格头像保持头像、陌陌底色闪/学图/重影、联通/贴吧/得物拖动高亮+图标大小、拼多多/京东/闲鱼/支付宝/QQ/微信/淘宝拖动高亮+图标大小+底色/动画。全部真机未验，不宣称修好，画面为准。

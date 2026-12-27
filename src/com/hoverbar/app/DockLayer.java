@@ -47,9 +47,12 @@ public interface DockLayer {
      * 取样层同口径，去半程双色叠影。默认关，其它家不变。
      */
     void setComplementaryCrossfade(boolean enabled);
+    void setCapsuleRefractsSampledContent(boolean enabled);
+    void setFillRevealByCapsuleClip(boolean enabled);
 
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
     void setIconDisplayDp(float dp);
+    void setIconDisplayDps(float[] dps);
 
     /** 每格角标编码：0 不画、-1 纯红点、-2 文字、-3 图片、1~99 数字、100 = 99+。 */
     void setBadges(int[] counts);

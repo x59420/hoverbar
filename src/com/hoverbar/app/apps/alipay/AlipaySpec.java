@@ -1,6 +1,9 @@
 package com.hoverbar.app.apps.alipay;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -10,6 +13,8 @@ import android.widget.TextView;
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -17,6 +22,46 @@ import java.util.WeakHashMap;
 /**
  * 支付宝规格（干净重写）：只写锚点和几何。
  * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家不再有控制器/图标/角标代码。
+ *
+ * <p>图标两态本家直取（2026-12-28 山口真机 0.2.199：五格大小
+ * 不一致、动画时图标变小、拖动高亮视频格图标不对、首页图标
+ * 对不上且上滑回顶部图标不跟/回顶不恢复）。官方包
+ * 12.12.68.8000 拆包（classes4.dex）：
+ * <ul>
+ * <li>普通格 tab_icon 是代码拼的 StateListDrawable
+ * （state_selected=高亮图 tab_selected_*、空状态=普通图
+ * tab_normal_*，TabWidgetItemView.setTabIcon），不是资源
+ * selector。通用取图按 drawable 本征尺寸栅格、24dp 方框
+ * 等比放，显示墨迹高=24dp×墨迹占比，各图画布留白不同就
+ * 大小不一致。</li>
+ * <li>首页选中真图不是 tab_icon 高亮态（HomeTabWidgetItemView
+ * isHighlightUseNormalIcon=true，高亮态就是普通图），是
+ * selected_fl 大图标层（背景 tab_selected_home_bg/皮肤图 +
+ * default_iv/箭头/推荐三层 alpha 动画，currentShowIcon
+ * 1=首页 2=回顶部箭头 3=推荐，标签同步变 回顶部/推荐）。
+ * 通用学到的首页实心是普通图，所以对不上；箭头状态变化
+ * 只改 alpha/文字，实心缓存被「本家实心图」保护不重问，
+ * 回顶后还显示回顶部。</li>
+ * <li>视频格选中分两种（LifeTabWidgetItemView）：
+ * widgetGroup.isTabSelectedIconCustom()=true 才藏
+ * tab_icon+标签、显 selected_iv 宽发布图；false 时选中是
+ * tab_icon 高亮图 tab_selected_life。旧版无条件直取
+ * selected_iv，custom 关时拖动高亮就是发布图（认错层），
+ * 宽图喂 24dp 方框等比缩小又比其它格矮一截。</li>
+ * <li>选中动画是 TabIconGifView 播 assets/tab_selected_
+ * effect_*.png APNG（150x150、首页 180x180，字形墨迹约
+ * 64px 只占画布 43%/36%，总长 0.47~1.17 秒）。旧版动画帧
+ * 按 Gif 层 bounds 原样喂方框，墨迹占比比落定图小，动画
+ * 时图标变小；跟随只有 42 帧（120Hz 约 0.35 秒）中途截断
+ * 跳回落定图，动画怪。</li>
+ * </ul>
+ * 改法只支付宝分类：五格两态直取 tab_icon selector 两态；
+ * 首页实心直取 selected_fl 合成图（含回顶部/推荐当前层）；
+ * 视频实心按 custom 开关选发布图或高亮图；首页/视频实心
+ * 与全部动画帧按其它格落定墨迹高归一（同方画布、墨迹高
+ * 同占比、墨迹居中），动画帧用首帧字形定固定缩放、后续帧
+ * 同变换保原生动效；跟随帧数加大到盖住最长 APNG。日志逐格
+ * 记来源/取图/墨迹/显示墨迹 dp/动画帧，下一轮能判。
  */
 public final class AlipaySpec implements UnifiedDock.Spec {
 
@@ -47,9 +92,29 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     // 宽发布图，Dock 视频标签会跟着消失。只对格0/格2在格内
     // 限深找带字的 TextView（含被藏的标签层），读原生文字本身，
     // 不写死文案；找不到返回 null 走通用读法。纯数字是角标不算。
+    // 首页回顶部/推荐状态标签文字是 回顶部/推荐（可见时通用读法
+    // 读得到）；被藏标签残留 回顶部 但状态已回首页时不许读，
+    // 不然回顶了标签还显示回顶部。
     @Override public String cellLabel(int index, View cell) {
         if ((index != 0 && index != 2) || cell == null) return null;
-        return hiddenLabel(cell, 0, true);
+        String text = hiddenLabel(cell, 0, true);
+        if (index == 0 && text != null && isArrowLabel(text)) {
+            int state = homeIconState(cell);
+            boolean arrow = "回顶部".equals(text) || "TOP".equals(text);
+            if (state > 0 && state != (arrow ? 2 : 3)) {
+                Glass.logOnce("alipay-home-label-stale-" + text + "-" + state,
+                        "支付宝:首页被藏标签残留「" + text
+                                + "」但原生 currentShowIcon=" + state
+                                + "（已回首页图标），不读残留标签走通用读法");
+                return null;
+            }
+        }
+        return text;
+    }
+
+    private static boolean isArrowLabel(String text) {
+        return "回顶部".equals(text) || "TOP".equals(text)
+                || "推荐".equals(text) || "Reco.".equals(text);
     }
 
     // 实心直取优先+动画帧不进实心缓存：只支付宝开。动画
@@ -57,75 +122,706 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     @Override public boolean fillIconOverrideFirst() { return true; }
     @Override public boolean animFrameNoFillCache() { return true; }
 
-    // 支付宝中间格高亮真图不是 #tab_icon 的 selector 选中态
-    // （2026-12-27 19:33 日志格2实心=selector选中态 170x138，
-    // 山口真机 20:19 中间高亮图标识别错误）：官方包
-    // LifeTabWidgetItemView 选中时藏 tab_icon+标签、显
-    // selectedImageView(#selected_iv，图=life_tab_publish /
-    // tab_selected_life_publish 宽发布图）。实心直取 selected_iv
-    // 当前 drawable（藏着也取，它 refresh 时已 setImageResource），
-    // 不取 tab_icon selector。只支付宝开
-    // fillIconOverrideFirst，selector 认错层占缓存也先问本方法替换。
+    // APNG 最长视频格 life 1.17 秒，120Hz 要 140 帧才播完；
+    // 默认 42 帧中途截断跳落定图。150 帧盖住全程，Gif 停后
+    // animIcon 返回落定实心同一对象，轻帧不推画面不白重组。
+    @Override public int animFollowFrames() { return 150; }
+
+    /**
+     * 待父级整合的共用开关（默认关、只支付宝开）：首页/视频
+     * 实心是动态状态图（回顶部/推荐/custom 发布开关），共用层
+     * fillIconOverrideFirst 只在实心缓存空或来源非「本家实心图」
+     * 时才问本家，状态翻转后缓存里的旧实心永远不更新（回顶
+     * 还显示回顶部就是这条）。整合方法：Spec 加
+     * {@code default boolean dynamicFillIcon(int index){return false;}}
+     * 本方法加 @Override；UnifiedDock.refresh 的 fillFirst 条件
+     * 加 {@code || spec.dynamicFillIcon(i)}，动态格每轮刷新重问
+     * 本家实心并替换缓存（返回 null 保留旧图）。整合前本家
+     * 代码照常编译，状态翻转靠日志证据下一轮判。
+     */
+    @Override public boolean dynamicFillIcon(int index) {
+        return index == 0 || index == 2;
+    }
+
+    // ---------------------------------------------------------- 两态直取
+
+    /** 一格 tab_icon selector 两态捕获（同 drawable 身份缓存）。 */
+    private static final class Pair {
+        Drawable src;
+        Bitmap line;
+        Bitmap fill;
+        Rect lineInk;
+        Rect fillInk;
+    }
+
+    private static final Map<ImageView, Pair> PAIRS =
+            Collections.synchronizedMap(new WeakHashMap<ImageView, Pair>());
+    private static final Bitmap[] LAST_FILL = new Bitmap[8];
+    private static final String[] LAST_FILL_SOURCE = new String[8];
+
+    @Override public Bitmap lineIconOverride(int index, int count, View cell) {
+        if (cell == null) return null;
+        watchDynamicState(index, cell);
+        Pair pair = pairFor(index, cell);
+        if (pair == null || pair.line == null) return null;
+        Glass.logOnce("alipay-line-" + index + "-"
+                        + System.identityHashCode(pair.src),
+                "支付宝:格" + index + "线框直取 tab_icon普通态 取图="
+                        + size(pair.line) + " 墨迹框=" + inkText(pair.lineInk)
+                        + " 墨迹高占比=" + fracText(inkFrac(pair.line, pair.lineInk))
+                        + " 显示墨迹高约" + dpText(24f * inkFrac(pair.line, pair.lineInk))
+                        + "（24dp方框等比）");
+        return pair.line;
+    }
+
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
-        if (index != 2 || cell == null) return null;
+        if (cell == null) return null;
+        watchDynamicState(index, cell);
+        Bitmap out;
+        String source;
+        if (index == 0) {
+            out = homeFill(cell);
+            source = "首页selected_fl合成图";
+            if (out == null) {
+                Pair pair = pairFor(index, cell);
+                out = pair == null ? null : pair.fill;
+                source = "首页合成取不到退tab_icon高亮态";
+            }
+        } else if (index == 2) {
+            Boolean custom = lifeCustom(cell);
+            if (Boolean.TRUE.equals(custom)) {
+                out = lifePublishFill(cell);
+                source = "视频custom开-selected_iv发布图";
+                if (out == null) {
+                    Pair pair = pairFor(index, cell);
+                    out = pair == null ? null : pair.fill;
+                    source = "视频custom开但发布图取不到退tab_icon高亮态";
+                }
+            } else {
+                Pair pair = pairFor(index, cell);
+                out = pair == null ? null : pair.fill;
+                source = Boolean.FALSE.equals(custom)
+                        ? "视频custom关-tab_icon高亮态(tab_selected_life)"
+                        : "视频custom量不到-tab_icon高亮态(不猜发布图)";
+            }
+        } else {
+            Pair pair = pairFor(index, cell);
+            out = pair == null ? null : pair.fill;
+            source = "tab_icon高亮态";
+        }
+        if (out != null && index >= 0 && index < LAST_FILL.length) {
+            LAST_FILL[index] = out;
+            LAST_FILL_SOURCE[index] = source;
+        }
+        return out;
+    }
+
+    private static Pair pairFor(int index, View cell) {
+        ImageView iv = findImageById(cell, "tab_icon", 0);
+        if (iv == null || iv.getDrawable() == null) {
+            Glass.warnOnce("alipay-pair-noicon-" + index,
+                    "支付宝:格" + index + "两态直取没认到 tab_icon 层"
+                            + "（退通用学图）");
+            return null;
+        }
+        Drawable dr = iv.getDrawable();
+        Pair cached = PAIRS.get(iv);
+        if (cached != null && cached.src == dr) return cached;
+        Pair pair = new Pair();
+        pair.src = dr;
+        try {
+            Drawable.ConstantState cs = dr.getConstantState();
+            if (!dr.isStateful() || cs == null) {
+                Glass.warnOnce("alipay-pair-notstateful-" + index + "-"
+                                + dr.getClass().getName(),
+                        "支付宝:格" + index + " tab_icon drawable="
+                                + dr.getClass().getSimpleName()
+                                + " stateful=" + dr.isStateful()
+                                + " 不是代码拼的selector，两态直取退通用学图");
+                PAIRS.put(iv, pair);
+                return pair;
+            }
+            pair.fill = rasterState(cs, iv,
+                    new int[]{android.R.attr.state_selected});
+            pair.line = rasterState(cs, iv, new int[0]);
+            pair.fillInk = inkBox(pair.fill);
+            pair.lineInk = inkBox(pair.line);
+            if (pair.line == null || pair.lineInk == null) {
+                Glass.warnOnce("alipay-pair-lineblank-" + index,
+                        "支付宝:格" + index + " tab_icon普通态取图="
+                                + size(pair.line) + " 无墨迹，退通用学图");
+                pair.line = null;
+            }
+            if (pair.fill == null || pair.fillInk == null) {
+                Glass.warnOnce("alipay-pair-fillblank-" + index,
+                        "支付宝:格" + index + " tab_icon高亮态取图="
+                                + size(pair.fill) + " 无墨迹，退通用学图");
+                pair.fill = null;
+            } else if (pair.line != null
+                    && visuallySame(pair.line, pair.fill)
+                    && index != 0 && index != 2) {
+                // 首页高亮=普通是原生设计（isHighlightUseNormalIcon），
+                // 首页实心走合成图不走这里；其它格两态同图说明
+                // selector 没翻对，不许同图进实心缓存挡通用学图。
+                Glass.warnOnce("alipay-pair-same-" + index,
+                        "支付宝:格" + index + " tab_icon两态同图 取图="
+                                + size(pair.fill)
+                                + " 实心退通用学图，线框照用直取");
+                pair.fill = null;
+            }
+            if (pair.fill != null) {
+                Glass.logOnce("alipay-fill-" + index + "-"
+                                + System.identityHashCode(dr),
+                        "支付宝:格" + index + "实心直取 tab_icon高亮态 取图="
+                                + size(pair.fill) + " 墨迹框="
+                                + inkText(pair.fillInk) + " 墨迹高占比="
+                                + fracText(inkFrac(pair.fill, pair.fillInk))
+                                + " 显示墨迹高约"
+                                + dpText(24f * inkFrac(pair.fill, pair.fillInk))
+                                + " tab_icon层=" + viewDp(iv));
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("alipay-pair-err-" + index,
+                    "支付宝:格" + index + "两态直取失败 " + t + "（退通用学图）");
+            pair.line = null;
+            pair.fill = null;
+        }
+        PAIRS.put(iv, pair);
+        return pair;
+    }
+
+    private static Bitmap rasterState(Drawable.ConstantState cs,
+            ImageView iv, int[] state) {
+        Drawable copy = cs.newDrawable();
+        if (copy == null) return null;
+        copy = copy.mutate();
+        copy.setState(state);
+        Integer tint = null;
+        try {
+            android.content.res.ColorStateList list = iv.getImageTintList();
+            if (list != null) {
+                int c = list.getColorForState(state, list.getDefaultColor());
+                if ((c >>> 24) != 0) tint = c;
+            }
+        } catch (Throwable ignored) {
+        }
+        return raster(copy, iv, tint);
+    }
+
+    /** drawable 栅格：长边 48dp 像素（显示 24dp 的 2 倍），保宽高比。 */
+    private static Bitmap raster(Drawable dr, View anchor, Integer tint) {
+        try {
+            float density = anchor.getResources()
+                    .getDisplayMetrics().density;
+            int px = Math.max(1, Math.round(48f * density));
+            int w = dr.getIntrinsicWidth();
+            int h = dr.getIntrinsicHeight();
+            if (w <= 0 || h <= 0) { w = px; h = px; }
+            float scale = px / (float) Math.max(w, h);
+            int bw = Math.max(1, Math.round(w * scale));
+            int bh = Math.max(1, Math.round(h * scale));
+            Bitmap bmp = Bitmap.createBitmap(bw, bh,
+                    Bitmap.Config.ARGB_8888);
+            Rect old = new Rect(dr.getBounds());
+            android.graphics.ColorFilter oldFilter = dr.getColorFilter();
+            dr.setBounds(0, 0, bw, bh);
+            if (tint != null) {
+                dr.setColorFilter(tint.intValue(),
+                        android.graphics.PorterDuff.Mode.SRC_IN);
+            }
+            dr.draw(new Canvas(bmp));
+            dr.setBounds(old);
+            dr.setColorFilter(oldFilter);
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------- 首页实心
+
+    private static String homeFillSig;
+    private static Bitmap homeFillCache;
+
+    /**
+     * 首页实心 = selected_fl 合成图（背景+当前 default/箭头/推荐
+     * 层，alpha 照原生当帧），墨迹高归一到其它格落定口径。
+     * 原生首页选中大图标本来比其它格大，山口定五格大小一致，
+     * 按一致口径缩；日志记归一前后占比，嫌小下一轮再调目标。
+     */
+    private static Bitmap homeFill(View cell) {
+        View layout = findViewByIdName(cell, "selected_fl", 0);
+        if (layout == null) {
+            Glass.warnOnce("alipay-home-nolayout",
+                    "支付宝:首页格内没认到 selected_fl 大图标层，实心退通用");
+            return null;
+        }
+        int w = layout.getWidth();
+        int h = layout.getHeight();
+        String sizeSource = "实测";
+        if (w <= 0 || h <= 0) {
+            ViewGroup.LayoutParams lp = layout.getLayoutParams();
+            if (lp != null && lp.width > 0 && lp.height > 0) {
+                w = lp.width;
+                h = lp.height;
+                sizeSource = "布局参数(还没布局)";
+                try {
+                    layout.measure(
+                            View.MeasureSpec.makeMeasureSpec(w,
+                                    View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(h,
+                                    View.MeasureSpec.EXACTLY));
+                    layout.layout(0, 0, w, h);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (w <= 0 || h <= 0) {
+            Glass.warnOnce("alipay-home-nosize",
+                    "支付宝:首页 selected_fl 尺寸量不到 vis="
+                            + layout.getVisibility() + "，实心退通用");
+            return null;
+        }
+        float target = targetFrac(cell);
+        String sig = homeStateSig(cell) + "/" + w + "x" + h + "/"
+                + System.identityHashCode(layout.getBackground()) + "/"
+                + alphaSig(layout, 0) + "/" + Math.round(target * 1000f);
+        if (sig.equals(homeFillSig) && homeFillCache != null
+                && !homeFillCache.isRecycled()) {
+            return homeFillCache;
+        }
+        Bitmap shot = drawViewSized(layout, w, h);
+        Rect ink = inkBox(shot);
+        if (shot == null || ink == null) {
+            Glass.warnOnce("alipay-home-blank-" + sig,
+                    "支付宝:首页 selected_fl 合成图=" + size(shot)
+                            + " 无墨迹，实心退通用");
+            return null;
+        }
+        boolean[] capped = new boolean[1];
+        Bitmap out = normalize(shot, ink, target, cell, capped);
+        homeFillSig = sig;
+        homeFillCache = out;
+        Glass.log("支付宝:首页实心来源=selected_fl合成图 状态="
+                + homeStateText(cell) + " 层=" + viewDp(layout)
+                + "(" + sizeSource + ") 合成取图=" + size(shot)
+                + " 墨迹框=" + inkText(ink) + " 原墨迹高占比="
+                + fracText(inkFrac(shot, ink)) + " 归一目标占比="
+                + fracText(target) + " 显示墨迹高约"
+                + dpText(24f * inkFrac(out, inkBox(out)))
+                + (capped[0] ? "（宽顶格，墨迹高没顶满目标）" : ""));
+        return out;
+    }
+
+    // ---------------------------------------------------------- 视频实心
+
+    private static Drawable publishSrc;
+    private static Bitmap publishCache;
+    private static float publishTarget = -1f;
+
+    private static Bitmap lifePublishFill(View cell) {
         ImageView iv = findImageById(cell, "selected_iv", 0);
         if (iv == null || iv.getDrawable() == null) {
             Glass.warnOnce("alipay-life-fill-miss",
-                    "支付宝:中间格实心直取没取到 selected_iv="
+                    "支付宝:视频custom开但 selected_iv="
                             + (iv == null ? "格内无此层"
-                                    : iv.getWidth() + "x" + iv.getHeight()
-                                            + " vis=" + iv.getVisibility()
+                                    : viewDp(iv) + " vis=" + iv.getVisibility()
                                             + " drawable=无")
-                            + "（退通用学图，下一轮日志判是层没建还是图没设）");
+                            + "，实心退 tab_icon 高亮态");
             return null;
         }
-        Bitmap bmp = captureCached(iv);
-        if (bmp != null) {
-            Glass.logOnce("alipay-life-fill",
-                    "支付宝:中间格实心直取 selected_iv "
-                            + iv.getWidth() + "x" + iv.getHeight()
-                            + " vis=" + iv.getVisibility()
-                            + " drawable=" + iv.getDrawable().getClass().getSimpleName()
-                            + " 取图=" + bmp.getWidth() + "x" + bmp.getHeight()
-                            + "（真发布图，不取 tab_icon selector）");
+        float target = targetFrac(cell);
+        if (publishSrc == iv.getDrawable() && publishCache != null
+                && !publishCache.isRecycled()
+                && Math.abs(publishTarget - target) < 0.001f) {
+            return publishCache;
         }
-        return bmp;
+        Bitmap shot = raster(iv.getDrawable(), iv, null);
+        Rect ink = inkBox(shot);
+        if (shot == null || ink == null) {
+            Glass.warnOnce("alipay-life-publish-blank",
+                    "支付宝:视频发布图取图=" + size(shot)
+                            + " 无墨迹，实心退 tab_icon 高亮态");
+            return null;
+        }
+        boolean[] capped = new boolean[1];
+        Bitmap out = normalize(shot, ink, target, cell, capped);
+        publishSrc = iv.getDrawable();
+        publishCache = out;
+        publishTarget = target;
+        Glass.log("支付宝:视频实心来源=custom开 selected_iv发布图 层="
+                + viewDp(iv) + " vis=" + iv.getVisibility()
+                + " drawable=" + iv.getDrawable().getClass().getSimpleName()
+                + " 本征=" + iv.getDrawable().getIntrinsicWidth() + "x"
+                + iv.getDrawable().getIntrinsicHeight()
+                + " 取图=" + size(shot) + " 墨迹框=" + inkText(ink)
+                + " 原墨迹高占比=" + fracText(inkFrac(shot, ink))
+                + " 归一目标占比=" + fracText(target)
+                + " 显示墨迹高约" + dpText(24f * inkFrac(out, inkBox(out)))
+                + (capped[0]
+                        ? "（发布图太宽顶格，墨迹高没顶满目标；要原生宽高需共用层每格图标宽开关）"
+                        : ""));
+        return out;
     }
 
-    // 支付宝选中动画是 TabIconGifView 动图（官方包
-    // LifeTabWidgetItemView/TabWidgetItemView 的 mGifView，
-    // refreshIconOnGifStart/Stop 切图）：通用轻帧每帧 readCell
-    // 全格收集排序+逐候选栅格，42 帧压在切 tab 动画上
-    // （山口真机 20:19 动画卡；19:33 日志跟随 42 帧变化 11 帧）。
-    // 本家直认图层：可见的 Gif 图层优先，其次可见 selected_iv
-    // （中间格选中态），再 tab_icon；静态图同 drawable+同变换
-    // 返回同一 Bitmap 对象，共用层身份快路不比像素不重推。
+    /**
+     * 视频 custom 发布开关：反射 cell.widgetGroup.
+     * isTabSelectedIconCustom()（官方包 LifeTabWidgetItemView
+     * onTabStateChange/refreshSelectedView 同一判据）；反射不到
+     * 时看选中当刻层显隐；都量不到返回 null 不猜发布图。
+     */
+    private static Boolean lifeCustom(View cell) {
+        try {
+            Object group = fieldValue(cell, "widgetGroup");
+            if (group != null) {
+                Method m = group.getClass()
+                        .getMethod("isTabSelectedIconCustom");
+                Object r = m.invoke(group);
+                if (r instanceof Boolean) return (Boolean) r;
+            }
+        } catch (Throwable ignored) {
+        }
+        ImageView sel = findImageById(cell, "selected_iv", 0);
+        ImageView icon = findImageById(cell, "tab_icon", 0);
+        if (sel != null && icon != null
+                && sel.getVisibility() == View.VISIBLE
+                && icon.getVisibility() != View.VISIBLE) {
+            return Boolean.TRUE;
+        }
+        if (cell.isSelected() && icon != null
+                && icon.getVisibility() == View.VISIBLE) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------- 动态状态跟随
+
+    private static String lastHomeSig;
+    private static Boolean lastCustom;
+    private static final boolean[] RECHECK_PENDING = new boolean[8];
+
+    /**
+     * 首页回顶部/推荐、视频 custom 开关翻转当刻记日志，并延后
+     * 350ms 触发一次补刷：原生箭头 alpha 动画 250ms，文字变化
+     * 触发的那轮刷新抓到的是动画中间帧，动画落定后没有新触发，
+     * 不补刷就停在中间态/旧态。补刷靠同值 setText 走共用层
+     * 已有文字变化钩子，只支付宝格内标签层，文字不变。
+     */
+    private static void watchDynamicState(int index, View cell) {
+        if (index == 0) {
+            String sig = homeStateSig(cell);
+            if (lastHomeSig == null) {
+                lastHomeSig = sig;
+                Glass.log("支付宝:首页图标状态首记 " + homeStateText(cell));
+            } else if (!sig.equals(lastHomeSig)) {
+                Glass.log("支付宝:首页图标切换 " + lastHomeSig + " -> "
+                        + sig + "（" + homeStateText(cell)
+                        + "），350ms后补刷抓落定图");
+                lastHomeSig = sig;
+                scheduleRecheck(index, cell, "首页图标切换落定");
+            }
+        } else if (index == 2) {
+            Boolean custom = lifeCustom(cell);
+            if (custom != null && lastCustom == null) {
+                lastCustom = custom;
+                Glass.log("支付宝:视频实心来源首记 custom=" + custom
+                        + (custom.booleanValue()
+                                ? "（选中显 selected_iv 发布图）"
+                                : "（选中显 tab_icon 高亮图）"));
+            } else if (custom != null && !custom.equals(lastCustom)) {
+                Glass.log("支付宝:视频custom开关翻转 " + lastCustom
+                        + " -> " + custom + "，350ms后补刷换实心来源");
+                lastCustom = custom;
+                scheduleRecheck(index, cell, "视频custom翻转");
+            }
+        }
+    }
+
+    private static void scheduleRecheck(final int index, final View cell,
+            final String why) {
+        if (index < 0 || index >= RECHECK_PENDING.length
+                || RECHECK_PENDING[index]) {
+            return;
+        }
+        RECHECK_PENDING[index] = true;
+        cell.postDelayed(new Runnable() {
+            @Override public void run() {
+                RECHECK_PENDING[index] = false;
+                try {
+                    if (!cell.isAttachedToWindow()) return;
+                    TextView tv = findLabelView(cell, 0);
+                    if (tv != null && tv.getText() != null
+                            && tv.getText().length() > 0) {
+                        tv.setText(tv.getText());
+                        Glass.log("支付宝:格" + index + why
+                                + "补刷已触发（同值setText走文字钩子）");
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, 350L);
+    }
+
+    private static int homeIconState(View cell) {
+        Object v = fieldValue(cell, "currentShowIcon");
+        return v instanceof Number ? ((Number) v).intValue() : -1;
+    }
+
+    private static String homeStateSig(View cell) {
+        Object arrow = fieldValue(cell, "isShowingArrow");
+        TextView tv = findLabelView(cell, 0);
+        return "icon=" + homeIconState(cell) + "/arrow=" + arrow
+                + "/label=" + (tv == null || tv.getText() == null
+                        ? "无" : tv.getText().toString());
+    }
+
+    private static String homeStateText(View cell) {
+        int state = homeIconState(cell);
+        String name = state == 2 ? "回顶部箭头"
+                : state == 3 ? "推荐" : state == 1 ? "首页"
+                : "量不到(currentShowIcon=" + state + ")";
+        return name + " " + homeStateSig(cell);
+    }
+
+    // ---------------------------------------------------------- 动画帧
+
+    private static final class AnimState {
+        int w;
+        int h;
+        float k;
+        float anchorX;
+        float anchorY;
+        float target;
+        int frames;
+    }
+
+    private static final AnimState[] ANIM = new AnimState[8];
+    private static final boolean[] GIF_VISIBLE = new boolean[8];
+
+    /**
+     * 选中动画取 Gif 层当帧，照落定尺寸统一：首帧字形墨迹高
+     * 定固定缩放 k（墨迹高对齐其它格落定占比、墨迹中心对齐
+     * 画布中心），后续帧同变换，原生特效扩散/位移照旧播，
+     * 不逐帧按墨迹重缩放（那会把特效扩散反向压回去）。
+     * Gif 停后返回落定实心同一对象，首尾帧同框同尺寸不跳。
+     */
     @Override public Bitmap animIcon(int index, View cell) {
-        if (cell == null) return null;
+        if (cell == null || index < 0 || index >= ANIM.length) return null;
         View gif = findVisibleGif(cell, 0);
         if (gif != null && gif.getWidth() > 0 && gif.getHeight() > 0) {
-            // TabIconGifView(APMGifView) 帧可能自绘、drawable
-            // 只是占位图：画 View 本身取当帧。空图就退回静态
-            // 图层，不许把空帧推成实心闪没图标。
             Bitmap frame = drawView(gif);
             if (frame != null && hasInk(frame)) {
-                Glass.logOnce("alipay-gif-anim",
-                        "支付宝:选中动画取 Gif 层 "
+                float target = targetFrac(cell);
+                AnimState st = ANIM[index];
+                if (st == null || !GIF_VISIBLE[index]
+                        || st.w != frame.getWidth()
+                        || st.h != frame.getHeight()
+                        || Math.abs(st.target - target) > 0.001f) {
+                    Rect ink = inkBox(frame);
+                    if (ink != null) {
+                        st = new AnimState();
+                        st.w = frame.getWidth();
+                        st.h = frame.getHeight();
+                        st.target = target;
+                        float side = canvasSide(cell);
+                        st.k = target * side / Math.max(1, ink.height());
+                        boolean capped = false;
+                        if (ink.width() * st.k > side) {
+                            st.k = side / Math.max(1, ink.width());
+                            capped = true;
+                        }
+                        st.anchorX = (ink.left + ink.right) / 2f;
+                        st.anchorY = (ink.top + ink.bottom) / 2f;
+                        ANIM[index] = st;
+                        Glass.log("支付宝:格" + index
+                                + "选中动画首帧 Gif层="
                                 + gif.getClass().getSimpleName() + "#"
-                                + idName(gif) + " " + gif.getWidth() + "x"
-                                + gif.getHeight());
-                return frame;
+                                + idName(gif) + " " + viewDp(gif)
+                                + " 帧图=" + size(frame) + " 墨迹框="
+                                + inkText(ink) + " 原墨迹高占比="
+                                + fracText(inkFrac(frame, ink))
+                                + " 对齐落定占比=" + fracText(target)
+                                + " 缩放k=" + String.format("%.3f", st.k)
+                                + " 显示墨迹高约"
+                                + dpText(24f * ink.height() * st.k / side)
+                                + (capped ? "（宽顶格）" : ""));
+                    }
+                }
+                if (st != null) {
+                    st.frames++;
+                    GIF_VISIBLE[index] = true;
+                    return transformFrame(frame, st, cell);
+                }
+            } else {
+                Glass.warnOnce("alipay-gif-blank-" + index,
+                        "支付宝:格" + index + " Gif层可见但当帧无墨迹 层="
+                                + viewDp(gif) + "，退落定实心不闪空");
             }
         }
-        if (index == 2) {
-            ImageView sel = findImageById(cell, "selected_iv", 0);
-            if (sel != null && sel.getVisibility() == View.VISIBLE
-                    && sel.getDrawable() != null) {
-                return captureCached(sel);
-            }
+        if (GIF_VISIBLE[index]) {
+            GIF_VISIBLE[index] = false;
+            AnimState st = ANIM[index];
+            Glass.log("支付宝:格" + index + "选中动画结束 Gif帧="
+                    + (st == null ? 0 : st.frames)
+                    + " 落定实心来源=" + LAST_FILL_SOURCE[index]
+                    + "（同框同墨迹高，不跳尺寸）");
+            ANIM[index] = null;
         }
+        if (LAST_FILL[index] != null && !LAST_FILL[index].isRecycled()) {
+            return LAST_FILL[index];
+        }
+        if (index == 2 && Boolean.TRUE.equals(lifeCustom(cell))) {
+            Bitmap publish = lifePublishFill(cell);
+            if (publish != null) return publish;
+        }
+        Pair pair = pairFor(index, cell);
+        if (pair != null && pair.fill != null) return pair.fill;
         ImageView icon = findImageById(cell, "tab_icon", 0);
         return icon == null ? null : captureCached(icon);
+    }
+
+    private static Bitmap transformFrame(Bitmap frame, AnimState st,
+            View cell) {
+        int side = Math.round(canvasSide(cell));
+        Bitmap out = Bitmap.createBitmap(side, side,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.translate(side / 2f, side / 2f);
+        canvas.scale(st.k, st.k);
+        canvas.translate(-st.anchorX, -st.anchorY);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(frame, 0f, 0f, paint);
+        return out;
+    }
+
+    // ---------------------------------------------------------- 归一口径
+
+    private static float canvasSide(View anchor) {
+        float density = anchor.getResources().getDisplayMetrics().density;
+        return Math.max(1f, Math.round(48f * density));
+    }
+
+    /**
+     * 落定墨迹高目标占比：理财/消息/我的三格高亮态实测中位。
+     * 首页大图标/视频发布图/动画帧都对齐这个占比，五格显示
+     * 墨迹高一致；量不到时兜底 0.75 并记日志。
+     */
+    private static float targetFrac(View cell) {
+        try {
+            View parent = (View) cell.getParent();
+            if (parent instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) parent;
+                float[] fracs = new float[3];
+                int n = 0;
+                int[] idx = {1, 3, 4};
+                for (int i : idx) {
+                    if (i >= group.getChildCount()) continue;
+                    Pair pair = pairFor(i, group.getChildAt(i));
+                    if (pair != null && pair.fill != null
+                            && pair.fillInk != null) {
+                        fracs[n++] = inkFrac(pair.fill, pair.fillInk);
+                    }
+                }
+                if (n > 0) {
+                    java.util.Arrays.sort(fracs, 0, n);
+                    return fracs[n / 2];
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        Glass.logOnce("alipay-target-fallback",
+                "支付宝:落定墨迹高目标量不到其它格，兜底占比0.750");
+        return 0.75f;
+    }
+
+    /**
+     * 归一到方画布：墨迹高=目标占比×画布边，墨迹中心对画布
+     * 中心；墨迹太宽顶格时按宽缩（墨迹高没顶满，capped 记
+     * 日志，取舍见视频发布图日志）。
+     */
+    private static Bitmap normalize(Bitmap src, Rect ink, float target,
+            View anchor, boolean[] capped) {
+        int side = Math.round(canvasSide(anchor));
+        float k = target * side / Math.max(1, ink.height());
+        capped[0] = false;
+        if (ink.width() * k > side) {
+            k = side / (float) Math.max(1, ink.width());
+            capped[0] = true;
+        }
+        Bitmap out = Bitmap.createBitmap(side, side,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.translate(side / 2f, side / 2f);
+        canvas.scale(k, k);
+        canvas.translate(-(ink.left + ink.right) / 2f,
+                -(ink.top + ink.bottom) / 2f);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(src, 0f, 0f, paint);
+        return out;
+    }
+
+    private static float inkFrac(Bitmap bmp, Rect ink) {
+        if (bmp == null || ink == null) return 0f;
+        return ink.height() / (float) Math.max(bmp.getWidth(),
+                bmp.getHeight());
+    }
+
+    private static Rect inkBox(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return null;
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                for (int x = 0; x < w; x++) {
+                    if ((px[row + x] >>> 24) > 40) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < 0) return null;
+            return new Rect(minX, minY, maxX + 1, maxY + 1);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean visuallySame(Bitmap a, Bitmap b) {
+        try {
+            int grid = 24;
+            for (int y = 0; y < grid; y++) {
+                for (int x = 0; x < grid; x++) {
+                    int pa = a.getPixel(
+                            Math.min(a.getWidth() - 1,
+                                    (x * 2 + 1) * a.getWidth() / (grid * 2)),
+                            Math.min(a.getHeight() - 1,
+                                    (y * 2 + 1) * a.getHeight() / (grid * 2)));
+                    int pb = b.getPixel(
+                            Math.min(b.getWidth() - 1,
+                                    (x * 2 + 1) * b.getWidth() / (grid * 2)),
+                            Math.min(b.getHeight() - 1,
+                                    (y * 2 + 1) * b.getHeight() / (grid * 2)));
+                    if (Math.abs((pa >>> 24) - (pb >>> 24)) > 24
+                            || Math.abs(((pa >> 16) & 0xff)
+                                    - ((pb >> 16) & 0xff)) > 24
+                            || Math.abs(((pa >> 8) & 0xff)
+                                    - ((pb >> 8) & 0xff)) > 24
+                            || Math.abs((pa & 0xff) - (pb & 0xff)) > 24) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean hasInk(Bitmap bmp) {
@@ -142,15 +838,21 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         return false;
     }
 
+    // ---------------------------------------------------------- 找层/反射/日志小件
+
     private static ImageView findImageById(View v, String name, int depth) {
+        View found = findViewByIdName(v, name, depth);
+        return found instanceof ImageView ? (ImageView) found : null;
+    }
+
+    private static View findViewByIdName(View v, String name, int depth) {
         if (v == null || depth > 5) return null;
-        if (v instanceof ImageView && name.equals(idName(v))) {
-            return (ImageView) v;
-        }
+        if (name.equals(idName(v))) return v;
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                ImageView found = findImageById(g.getChildAt(i), name, depth + 1);
+                View found = findViewByIdName(g.getChildAt(i), name,
+                        depth + 1);
                 if (found != null) return found;
             }
         }
@@ -174,13 +876,67 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         return null;
     }
 
+    private static TextView findLabelView(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null) {
+                String text = t.toString().trim();
+                if (!text.isEmpty() && !text.matches("[0-9]+\\+?")) {
+                    return (TextView) v;
+                }
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                TextView found = findLabelView(g.getChildAt(i), depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static String alphaSig(View v, int depth) {
+        if (v == null || depth > 3) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(v.getVisibility()).append(':')
+                .append(Math.round(v.getAlpha() * 20f)).append(';');
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                sb.append(alphaSig(g.getChildAt(i), depth + 1));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static Object fieldValue(Object target, String name) {
+        Class<?> cls = target.getClass();
+        while (cls != null) {
+            try {
+                Field f = cls.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (Throwable ignored) {
+                cls = cls.getSuperclass();
+            }
+        }
+        return null;
+    }
+
     private static Bitmap drawView(View v) {
+        return drawViewSized(v, v.getWidth(), v.getHeight());
+    }
+
+    private static Bitmap drawViewSized(View v, int w, int h) {
+        if (w <= 0 || h <= 0) return null;
         try {
-            Bitmap bmp = Bitmap.createBitmap(v.getWidth(), v.getHeight(),
+            Bitmap bmp = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
             float oldAlpha = v.getAlpha();
             v.setAlpha(1f);
-            v.draw(new android.graphics.Canvas(bmp));
+            v.draw(new Canvas(bmp));
             v.setAlpha(oldAlpha);
             return bmp;
         } catch (Throwable t) {
@@ -195,6 +951,30 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static String size(Bitmap bmp) {
+        return bmp == null ? "无图" : bmp.getWidth() + "x" + bmp.getHeight();
+    }
+
+    private static String inkText(Rect ink) {
+        return ink == null ? "无墨迹"
+                : "[" + ink.left + "," + ink.top + "-" + ink.right
+                        + "," + ink.bottom + "]";
+    }
+
+    private static String fracText(float frac) {
+        return String.format("%.3f", frac);
+    }
+
+    private static String dpText(float dp) {
+        return String.format("%.1fdp", dp);
+    }
+
+    private static String viewDp(View v) {
+        float density = v.getResources().getDisplayMetrics().density;
+        return String.format("%.1fx%.1fdp", v.getWidth() / density,
+                v.getHeight() / density);
     }
 
     // 动画帧同图缓存：drawable 身份+选中态+视图变换都没变就
@@ -234,6 +1014,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         }
         return bmp;
     }
+
     private static String hiddenLabel(View v, int depth, boolean parentVisible) {
         if (v == null || depth > 4) return null;
         boolean visible = parentVisible && v.getVisibility() == View.VISIBLE;
@@ -256,6 +1037,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         }
         return null;
     }
+
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "ZFB"; }
     @Override public String desc() { return "底部五格"; }

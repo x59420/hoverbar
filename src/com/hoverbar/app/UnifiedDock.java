@@ -188,6 +188,19 @@ public final class UnifiedDock {
          * 层同口径，半程只剩一张混色图。默认关，其它家不变。
          */
         default boolean complementaryCrossfade() { return false; }
+        // 胶囊透镜折射取样层图标/文字（默认开，Kyant 原样）；
+        // 丝目/陌陌两态同轮廓亮色，折射复制就是山口说的重影，
+        // 只这两家关，胶囊只折射宿主背景、图标只画主层一遍。
+        default boolean capsuleRefractsSampledContent() { return true; }
+        // 实心按胶囊覆盖区域裁剪露出（默认关）：默认画法实心
+        // alpha=覆盖比例整格渐变，山口 2026-12-28 微信/闲鱼
+        // 真机说渐变不对，正确是胶囊盖多少露多少。开了的家
+        // 主层实心 alpha=1、只画胶囊盖住的那截，线框打底。
+        default boolean fillRevealByCapsuleClip() { return false; }
+        // 本家实心图是动态状态图（支付宝首页回顶部/视频 custom
+        // 翻转）：默认关，只支付宝格0/格2开，每轮刷新重问本家
+        // 实心并替换缓存，返回 null 保留旧图。
+        default boolean dynamicFillIcon(int index) { return false; }
         /**
          * 本家选中态是 SVGA 动画末帧、翻 selected 不动帧（陌陌
          * 2026-12-27 20:06 山口真机：拖动没高亮、点一下就有了；
@@ -233,7 +246,7 @@ public final class UnifiedDock {
          * 本家线框图直取（微信 TabIconView 字段 e、京东
          * defaultDrawable.bitmap）：两态同尺寸同对齐，通用裁格
          * 线框和本家实心尺寸对不上时拖动会跳。null=用通用取图。
-         * 只微信/京东实现，其它家不变。
+         * 微信/京东/QQ/先锋/陌陌实现，其它家不变。
          */
         default Bitmap lineIconOverride(int index, int count, View cell) {
             return null;
@@ -245,7 +258,7 @@ public final class UnifiedDock {
          * 认错层的图学进实心缓存时，fillIconOverride 只在缓存空
          * 时被问就永远轮不到。开了的家在通用学图前先问本家直取，
          * 缓存来源不是本家实心图/选中捕获/本家覆盖图时也替换。
-         * 默认关，只闲鱼/支付宝/京东开，其它家不变。
+         * 默认关，闲鱼/支付宝/京东/陌陌开，其它家不变。
          */
         default boolean fillIconOverrideFirst() { return false; }
         /**
@@ -254,7 +267,7 @@ public final class UnifiedDock {
          * 带变）。默认动画跟随每帧把中间帧写进 fillIconCache，
          * 拖动停跟随后胶囊用的还是中间帧。开了的家动画帧只推
          * 画面不进缓存，拖动开始把画面实心换回落定图，松手
-         * 照旧跟随动画、结束全量对账。默认关，只闲鱼/支付宝开。
+         * 照旧跟随动画、结束全量对账。默认关，闲鱼/支付宝/QQ/陌陌开。
          */
         default boolean animFrameNoFillCache() { return false; }
         /**
@@ -265,6 +278,11 @@ public final class UnifiedDock {
          * 只改本家显示尺寸，日志记显示尺寸。
          */
         default float iconDisplayDp() { return 24f; }
+        // 每格显示框（默认同整家）：闲鱼中间卖闲置原生
+        // 82x72dp，24dp 框里太小，只闲鱼格2 定 46dp。
+        default float iconDisplayDp(int index, int count) {
+            return iconDisplayDp();
+        }
         /** 选中格变化后回调（切页复查底色等本家机制）；默认什么都不做。 */
         default void onSelectedChanged(View bar, ViewGroup decor, int selected) {}
         /** Dock 拆除前回调（还原本家改过的层）；默认什么都不做。 */
@@ -3111,7 +3129,7 @@ public final class UnifiedDock {
                     h.fillIconCache[i] = null;
                     h.fillSourceCache[i] = null;
                 }
-                // 本家线框直取（只微信/京东实现）：先于通用取图
+                // 本家线框直取（微信/京东/QQ/先锋/陌陌实现）：先于通用取图
                 // 进缓存，wantLine 随之为假，通用裁格线框不再
                 // 学进来和本家实心尺寸打架。取不到保留旧缓存。
                 boolean lineOverridden = false;
@@ -3129,17 +3147,18 @@ public final class UnifiedDock {
                         lineOverridden = true;
                     }
                 }
-                // 本家实心直取优先（只闲鱼/支付宝/京东开）：通用
+                // 本家实心直取优先（闲鱼/支付宝/京东/陌陌开）：通用
                 // 探针/selector 已把假图或认错层的图占进缓存时
                 // 也替换，wantFill 随之为假，通用学图不再跑。
-                if (spec != null && spec.fillIconOverrideFirst()
+                if (spec != null && (spec.dynamicFillIcon(i)
+                        || (spec.fillIconOverrideFirst()
                         && (h.fillIconCache[i] == null
                                 || (!"本家实心图".equals(
                                         h.fillSourceCache[i])
                                         && !"选中捕获".equals(
                                                 h.fillSourceCache[i])
                                         && !"本家覆盖图".equals(
-                                                h.fillSourceCache[i])))) {
+                                                h.fillSourceCache[i])))))) {
                     Bitmap fillFirst = spec.fillIconOverride(i,
                             cells.size(), cells.get(i));
                     if (fillFirst != null && bitmapHasInk(fillFirst)) {
@@ -3474,8 +3493,18 @@ public final class UnifiedDock {
         h.layer.setTabKeepLineColors(keepColor);
         h.layer.setComplementaryCrossfade(
                 spec != null && spec.complementaryCrossfade());
+        h.layer.setCapsuleRefractsSampledContent(
+                spec == null || spec.capsuleRefractsSampledContent());
+        h.layer.setFillRevealByCapsuleClip(
+                spec != null && spec.fillRevealByCapsuleClip());
         h.layer.setIconDisplayDp(
                 spec != null ? spec.iconDisplayDp() : 24f);
+        float[] iconDps = new float[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            iconDps[i] = spec != null
+                    ? spec.iconDisplayDp(i, labels.length) : 24f;
+        }
+        h.layer.setIconDisplayDps(iconDps);
         h.layer.setBadges(badges);
         h.layer.setBadgeTexts(badgeTexts);
         h.layer.setBadgeImages(badgeImages);
