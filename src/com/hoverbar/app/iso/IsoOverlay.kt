@@ -413,9 +413,9 @@ class IsoOverlay private constructor(
     /** 未选中保留原色标记：方式2 翻色跳过这些格。 */
     private var keepLineFlags by mutableStateOf<List<Boolean>>(emptyList())
     /** 两态同轮廓只换颜色（丝目）：拖动互补交叉淡化去重影。 */
-    private var complementaryCrossfade by mutableStateOf(false)
+    private var crossfadeState by mutableStateOf(false)
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
-    private var iconDisplayDp by mutableStateOf(ICON_DP)
+    private var iconDpState by mutableStateOf(ICON_DP)
     /** 未选中图标原位图（翻色在组合时按当前深浅派生，不改原图）。 */
     private var iconBitmaps by mutableStateOf<List<Bitmap?>>(emptyList())
     /** 选中（实心）标签指定色；0=跟实心图标主色。 */
@@ -511,8 +511,8 @@ class IsoOverlay private constructor(
                     iconInks = iconInks,
                     fillInks = fillInks,
                     keepLineFlags = keepLineFlags,
-                    complementaryCrossfade = complementaryCrossfade,
-                    iconDisplayDp = iconDisplayDp,
+                    complementaryCrossfade = crossfadeState,
+                    iconDisplayDp = iconDpState,
                     iconBitmaps = iconBitmaps,
                     selectedLabelColor = selectedLabelColorState,
                     unselectedLabelColor = unselectedLabelColorState,
@@ -644,8 +644,8 @@ class IsoOverlay private constructor(
     /** 两态同轮廓只换颜色（丝目）：线框随胶囊比例退、实心随比例进。 */
     fun setComplementaryCrossfade(enabled: Boolean) {
         if (disposed) return
-        if (complementaryCrossfade != enabled) {
-            complementaryCrossfade = enabled
+        if (crossfadeState != enabled) {
+            crossfadeState = enabled
             log("两态互补交叉淡化=" + if (enabled) "开" else "关")
         }
     }
@@ -653,8 +653,8 @@ class IsoOverlay private constructor(
     /** 本家图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
     fun setIconDisplayDp(dp: Float) {
         if (disposed || dp <= 0f) return
-        if (iconDisplayDp != dp) {
-            iconDisplayDp = dp
+        if (iconDpState != dp) {
+            iconDpState = dp
             log("图标显示尺寸=" + dp + "dp")
         }
     }
