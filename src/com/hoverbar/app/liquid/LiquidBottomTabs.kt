@@ -355,7 +355,8 @@ fun LiquidBottomTabs(
                                 String.format("%.1f", viewConfiguration.touchSlop) + "px"
                             )
                             lastNearest = indexAt(selectionX)
-                            onDragLog("长按拖动高亮跟手落点格=" + lastNearest)
+                            onDragLog("长按拖动高亮跟手落点格=" + lastNearest +
+                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value))
                         }
                         change.consume()
                         val chipLeft = (logicalX(change.position.x) - grabOffset)
@@ -370,7 +371,8 @@ fun LiquidBottomTabs(
                         val nearest = indexAt(selectionX)
                         if (nearest != lastNearest) {
                             lastNearest = nearest
-                            onDragLog("长按拖动高亮跟手落点格=" + nearest)
+                            onDragLog("长按拖动高亮跟手落点格=" + nearest +
+                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value))
                         }
                     }
                 } catch (e: CancellationException) {
@@ -396,7 +398,8 @@ fun LiquidBottomTabs(
                     dampedDragAnimation.updateValue(targetIndex.toFloat())
                     onDragLog(
                         "长按拖动高亮跟手松手切页 落点格=" + targetIndex +
-                        " 原选中格=" + startIndex
+                        " 原选中格=" + startIndex +
+                        " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value)
                     )
                     // 松手走原生格点击同一回调。
                     onSelectedUpdated(targetIndex)

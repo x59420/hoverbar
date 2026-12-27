@@ -265,7 +265,17 @@ public final class UnifiedDock {
         int[] lastLabelColors;
         int lastDark = -1;
         int lastPushedSelected = -1;
-        long dragFreezeUntilMs;
+        // 线框/实心两态图标分开记（同 Muse 两套官方图口径）：只喂
+        // 当前态一张图时，胶囊拖到别格实心版还是那格未选中图，
+        // 高亮图标不变、等刷新才跳，就是慢一拍。两态都学到后，
+        // 胶囊盖住多少实心版就显多少，不等宿主刷新。
+        Bitmap[] lineIconCache;
+        Bitmap[] fillIconCache;
+        Bitmap[] lastFills;
+        int iconCacheDark = -1;
+        int animFollowGen;
+        int animFollowFrames;
+        int animIconChangedFrames;
         int optimisticSelected = -1;
         long optimisticUntilMs;
         long delayedRefreshAtMs;
@@ -833,22 +843,20 @@ public final class UnifiedDock {
             layer.view().bringToFront();
             layer.setOnDraggingChanged(dragging -> {
                 boolean nowDragging = Boolean.TRUE.equals(dragging);
-                    // 按下瞬间就冻结并作废按下前已排队的刷新；松手回调
-                    // 在切页回调之前先到（LiquidBottomTabs finally 先
-                    // notifyDragging(false) 再 onSelected），所以松手后
-                    // 还要继续冻结一段，补刷延后到高亮动画走完再做，
-                    // 不许松手当帧/下一帧就 setTabs 抢动画。
-                    h.dragging = nowDragging;
-                    h.refreshGen++;
-                    h.delayedRefreshAtMs = 0L;
-                    h.refreshPending = true;
-                    if (nowDragging) {
-                        h.dragFreezeUntilMs = Long.MAX_VALUE;
-                    } else {
-                        h.dragFreezeUntilMs =
-                                SystemClock.uptimeMillis() + DRAG_RELEASE_FREEZE_MS;
-                        scheduleDelayedRefresh(h, DRAG_RELEASE_FREEZE_MS);
-                    }
+                // 只在手指按下期间冻结宿主数据刷新（胶囊靠已喂好的
+                // 两态图自己跟手，不等刷新）；松手当帧解冻并逐帧
+                // 跟随选中动画。旧版松手再冻 520ms，选中态和原生
+                // 动画帧全被挡在外面，画面慢一拍、动画不播
+                // （2026-12-27 山口真机，Muse 没这层冻结所以正常）。
+                h.dragging = nowDragging;
+                h.refreshGen++;
+                h.delayedRefreshAtMs = 0L;
+                h.refreshPending = true;
+                if (nowDragging) {
+                    h.animFollowGen++;
+                } else {
+                    followSelectionAnimation(h, ANIM_FOLLOW_FRAMES);
+                }
             });
         } catch (Throwable t) {
             Glass.warn(spec.label() + ":玻璃层挂不上窗口，保留原生栏 " + t);
@@ -2467,6 +2475,17 @@ public final class UnifiedDock {
                 // 确认窗口内不许把高亮推回旧格（同 Muse 点格确认窗口）。
                 // 发布格弹出型不切 tab，乐观选中会污染原选中，不记。
                 noteOptimisticSelected(h, index);
+                // 点格当帧把选中推到画面层（同 Muse applySelected
+                // 立即 pushTabs）：不等宿主刷新、不等补刷，高亮和
+                // 胶囊同一帧过去。旧版只记乐观选中不推画面，选中
+                // 要等 520ms 后刷新才动，就是慢一拍。
+                if (h.layer != null) {
+                    h.layer.setSelectedOnly(index);
+                    h.lastPushedSelected = index;
+                    Glass.log(spec.label() + ":点格当帧推选中高亮 格=" + index
+                            + " 实心图=" + (fillKnown(h, index)
+                                    ? "已学到" : "未学到(暂用当前图，刷新后学)"));
+                }
             }
             View target = spec != null ? spec.clickTarget(index, h.bar, cell) : null;
             if (target == null) target = cell;
@@ -2506,10 +2525,12 @@ public final class UnifiedDock {
                 // 点格本身不收圆，上滑方向信号到了才收圆。
                 syncVisibility(h);
             }
-            // 不逐帧取选中动画：松手/点格后只延后补刷一次，
-            // 取宿主选中动画落定后的最终图标两态。
+            // 点格/松手后逐帧跟随原生选中动画（弹跳那类）：动画
+            // 帧当帧取当帧推，落定后最后一帧就是最终两态。
+            // 旧版延后 520ms 只补刷一次，动画早播完了，画面上
+            // 只剩静态图（2026-12-27 山口：有动画的图标没动画了）。
             h.refreshPending = true;
-            scheduleDelayedRefresh(h, DRAG_RELEASE_FREEZE_MS);
+            followSelectionAnimation(h, ANIM_FOLLOW_FRAMES);
             if (spec != null && !popup) {
                 spec.onSelectedChanged(h.bar, h.decor, index);
             }
@@ -2521,14 +2542,16 @@ public final class UnifiedDock {
 
     // ------------------------------------------------------------------ 刷新
 
-    // 松手后冻结补刷的毫秒数（高亮弹簧动画走完再补刷一次）。
-    private static final long DRAG_RELEASE_FREEZE_MS = 520L;
+    // 点格/松手后逐帧跟随原生选中动画的帧数（约 700ms，盖住
+    // 弹跳类动画全程；手指还按着时不跟随，松手才开始）。
+    private static final int ANIM_FOLLOW_FRAMES = 42;
     // 点格目标确认窗口，窗口内宿主旧选中不许推回高亮。
     private static final long OPTIMISTIC_SELECTED_MS = 900L;
 
-    private static boolean refreshFrozen(Holder h) {
-        return h.dragging
-                || SystemClock.uptimeMillis() < h.dragFreezeUntilMs;
+    private static boolean fillKnown(Holder h, int index) {
+        return h.fillIconCache != null && index >= 0
+                && index < h.fillIconCache.length
+                && h.fillIconCache[index] != null;
     }
 
     private static void noteOptimisticSelected(Holder h, int index) {
@@ -2538,18 +2561,18 @@ public final class UnifiedDock {
         h.selected = index;
     }
 
-    /** 延后补刷：只排一次，新的排队作废旧的。 */
+    /**
+     * 延后补刷（只剩确认窗口对账用）：保留最早的截止，不许后来的
+     * 排队把截止往后推。旧版每次排队都以当前时刻加 520ms 重算、
+     * 还作废上一条，宿主钩子连环触发就把补刷一推再推，日志里
+     * QQ 点格到切格记录隔了约 2 秒，就是这么慢一拍的。
+     */
     private static void scheduleDelayedRefresh(Holder h, long delayMs) {
         if (!h.live || h.layer == null) return;
         long now = SystemClock.uptimeMillis();
-        long wait = Math.max(delayMs, h.dragFreezeUntilMs == Long.MAX_VALUE
-                ? delayMs : h.dragFreezeUntilMs - now);
-        if (wait < 0L) wait = 0L;
-        long targetAt = now + wait;
-        // 冻结期内宿主钩子连环触发只保留最晚那一次补刷，
-        // 不连环 postDelayed 堆主线程。
-        if (h.delayedRefreshAtMs >= targetAt - 20L
-                && h.delayedRefreshAtMs > now) return;
+        long targetAt = now + Math.max(0L, delayMs);
+        if (h.delayedRefreshAtMs > now
+                && h.delayedRefreshAtMs <= targetAt) return;
         h.delayedRefreshAtMs = targetAt;
         int gen = ++h.refreshGen;
         h.layer.view().postDelayed(() -> {
@@ -2561,18 +2584,15 @@ public final class UnifiedDock {
             }
             h.refreshPending = false;
             refresh(h);
-        }, wait);
+        }, Math.max(0L, targetAt - now));
     }
 
     private static void refreshSoon(Holder h) {
         if (!h.live || h.layer == null) return;
-        if (refreshFrozen(h)) {
-            // 按下/拖动/松手冻结期：只记待补刷，不排下一帧刷新抢手势；
-            // 松手回调会统一延后补刷一次。
+        if (h.dragging) {
+            // 手指按着拖动期间不推宿主数据，胶囊靠已喂好的两态图
+            // 跟手；松手回调逐帧跟随补上，不丢选中/角标。
             h.refreshPending = true;
-            if (!h.dragging) {
-                scheduleDelayedRefresh(h, DRAG_RELEASE_FREEZE_MS);
-            }
             return;
         }
         int gen = ++h.refreshGen;
@@ -2581,11 +2601,50 @@ public final class UnifiedDock {
         });
     }
 
-    /** 切格后延后补刷一次最终态，不逐帧推选中动画中间帧抢拖动。 */
+    /** 切格后逐帧跟随原生选中动画，帧数由调用方给。 */
     private static void refreshFrames(Holder h, int frames) {
+        followSelectionAnimation(h, frames);
+    }
+
+    /**
+     * 逐帧取原生格子并推送：选中动画（弹跳/缩放/动画 drawable）
+     * 每一帧的图标当帧进 Dock，画面上就播得出来。只在点格/松手
+     * 后有界帧数内跑，手指按下拖动时停；图标像素没变的帧
+     * pushTabsStable 不重推，不白重组。跟随结束记一笔画面证据：
+     * 跟了多少帧、图标真变了多少帧——变帧为 0 就是这家原生没
+     * 动画或动画没取到，日志直接分清，不许只记手势就报跟手。
+     */
+    private static void followSelectionAnimation(Holder h, int frames) {
         if (!h.live || h.layer == null || frames <= 0) return;
-        h.refreshPending = true;
-        scheduleDelayedRefresh(h, DRAG_RELEASE_FREEZE_MS);
+        int gen = ++h.animFollowGen;
+        h.animFollowFrames = 0;
+        // -1 起步：第一帧的选中态翻图不算动画帧，后面逐帧变的才算。
+        h.animIconChangedFrames = -1;
+        followSelectionFrame(h, gen, frames);
+    }
+
+    private static void followSelectionFrame(Holder h, int gen, int left) {
+        if (!h.live || h.layer == null || gen != h.animFollowGen) return;
+        h.layer.view().postOnAnimation(() -> {
+            if (!h.live || gen != h.animFollowGen) return;
+            if (h.dragging) {
+                h.refreshPending = true;
+                return;
+            }
+            h.refreshPending = false;
+            refresh(h);
+            h.animFollowFrames++;
+            if (left > 1) {
+                followSelectionFrame(h, gen, left - 1);
+            } else {
+                Glass.log(spec.label() + ":选中动画跟随结束 选中格=" + h.selected
+                        + " 跟随帧=" + h.animFollowFrames
+                        + " 图标变化帧=" + Math.max(0, h.animIconChangedFrames)
+                        + (h.animIconChangedFrames > 0
+                                ? "（动画帧已逐帧推到画面）"
+                                : "（图标像素没变：原生无动画或动画没取到）"));
+            }
+        });
     }
 
     /**
@@ -2594,17 +2653,10 @@ public final class UnifiedDock {
      */
     private static void refresh(Holder h) {
         if (!h.live || h.layer == null || !(h.bar instanceof ViewGroup)) return;
-        // 拖动中不推格子：setTabs 新图标列表触发重组，宿主刷新频繁
-        // 时手势被打断、高亮不跟手（Muse 不频繁刷新所以能拖）。
-        // 拖动结束由拖动回调补刷一次，选中/角标不丢。
+        // 手指按着拖动期间不推宿主数据：胶囊靠已喂好的两态图
+        // 跟手。松手当帧解冻逐帧跟随，不再有松手后冻结期。
         if (h.dragging) {
             h.refreshPending = true;
-            return;
-        }
-        if (refreshFrozen(h)) {
-            // 松手后冻结期内的刷新一律延后，不抢高亮落点动画。
-            h.refreshPending = true;
-            scheduleDelayedRefresh(h, DRAG_RELEASE_FREEZE_MS);
             return;
         }
         try {
@@ -2619,14 +2671,18 @@ public final class UnifiedDock {
             int selected = h.selected;
             // 本家实测选中优先（腾讯先锋格子从不 setSelected，扫描永远扫不到，
             // 高亮就停在旧格——2026-12-26 用户真机：高亮没跟着走）。
+            // nativeSelected 是宿主实测选中，-1=量不到；两态图标
+            // 缓存只认它学，乐观选中（点格先行）不许污染缓存。
+            int nativeSelected = -1;
             int measured = spec != null ? spec.selectedIndex(bar, cells) : -1;
             if (measured >= 0 && measured < cells.size()) {
-                selected = measured;
+                nativeSelected = measured;
             } else {
                 for (int i = 0; i < cells.size(); i++) {
-                    if (cells.get(i).isSelected()) { selected = i; break; }
+                    if (cells.get(i).isSelected()) { nativeSelected = i; break; }
                 }
             }
+            if (nativeSelected >= 0) selected = nativeSelected;
             if (selected < 0 || selected >= cells.size()) selected = 0;
             if (true && h.optimisticSelected >= 0
                     && h.optimisticSelected < cells.size()
@@ -2661,6 +2717,18 @@ public final class UnifiedDock {
 
             String[] labels = new String[cells.size()];
             Bitmap[] icons = new Bitmap[cells.size()];
+            Bitmap[] fills = new Bitmap[cells.size()];
+            // 两态缓存按格数建；深浅切换后旧图颜色不对，整表重学。
+            boolean darkNow = (h.act.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            if (h.lineIconCache == null
+                    || h.lineIconCache.length != cells.size()
+                    || h.iconCacheDark != (darkNow ? 1 : 0)) {
+                h.lineIconCache = new Bitmap[cells.size()];
+                h.fillIconCache = new Bitmap[cells.size()];
+                h.iconCacheDark = darkNow ? 1 : 0;
+            }
             int[] badges = new int[cells.size()];
             String[] badgeTexts = new String[cells.size()];
             Bitmap[] badgeImages = new Bitmap[cells.size()];
@@ -2690,10 +2758,29 @@ public final class UnifiedDock {
                     }
                 }
                 icons[i] = info.icon;
+                boolean overridden = false;
                 if (spec != null) {
                     Bitmap override = spec.iconOverride(i, cells.size(), cells.get(i));
-                    if (override != null) icons[i] = override;
+                    if (override != null) { icons[i] = override; overridden = true; }
                 }
+                // 两态分开学：selector 能直接取到的选中态图先学；
+                // 当前捕获按宿主实测选中归线框或实心；头像类
+                // override 两态同图。喂给 Dock 的线框/实心各用
+                // 自己那张，没学到的暂用当前图（日志写明未学到）。
+                if (info.fillIcon != null) h.fillIconCache[i] = info.fillIcon;
+                if (info.lineIcon != null) h.lineIconCache[i] = info.lineIcon;
+                if (icons[i] != null) {
+                    if (overridden) {
+                        h.lineIconCache[i] = icons[i];
+                        h.fillIconCache[i] = icons[i];
+                    } else if (nativeSelected >= 0) {
+                        if (i == nativeSelected) h.fillIconCache[i] = icons[i];
+                        else h.lineIconCache[i] = icons[i];
+                    }
+                }
+                if (h.lineIconCache[i] != null) icons[i] = h.lineIconCache[i];
+                fills[i] = h.fillIconCache[i] != null
+                        ? h.fillIconCache[i] : icons[i];
                 badges[i] = info.badge;
                 badgeTexts[i] = info.badgeText;
                 badgeImages[i] = info.badgeImage;
@@ -2725,7 +2812,7 @@ public final class UnifiedDock {
                 Glass.log(spec.label() + (first ? ":认栏当刻 " : ":切格/角标变化当刻 ")
                         + cellLogText);
             }
-            pushTabsStable(h, labels, icons, badges, badgeTexts,
+            pushTabsStable(h, labels, icons, fills, badges, badgeTexts,
                     badgeImages, keepColor, labelColors, selected);
         } catch (Throwable t) {
             Glass.warnOnce("unified-refresh-" + spec.pkg(),
@@ -2740,7 +2827,7 @@ public final class UnifiedDock {
      * 只有选中变时只同步选中格，不重推整条列表。
      */
     private static void pushTabsStable(Holder h, String[] labels,
-            Bitmap[] icons, int[] badges, String[] badgeTexts,
+            Bitmap[] icons, Bitmap[] fills, int[] badges, String[] badgeTexts,
             Bitmap[] badgeImages,
             boolean[] keepColor, int[] labelColors, int selected) {
         boolean iconsChanged = h.lastIcons == null
@@ -2755,11 +2842,26 @@ public final class UnifiedDock {
                 iconsChanged = true;
             }
         }
+        // 实心版单独比对：选中动画帧只变实心图，线框没变也要推，
+        // 不然动画帧被「数据没变不推」挡掉。
+        boolean fillsChanged = h.lastFills == null
+                || h.lastFills.length != fills.length;
+        for (int i = 0; i < fills.length; i++) {
+            Bitmap old = h.lastFills != null && i < h.lastFills.length
+                    ? h.lastFills[i] : null;
+            if (old == null && fills[i] == null) continue;
+            if (old != null && fills[i] != null && sameBitmap(old, fills[i])) {
+                fills[i] = old;
+            } else {
+                fillsChanged = true;
+            }
+        }
+        if (iconsChanged || fillsChanged) h.animIconChangedFrames++;
         boolean dark = (h.act.getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         int darkValue = dark ? 1 : 0;
-        boolean dataChanged = !h.layer.hasDrawn() || iconsChanged
+        boolean dataChanged = !h.layer.hasDrawn() || iconsChanged || fillsChanged
                 || !java.util.Arrays.equals(labels, h.lastLabels)
                 || !java.util.Arrays.equals(badges, h.lastBadges)
                 || !java.util.Arrays.equals(badgeTexts, h.lastBadgeTexts)
@@ -2768,6 +2870,7 @@ public final class UnifiedDock {
                 || darkValue != h.lastDark;
         boolean selectedChanged = selected != h.lastPushedSelected;
         h.lastIcons = icons;
+        h.lastFills = fills;
         if (!dataChanged && !selectedChanged) {
             // 预期内的优化路径，不是警告：0.2.193 日志每家一条 W
             // 「数据没变不推Dock」是假警告，把真警告淹了。降 I 级、
@@ -2784,7 +2887,9 @@ public final class UnifiedDock {
         }
         h.layer.setTabs(labels, icons, selected);
         pushLabelColors(h, labelColors);
-        h.layer.setTabFills(icons);
+        // 实心版喂真选中态图，不再把线框图同一张喂两遍
+        // （旧版 setTabFills(icons)：胶囊拖过去图标不变样）。
+        h.layer.setTabFills(fills);
         h.layer.setTabKeepLineColors(keepColor);
         h.layer.setBadges(badges);
         h.layer.setBadgeTexts(badgeTexts);
@@ -2836,8 +2941,12 @@ public final class UnifiedDock {
         if (h == null || !h.live) return;
         if (index >= 0) {
             noteOptimisticSelected(h, index);
+            if (h.layer != null) {
+                h.layer.setSelectedOnly(index);
+                h.lastPushedSelected = index;
+            }
         }
-        // refreshFrames 内部延后补刷一次，不逐帧推。
+        // 逐帧跟随选中动画，不延后补刷。
         refreshFrames(h, 36);
         if (spec != null) spec.onSelectedChanged(h.bar, h.decor, h.selected);
     }
@@ -2845,6 +2954,10 @@ public final class UnifiedDock {
     private static final class CellInfo {
         String label = "";
         Bitmap icon;
+        // selector 直接取到的线框/实心两态（取不到为 null，
+        // 靠选中/未选中时分别捕获学，见两态缓存）。
+        Bitmap lineIcon;
+        Bitmap fillIcon;
         String iconSource = "无";
         int badge;
         String badgeText;
@@ -2904,8 +3017,12 @@ public final class UnifiedDock {
             if (area > bestArea) { bestArea = area; best = iv; }
         }
         if (best != null) {
-            info.icon = drawableBitmap(best.getDrawable(), (int) (48 * d));
+            info.icon = imageViewIconBitmap(best, (int) (48 * d));
             info.iconSource = viewName(best);
+            info.lineIcon = drawableStateBitmap(best.getDrawable(),
+                    false, (int) (48 * d), info.icon);
+            info.fillIcon = drawableStateBitmap(best.getDrawable(),
+                    true, (int) (48 * d), info.icon);
         }
         if (info.icon == null) {
             // 丝目格子只有 TextView，图标是文字的复合图（drawableTop），没有 ImageView。
@@ -2920,6 +3037,10 @@ public final class UnifiedDock {
                     info.icon = drawableBitmap(top, (int) (48 * d));
                     if (info.icon != null) {
                         info.iconSource = "复合图 " + viewName(tv);
+                        info.lineIcon = drawableStateBitmap(top,
+                                false, (int) (48 * d), info.icon);
+                        info.fillIcon = drawableStateBitmap(top,
+                                true, (int) (48 * d), info.icon);
                         break;
                     }
                 }
@@ -3065,6 +3186,77 @@ public final class UnifiedDock {
             dr.setBounds(0, 0, bw, bh);
             dr.draw(new Canvas(bmp));
             dr.setBounds(old);
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 图标 ImageView 当帧捕获：带上视图自己的缩放/位移/透明，
+     * 原生弹跳动画（ViewPropertyAnimator 缩放那类）逐帧取图时
+     * 动画帧才进 Dock；只画 drawable 本体永远是静态图。
+     * 动画 drawable（Lottie/AnimatedVector）draw 的就是当前帧，
+     * 逐帧跟随同样播得出来。静止时变换为恒等，与旧取图一致。
+     */
+    private static Bitmap imageViewIconBitmap(ImageView iv, int px) {
+        Drawable dr = iv.getDrawable();
+        if (dr == null) return null;
+        float sx = iv.getScaleX();
+        float sy = iv.getScaleY();
+        float tx = iv.getTranslationX();
+        float ty = iv.getTranslationY();
+        float alpha = iv.getAlpha();
+        if (sx == 1f && sy == 1f && tx == 0f && ty == 0f && alpha == 1f) {
+            return drawableBitmap(dr, px);
+        }
+        try {
+            int w = dr.getIntrinsicWidth();
+            int hgt = dr.getIntrinsicHeight();
+            if (w <= 0 || hgt <= 0) { w = px; hgt = px; }
+            float scale = Math.min(1f, px / (float) Math.max(w, hgt));
+            int bw = Math.max(1, Math.round(w * scale));
+            int bh = Math.max(1, Math.round(hgt * scale));
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.translate(bw / 2f + tx * scale, bh / 2f + ty * scale);
+            canvas.scale(sx, sy);
+            canvas.translate(-bw / 2f, -bh / 2f);
+            Rect old = new Rect(dr.getBounds());
+            int oldAlpha = dr.getAlpha();
+            dr.setBounds(0, 0, bw, bh);
+            dr.setAlpha(Math.round(255f * Math.max(0f, Math.min(1f, alpha))));
+            dr.draw(canvas);
+            dr.setBounds(old);
+            dr.setAlpha(oldAlpha);
+            return bmp;
+        } catch (Throwable t) {
+            return drawableBitmap(dr, px);
+        }
+    }
+
+    /**
+     * selector 图标直接取某一态：复制 drawable 切状态画，不动
+     * 原生那份。取到的图和当前图像素相同说明这态没单独图，
+     * 返回 null 靠选中/未选中分别捕获学，不假装学到了。
+     */
+    private static Bitmap drawableStateBitmap(Drawable dr, boolean selected,
+            int px, Bitmap current) {
+        try {
+            if (dr == null || !dr.isStateful()) return null;
+            Drawable.ConstantState cs = dr.getConstantState();
+            if (cs == null) return null;
+            Drawable copy = cs.newDrawable();
+            if (copy == null) return null;
+            copy = copy.mutate();
+            copy.setState(selected
+                    ? new int[]{android.R.attr.state_selected,
+                            android.R.attr.state_checked,
+                            android.R.attr.state_enabled}
+                    : new int[]{android.R.attr.state_enabled});
+            Bitmap bmp = drawableBitmap(copy, px);
+            if (bmp == null) return null;
+            if (current != null && sameBitmap(bmp, current)) return null;
             return bmp;
         } catch (Throwable t) {
             return null;

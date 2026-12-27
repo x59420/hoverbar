@@ -566,14 +566,23 @@ class IsoOverlay private constructor(
         }
         lastIconBitmaps = iconArray.copyOf()
         iconBitmaps = iconArray.toList()
-        selectedIndex = selected.coerceIn(0, maxOf(0, labelArray.size - 1))
+        val nextSelected = selected.coerceIn(0, maxOf(0, labelArray.size - 1))
+        if (selectedIndex != nextSelected) {
+            selectedIndex = nextSelected
+            // 画面侧证据：选中真正推到渲染层的那一刻记下来，
+            // 和点格/松手时刻对，慢一拍慢在哪一段日志能分清。
+            log("选中态推到画面层 格=" + nextSelected + " 来源=setTabs")
+        }
     }
 
     /** 只同步选中格：不换 labels/icons 列表，拖动/松手动画不被整条重组打断。 */
     fun setSelectedOnly(selected: Int) {
         if (disposed || labels.isEmpty()) return
         val next = selected.coerceIn(0, labels.lastIndex)
-        if (selectedIndex != next) selectedIndex = next
+        if (selectedIndex != next) {
+            selectedIndex = next
+            log("选中态推到画面层 格=" + next + " 来源=setSelectedOnly")
+        }
     }
 
     /**
@@ -898,6 +907,18 @@ private fun GlassSurface(
                     // 这样拖动时慢慢滑过去的那一颗，图标和字一直保持着色 + 实心，
                     // 不会「胶囊滑到了、里面却还是线框」。主层不受影响。
                     val sampled = LocalLiquidBottomTabSample.current
+                    // 画面侧证据：主层高亮格随胶囊变的那一刻记下来
+                    // （取样层不记，免重复）。手势日志只有触发/落点
+                    // 证明不了画面高亮动没动，这行是组合层实测。
+                    if (!sampled) {
+                        LaunchedEffect(followed) {
+                            onDragLog(
+                                "画面高亮格=" + followed +
+                                " 胶囊位置=" + String.format("%.2f", drag) +
+                                " 选中格=" + selectedIndex
+                            )
+                        }
+                    }
                     // 图标全空（取图失败兜底）时收起圆里只剩文字，保留并放大。
                     val noIcons = icons.all { it == null }
                     labels.forEachIndexed { index, label ->
