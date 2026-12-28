@@ -1,3 +1,7 @@
+## 0.2.206（2026-12-28 山口批准推版，真机未验）还是有点拖不动：仔细核对全部差别
+
+- 山口真机 0.2.205（2026-12-28 20:44）：还是有点拖不动，你仔细核对。逐项对照上游：弹簧参数/入口/无阈值/三遍玻璃（容器 blur8+lens24、取样行 blur8+lens24×进度、胶囊 lens 色散）与上游一致；采样拖动冻结保留（背后不动、冻结无损）；宿主窗口采样条带 region 40dp 纹理边距保留。剩余差别三处本地改：①容器 drawBackdrop effects 强制 padding 40dp 删（上游默认，强制值把容器模糊/透镜面积撑大一圈拖动每帧多算）；②角标环嵌套 drawBackdrop padding 40dp 删（小环模糊面积撑到约 95dp 见方，多角标多遍）；③DampedDragAnimation.updateValue/animateToValue 显式 cancel 弹簧任务删，照上游靠 Animatable 互斥接管（显式取消重开每拖动事件重置速度，Gemini 3.5-flash-lite 核对同判第一嫌疑）。未动：起拖同步换落定图+位图比对（起拖一顿嫌疑，正常静态图同图快路跳过）、全屏覆盖层、采样冻结。只改 LiquidBottomTabs.kt+IsoOverlay.kt+DampedDragAnimation.kt+STATUS.md+版本号。版本 0.2.206 / versionCode 406，叠在 0.2.205 之上直推 main。本地不能完整编译，CI 才是完整构建。真机未验，不画勾，装上按住胶囊拖说一句还重不重。
+
 ## 0.2.205（2026-12-28 山口批准推版，真机未验）拖动有点拖不动：content 每帧重组
 
 - 山口真机 0.2.204（2026-12-28 20:31）：怎么有点拖不动，还有差别？对照上游：弹簧参数（value spring 1/1000、press 1/1000、scale 0.6/250 与 0.7/250）、inspectDragGestures 无阈值、胶囊入口、增量除格宽进弹簧，与上游一致。差别在本地适配：dragProgress 精确值传进 content，主层+取样层全格每帧重组（上游 content 不读拖动进度），拖动发重。Gemini 3.5-flash-lite 与子 agent 审计同判此为第一嫌疑；审计另指出入口只有胶囊（同上游、山口已定）、起拖同步换落定图/位图比对可能起拖一顿，本批未动这两处。

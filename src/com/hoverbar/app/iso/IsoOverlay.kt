@@ -136,7 +136,9 @@ private fun BadgeRing(
                         backdrop = backdrop,
                         shape = { CircleShape },
                         effects = {
-                            padding = 40.dp.toPx()
+                            // 不抬 padding：角标小环强制 40dp 把模糊
+                            // 面积撑到约 95dp 见方，多角标拖动每帧
+                            // 多遍大面积模糊（同容器口径对齐上游）。
                             vibrancy()
                             blur(8.dp.toPx())
                         },

@@ -369,8 +369,11 @@ fun LiquidBottomTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                // 注入场景采样条带有限，effects padding 抬到 40dp 防裁边。
-                                padding = maxOf(padding, 40.dp.toPx())
+                                // 上游原样不抬 effects padding：强制 40dp
+                                // 把容器模糊/透镜面积撑大一圈，拖动每帧
+                                // GPU 多算一圈（山口 2026-12-28 0.2.205
+                                // 还是有点拖不动）。采样条带 region 的
+                                // 40dp 纹理边距保留，防采样裁边靠它。
                                 vibrancy()
                                 blur(8f.dp.toPx())
                                 lens(24f.dp.toPx(), 24f.dp.toPx())

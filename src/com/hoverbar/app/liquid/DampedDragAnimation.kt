@@ -69,7 +69,6 @@ class DampedDragAnimation(
 
     private var pressJob: Job? = null
     private var releaseJob: Job? = null
-    private var valueJob: Job? = null
 
     private val velocityTracker = VelocityTracker()
     private val startMark = TimeSource.Monotonic.markNow()
@@ -129,10 +128,11 @@ class DampedDragAnimation(
     fun updateValue(value: Float) {
         val targetValue = value.coerceIn(valueRange)
         // progress 写动画当前值而非目标值，否则图标高亮按手指
-        // 目标先跳格、胶囊弹簧滞后，视觉脱节生硬。旧的 animate
-        // 任务先取消，不许排队一串弹簧互相打架拖动发飘。
-        valueJob?.cancel()
-        valueJob = animationScope.launch {
+        // 目标先跳格、胶囊弹簧滞后，视觉脱节生硬。照上游不显式
+        // 取消旧任务：Animatable.animateTo 自带互斥接管，显式
+        // cancel+重开每拖动事件重置弹簧速度，胶囊发重
+        // （Gemini 核对同判，山口 2026-12-28 0.2.205 拖不动）。
+        animationScope.launch {
             valueAnimation.animateTo(targetValue, valueAnimationSpec) {
                 progressState.floatValue = this.value
                 updateVelocity()
@@ -141,7 +141,6 @@ class DampedDragAnimation(
     }
 
     fun animateToValue(value: Float) {
-        valueJob?.cancel()
         animationScope.launch {
             mutatorMutex.mutate {
                 press()
