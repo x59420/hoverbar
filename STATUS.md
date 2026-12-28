@@ -1,3 +1,12 @@
+## 0.2.203（2026-12-28 山口批准推版，真机未验）设置 Dock 被统一批改坏恢复
+
+- 版本 0.2.203 / versionCode 403，叠在 0.2.202 之上直推 main。本批只恢复设置 Dock 原样，其它家统一口径不变。本地不能完整编译，CI 才是完整构建；真机未验，不画勾。
+
+- 山口真机 0.2.202（2026-12-28 19:39）：连设置都改坏了。根因（代码口径）：删六开关统一批删了 LiquidBottomTabs 的 alpha=0 取样行和 combined backdrop。设置页 Dock 选中强调色靠取样层露出——主层全格原色、取样层全格强调色、胶囊折射裁到哪哪部分变色；取样行删了，设置选中格不再变强调色、拖动不露强调色、胶囊不放大折射图标。统一口径应该照设置原样，不许改坏设置。
+- 恢复设置原样：LiquidBottomTabs 恢复取样行（alpha=0、layerBackdrop tabsBackdrop、panelOffset 平移、vibrancy+blur+lens 随 pressProgress、容器色表面、LocalLiquidBottomTabScale 1→1.2、取样层内容色强调色优先）和胶囊 rememberCombinedBackdrop(backdrop, tabsBackdrop)，同 0.2.201 设置行为。设置页预览 Dock 同走这一件，一并恢复。
+- 其它家照设置统一、防重影：宿主 IsoOverlay 取样层不画图标文字（sampled 分支空画），胶囊只折射宿主背景，不再有折射第二层重影；宿主选中露出走主层裁剪（线框打底、实心和文字选中色只画胶囊盖住同一截），拖动胶囊中心跟手指不变。删六开关统一口径不回滚。
+- 只改 LiquidBottomTabs.kt+IsoOverlay.kt+STATUS.md+版本号。本地不能完整编译，CI 才是完整构建。真机未验，等山口批准再发；装上看设置 Dock 选中变色和拖动、再拖一家宿主说一句就行。
+
 ## 0.2.202（2026-12-28 山口批准推版，真机未验）
 
 ### 改了什么

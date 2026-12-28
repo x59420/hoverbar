@@ -161,7 +161,7 @@ private fun BadgeRing(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit
             )
-        } else if (label.isNotEmpty()) {
+        } else if (!sampled && label.isNotEmpty()) {
             Text(
                 text = label,
                 color = BADGE_RED,
@@ -1083,7 +1083,7 @@ private fun GlassSurface(
                             // 跟原生完全对不上，用户看到的就是「tab 图标都不对」。
                             // 用户明确要求：**只显示原生图标，不要线稿代替**。
                             // 取不到图标就只留文字。
-                            if (icons.isNotEmpty() && nativeIcon != null) {
+                            if (!sampled && icons.isNotEmpty() && nativeIcon != null) {
                                 Box(modifier = Modifier.size(iconDp.dp)) {
                                 // 主层线框不透明打底、实心只画胶囊
                                 // 盖住的那截：盖多少露多少，不整格

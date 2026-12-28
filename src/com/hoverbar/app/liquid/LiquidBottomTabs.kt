@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -62,6 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -151,6 +155,7 @@ fun LiquidBottomTabs(
     val capsuleHeight = lerp(56f, 42f, collapse).dp
     val capsuleAlpha = (1f - collapse * 2f).coerceIn(0f, 1f)
 
+    val tabsBackdrop = rememberLayerBackdrop()
     BoxWithConstraints(
         modifier.then(if (shownWidth != null) Modifier.width(shownWidth) else Modifier),
         contentAlignment = Alignment.CenterStart
@@ -509,6 +514,56 @@ fun LiquidBottomTabs(
             }
         }
 
+        // 取样行（设置页原样，0.2.202 统一批误删）：alpha=0 行把
+        // 取样层内容录进 tabsBackdrop，胶囊 combined backdrop
+        // 折射露出。设置页选中强调色靠这一层：主层全格原色，
+        // 取样层全格强调色，胶囊裁到哪哪部分变色。删了它设置
+        // 选中格不再变色、拖动不露强调色（2026-12-28 山口
+        // 「连设置都改坏了」）。宿主取样层不画图标文字（IsoOverlay
+        // sampled 分支空画），胶囊只折射宿主背景，防重影第二层；
+        // 宿主选中露出走主层裁剪，口径不变。
+        if (isBlurEnabled) {
+            CompositionLocalProvider(
+                LocalLiquidBottomTabScale provides {
+                    lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
+                },
+                LocalContentColor provides
+                        (if (accentOverride != 0) Color(accentOverride)
+                         else tabContentColor),
+                LocalLiquidBottomTabSample provides true,
+            ) {
+                Row(
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .alpha(0f)
+                        .layerBackdrop(tabsBackdrop)
+                        .graphicsLayer { translationX = panelOffset }
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { Capsule() },
+                            effects = {
+                                val progress = dampedDragAnimation.pressProgress
+                                vibrancy()
+                                blur(8f.dp.toPx())
+                                lens(
+                                    24f.dp.toPx() * progress,
+                                    24f.dp.toPx() * progress
+                                )
+                            },
+                            highlight = {
+                                Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress)
+                            },
+                            onDrawSurface = { drawRect(containerColor) }
+                        )
+                        .height(capsuleHeight)
+                        .fillMaxWidth()
+                        .padding(horizontal = 4f.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = { content(::activateTab, dragProgress, collapse) }
+                )
+            }
+        }
+
         if (tabWidth > 0f) {
             if (isBlurEnabled) {
                 Box(
@@ -523,10 +578,7 @@ fun LiquidBottomTabs(
                         // 胶囊只绘制不接手势：整条拖动在容器层，
                         // 任意一格按下都能拖（同设置页底栏）。
                         .drawBackdrop(
-                            // 胶囊全家只折射宿主背景，不折射取样
-                            // 层图标/文字：折射复制错位叠回主层
-                            // 就是重影。图标/文字只在主层画一遍。
-                            backdrop = backdrop,
+                            backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
