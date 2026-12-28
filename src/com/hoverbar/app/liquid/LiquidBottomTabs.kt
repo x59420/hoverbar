@@ -287,9 +287,16 @@ fun LiquidBottomTabs(
             dampedDragAnimation.updateValueRange(0f..(tabsCountNow - 1).toFloat())
         }
 
-        // content 拿胶囊精确位置（不取整）：收起滑动和日志用；
+        // content 只拿胶囊最近格（取整）：收起滑动和日志用；
         // 选中露出不靠它算比例，靠胶囊折射取样层（上游机制）。
-        val dragProgress = dampedDragAnimation.progress.value
+        // 精确位置每帧变，传进 content 会让主层+取样层全格
+        // 每帧重组，拖动发重（上游 content 不读拖动进度）；
+        // 取整后只在换格时重组，胶囊本身仍读精确值平滑跟手。
+        val dragProgress by remember(dampedDragAnimation) {
+            derivedStateOf {
+                dampedDragAnimation.progress.value.roundToInt().toFloat()
+            }
+        }
         // 外部选中变化（宿主自己切页/刷新对账）：胶囊弹簧滑过去，
         // 不回调宿主。拖动中不抢胶囊，松手落点为准。
         LaunchedEffect(selectedIndex) {

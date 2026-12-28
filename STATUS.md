@@ -1,3 +1,8 @@
+## 0.2.205（2026-12-28 山口批准推版，真机未验）拖动有点拖不动：content 每帧重组
+
+- 山口真机 0.2.204（2026-12-28 20:31）：怎么有点拖不动，还有差别？对照上游：弹簧参数（value spring 1/1000、press 1/1000、scale 0.6/250 与 0.7/250）、inspectDragGestures 无阈值、胶囊入口、增量除格宽进弹簧，与上游一致。差别在本地适配：dragProgress 精确值传进 content，主层+取样层全格每帧重组（上游 content 不读拖动进度），拖动发重。Gemini 3.5-flash-lite 与子 agent 审计同判此为第一嫌疑；审计另指出入口只有胶囊（同上游、山口已定）、起拖同步换落定图/位图比对可能起拖一顿，本批未动这两处。
+- 改法：LiquidBottomTabs dragProgress 改 derivedStateOf 取整最近格，只在换格时重组；胶囊平移仍读精确 value 平滑跟手，露出靠折射不变。只改 LiquidBottomTabs.kt+STATUS.md。版本 0.2.205 / versionCode 405，叠在 0.2.204 之上直推 main。本地不能完整编译，CI 才是完整构建。真机未验，不画勾，装上按住胶囊拖说一句还重不重。
+
 ## 0.2.204（2026-12-28 山口批准推版，拖动入口按上游他说可以，真机未验）Dock 逻辑照 Liquid 上游一致
 
 - 山口定（2026-12-28 19:54）：按上游一致。HoverBar Dock 逻辑照 Kyant0 AndroidLiquidGlass 的 LiquidBottomTabs，只把露出的内容换成选中态图标；动图选中态点格播、拖动露最后一帧。版本 0.2.204 / versionCode 404，叠在 0.2.203 之上直推 main。拖动入口按上游（按住选中格胶囊拖）山口 2026-12-28 20:22 说可以。
