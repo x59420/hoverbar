@@ -126,7 +126,8 @@ private fun BadgeRing(
     blurEnabled: Boolean,
     label: String,
     image: ImageBitmap?,
-    dot: Boolean
+    dot: Boolean,
+    sampled: Boolean = false
 ) {
     Box(
         modifier = modifier
@@ -1325,7 +1326,8 @@ private fun GlassSurface(
                     blurEnabled = isBlurEnabled,
                     label = label,
                     image = if (count == -3) badgeImage else null,
-                    dot = count == -1
+                    dot = count == -1,
+                    sampled = sampled
                 )
             }
         }
