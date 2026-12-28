@@ -295,18 +295,18 @@ public final class MuseBarHook {
                                 && inScope(IN_PILL)
                                 && args.length > 2
                                 && args[2] instanceof Long) {
-                            long c = ((Long) args[2]).longValue();
-                            if ((c & 0x3FL) == 0L
-                                    && (c >>> 56) != 0xE6L) {
+                            long pillColor = ((Long) args[2]).longValue();
+                            if ((pillColor & 0x3FL) == 0L
+                                    && (pillColor >>> 56) != 0xE6L) {
                                 args[2] = Long.valueOf(
-                                        (c & 0x00FFFFFFFFFFFFFFL)
+                                        (pillColor & 0x00FFFFFFFFFFFFFFL)
                                                 | (0xE6L << 56));
                                 int pn = PILL_BG_PRESSED
                                         .incrementAndGet();
                                 if (pn == 1 || pn % 50 == 0) {
                                     Glass.log("Muse:状态胶囊背景创建"
                                             + "已压90%不透明 第" + pn
-                                            + "次 原alpha=" + (c >>> 56)
+                                            + "次 原alpha=" + (pillColor >>> 56)
                                             + " 颜色=" + colorDesc(args[2])
                                             + "（精确作用域认胶囊，"
                                             + "不靠几何；形状位置原生）");
