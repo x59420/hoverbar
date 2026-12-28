@@ -736,12 +736,12 @@ public final class FallbackDock implements DockLayer {
                     // 上游取消同松手：落点格胜出。
                     boolean wasDown = downX >= 0f;
                     boolean onCapsule = dragOnCapsule;
-                    int pressed = Math.max(0, Math.min(count - 1,
+                    int upPressed = Math.max(0, Math.min(count - 1,
                             (int) ((event.getX() - tabs.left) / cell)));
                     int target = onCapsule
                             ? Math.max(0, Math.min(count - 1,
                                     Math.round(dragIndex >= 0f ? dragIndex : selected)))
-                            : pressed;
+                            : upPressed;
                     downX = -1f;
                     downY = -1f;
                     dragIndex = -1f;
