@@ -268,8 +268,8 @@ public final class UnicomIcons {
      * 原生文字两态色实测：选中格 main_tab_*_textview 当前色
      * 和未选中格当前色（布局标题色 #e60028 是选中红，未选中
      * 色宿主代码换）。读不到不同色返回 null 不假推，文字
-     * 跟图标主色；读到了配合 labelRevealByCapsuleClip
-     * 文字选中色和图标同一截同步露。
+     * 跟图标主色；读到了文字选中色和图标同一截同步露
+     * （统一口径）。
      */
     public static int[] labelColors(List<View> cells, int selected) {
         if (cells == null || selected < 0

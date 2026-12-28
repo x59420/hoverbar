@@ -148,26 +148,6 @@ public final class FallbackDock implements DockLayer {
     }
 
     @Override
-    public void setComplementaryCrossfade(boolean enabled) {
-        glass.setComplementaryCrossfade(enabled);
-    }
-
-    @Override
-    public void setCapsuleRefractsSampledContent(boolean enabled) {
-        // 兜底 Dock 只画一遍，没有取样层折射复制，无事可做。
-    }
-
-    @Override
-    public void setFillRevealByCapsuleClip(boolean enabled) {
-        glass.setFillRevealByCapsuleClip(enabled);
-    }
-
-    @Override
-    public void setLabelRevealByCapsuleClip(boolean enabled) {
-        glass.setLabelRevealByCapsuleClip(enabled);
-    }
-
-    @Override
     public void setIconDisplayDp(float dp) {
         glass.setIconDisplayDp(dp);
     }
@@ -250,9 +230,6 @@ public final class FallbackDock implements DockLayer {
         private Bitmap[] icons = new Bitmap[0];
         private Bitmap[] fills = new Bitmap[0];
         private boolean[] keepLines = new boolean[0];
-        private boolean complementaryCrossfade;
-        private boolean fillRevealByCapsuleClip;
-        private boolean labelRevealByCapsuleClip;
         private float iconDisplayDp = 24f;
         private float[] iconDisplayDps = new float[0];
         private int selectedLabelColor;
@@ -321,21 +298,6 @@ public final class FallbackDock implements DockLayer {
 
         public void setTabKeepLineColors(boolean[] keepLine) {
             this.keepLines = keepLine == null ? new boolean[0] : keepLine.clone();
-            invalidate();
-        }
-
-        public void setComplementaryCrossfade(boolean enabled) {
-            this.complementaryCrossfade = enabled;
-            invalidate();
-        }
-
-        public void setFillRevealByCapsuleClip(boolean enabled) {
-            this.fillRevealByCapsuleClip = enabled;
-            invalidate();
-        }
-
-        public void setLabelRevealByCapsuleClip(boolean enabled) {
-            this.labelRevealByCapsuleClip = enabled;
             invalidate();
         }
 
@@ -610,32 +572,25 @@ public final class FallbackDock implements DockLayer {
                             && fillIcon != icon) {
                         Bitmap line = (i < keepLines.length && keepLines[i])
                                 ? icon : flipAchromatic(icon, dark);
-                        // 丝目两态同轮廓只换颜色：线框随比例退、
-                        // 实心随比例进，半程一张混色图不叠影。
-                        image.setAlpha(complementaryCrossfade
-                                ? Math.round(255f * (1f - overlap)) : 255);
+                        // 统一口径：线框不透明打底，实心 alpha=1
+                        // 只画胶囊盖住的那截，盖多少露多少，
+                        // 不整格渐变、不互补淡化。
+                        image.setAlpha(255);
                         drawIconFit(canvas, line, cx, centerY, iconSize);
-                        if (fillRevealByCapsuleClip) {
-                            // 胶囊盖多少露多少：实心只画盖住那截。
-                            float cellLeft = tabs.left + cell * i;
-                            float capLeft = tabs.left
-                                    + cell * dragIndex;
-                            int save = canvas.save();
-                            canvas.clipRect(
-                                    Math.max(cellLeft, capLeft),
-                                    tabs.top,
-                                    Math.min(cellLeft + cell,
-                                            capLeft + cell),
-                                    tabs.bottom);
-                            image.setAlpha(255);
-                            drawIconFit(canvas, fillIcon, cx,
-                                    centerY, iconSize);
-                            canvas.restoreToCount(save);
-                        } else {
-                            image.setAlpha(Math.round(255f * overlap));
-                            drawIconFit(canvas, fillIcon, cx,
-                                    centerY, iconSize);
-                        }
+                        float cellLeft = tabs.left + cell * i;
+                        float capLeft = tabs.left
+                                + cell * dragIndex;
+                        int save = canvas.save();
+                        canvas.clipRect(
+                                Math.max(cellLeft, capLeft),
+                                tabs.top,
+                                Math.min(cellLeft + cell,
+                                        capLeft + cell),
+                                tabs.bottom);
+                        image.setAlpha(255);
+                        drawIconFit(canvas, fillIcon, cx,
+                                centerY, iconSize);
+                        canvas.restoreToCount(save);
                     } else {
                         image.setAlpha(255);
                         drawIconFit(canvas, shownIcon, cx, centerY, iconSize);
@@ -667,8 +622,7 @@ public final class FallbackDock implements DockLayer {
                     }
                     float baseline = groupTop + iconSize + gap
                             + labelLine * 0.78f;
-                    if (labelRevealByCapsuleClip
-                            && dragIndex >= 0f) {
+                    if (dragIndex >= 0f) {
                         // 文字跟手同玻璃层：未选中色打底、选中色
                         // 只画胶囊盖住的那截，和图标同一区间。
                         text.setColor(lineInk);

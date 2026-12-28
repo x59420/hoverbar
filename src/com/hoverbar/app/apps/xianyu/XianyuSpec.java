@@ -475,32 +475,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         return false;
     }
 
-    // 实心直取优先+动画帧不进实心缓存：只闲鱼开。动画
-    // 进行中拖动胶囊用落定实心，不被 Lottie 中间帧带变。
-    @Override public boolean fillIconOverrideFirst() { return true; }
-    @Override public boolean animFrameNoFillCache() { return true; }
-    // 高亮已生效但整格渐变不对（山口 2026-12-28）：实心按
-    // 胶囊覆盖裁剪露出，盖多少露多少，只闲鱼（和微信各自）开。
-    @Override public boolean fillRevealByCapsuleClip() {
-        return true;
-    }
-    // 文字不跟手（山口 2026-12-28 真机）：图标已按胶囊
-    // 盖住截露，文字旧口径覆盖过半硬切。文字未选中色
-    // 打底、选中色只画胶囊盖住的那截，和图标同一区间
-    // 同步。共用开关默认关，只闲鱼开（微信/QQ/支付宝
-    // 同开关各自开，其它家不变）。
-    @Override public boolean labelRevealByCapsuleClip() {
-        return true;
-    }
-    // 重影（山口 2026-12-28 真机）：胶囊取样行图标/文字
-    // 经透镜折射再画一遍，和主层原位图标错位叠加是
-    // 第二层。关了胶囊只折射宿主背景，图标文字只在
-    // 主层画一遍，选中态靠胶囊裁剪露出实心。共用开关
-    // 默认开，只闲鱼关（丝目/陌陌/淘宝/得物此前已关，
-    // 其它家不变）；代价是闲鱼胶囊不再放大折射图标。
-    @Override public boolean capsuleRefractsSampledContent() {
-        return false;
-    }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 中间卖闲置原生发布图层 82x72dp，24dp 框里太小
     // （山口 2026-12-28）：只格2 显示框 46dp，约 40dp 高
     // 放得进 64dp 栏和格宽。
@@ -515,8 +491,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     // 换不了图，裁格图因标签色变被误判学到（19:33 日志实心
     // =状态探针选中态(裁格) 143x117，拖动没高亮、点一下
     // 选中捕获 156x156 才对）。直取选中资源画图；自定义
-    // URL 图取不到返回 null 如实记日志，不假装。只闲鱼开
-    // fillIconOverrideFirst，探针裁格假图占缓存也先问本方法替换。
+    // URL 图取不到返回 null 如实记日志，不假装。本家实心
+    // 直取全家优先，探针裁格假图占缓存也先问本方法替换。
     // 线框直取 pageParam.iconResId（官方包 7.29.70 classes12
     // 字段表 iconResId/iconSelectedResId/iconAnimationResId
     // 并列）：闲鱼没线框直取时，初始选中格（首页）线框缓存

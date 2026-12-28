@@ -24,11 +24,10 @@ import java.util.Map;
  * 就有了；0.2.199 直取已上真机仍拖动没高亮，2026-12-28
  * 复查官方包 8.37.0 PddTabView 字节码定到两处）。
  *
- * 一、没被问到：PddSpec 没开 fillIconOverrideFirst，通用探针
- * 裁格假图（标签色变被误判学到）先占实心缓存，共用层只在
- * 缓存空时问 fillIconOverride，本方法永远轮不到。已在
- * PddSpec 只给拼多多开 fillIconOverrideFirst（共用开关默认
- * 关），假图占缓存也先问本家替换。
+ * 一、没被问到：通用探针裁格假图（标签色变被误判学到）
+ * 先占实心缓存，共用层只在缓存空时问本家直取，本方法
+ * 永远轮不到。现本家实心直取全家优先，假图占缓存也先
+ * 问本家替换。
  *
  * 二、缓存键对不上：宿主选图 a(HomeBottomTab, boolean) 先定
  * 原始 URL（选中 bizSetImageSelected 空时 image_selected），
@@ -48,7 +47,7 @@ import java.util.Map;
  * decodeResource/画 drawable（不靠预载）→ 本地资源名/文件
  * → 缓存键尾段文件名匹配。服务端自定义 URL 不在映射表、
  * 又没被选中载过时 K 里没有，Glide 内存缓存不硬查，如实
- * 记 miss 返回 null；fillIconOverrideFirst 每轮刷新都会
+ * 记 miss 返回 null；本家直取每轮刷新都会
  * 再问，点过一次进 K 后自动换成真图。
  * 反射按结构认（List 元素带 image_selected 字段、Map 值是
  * 图），ir1.e.c 认不到时退回原 URL 查缓存，不认混淆字段名。

@@ -23,17 +23,9 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
-    // 拖动渐变（山口 2026-12-28 02:15 真机：贴吧也是渐变）：
-    // 贴吧没开盖多少露多少，拖动是默认整格 alpha 渐变，照到
-    // 图标按距离一帧一帧变样；文字旧口径覆盖过半才硬切选中
-    // 色，胶囊照到图标文字还停未选中色、过半突然跳，就是没
-    // 跟手。只贴吧开 fillRevealByCapsuleClip+
-    // labelRevealByCapsuleClip（共用开关默认关，其它家不变）：
-    // 线框不透明打底，实心和文字选中色只画胶囊盖住的那一截、
-    // 同一截同步露，盖多少露多少，不再整格渐变。中间加号格
-    // 两态同图，裁剪露出不影响。底色/实心直取不动。
-    @Override public boolean fillRevealByCapsuleClip() { return true; }
-    @Override public boolean labelRevealByCapsuleClip() { return true; }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
+    // 中间加号格两态同图，裁剪露出不影响。
     // 中间发布格弹出型：点开面板不切 tab，不乐观选中。
     @Override public boolean popupSlot(int index) { return index == 2; }
     // 中间 +：官方图只是白色加号字形无圆底，官方包没有带

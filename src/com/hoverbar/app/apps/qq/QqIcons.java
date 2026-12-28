@@ -52,8 +52,8 @@ import java.util.Set;
  * 24dp 框同中心），文字顶 41dp。线框=临时翻 I=false/
  * BACK、五张缓存图全推末帧抓图；实心=翻 I=true/ENTER
  * 同法；动画帧=不翻状态直接画图标层当帧，逐帧推画面
- * （QqSpec.animIcon + animFrameNoFillCache，中间帧不进
- * 实心缓存、拖动用落定末帧）。抓图后原样恢复 I/状态/
+ * （QqSpec.animIcon，中间帧不进实心缓存、拖动用落定
+ * 末帧，全家统一口径）。抓图后原样恢复 I/状态/
  * 当前 drawable/各进度/播放。翻状态后和翻前基线同图只在
  * 「翻的是反态」时判没学到（已在目标态落定时同图是真
  * 落定图，不许返回 null 让通用裁格图污染几何）。

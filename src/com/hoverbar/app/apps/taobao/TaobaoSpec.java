@@ -44,52 +44,21 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
                                              View cell) {
         return TaobaoIcons.lineIcon(index, cell);
     }
-    // 实心直取优先，只淘宝开：通用状态探针裁格图
-    // （44x33.8dp）和本家 30dp 方画布框型不同，先占进
-    // 实心缓存就会和线框错位叠影，探针图占缓存也先问
-    // 本家直取替换，保证两态永远同框型。
-    @Override public boolean fillIconOverrideFirst() { return true; }
+    // 本家实心直取全家优先：通用探针裁格图（44x33.8dp）
+    // 和本家 30dp 方画布框型不同，先占进实心缓存就会和
+    // 线框错位叠影，探针图占缓存也先问本家直取替换，
+    // 保证两态永远同框型。
     // 选中动画帧直取落定实心图（TaobaoIcons 缓存同图）：
     // 淘宝 setSelect 只翻 mIconView selected 换两态
     // drawable，没有中间动画帧；通用动画轻帧不裁格，
     // 首页格会抓到前景装扮大图、其余格抓不到，推到画面
     // 就是框型跳变。动画帧不进实心缓存，落定图不被
-    // 轻帧带变。只淘宝开。
+    // 轻帧带变（中间帧不进缓存全家统一）。
     @Override public Bitmap animIcon(int index, View cell) {
         return TaobaoIcons.selectedIcon(index, cell);
     }
-    @Override public boolean animFrameNoFillCache() { return true; }
-    // 重影+整格渐变（山口 2026-12-28 00:17 真机：淘宝
-    // 有重影、和微信一样整格渐变不对）：0.2.199 开的
-    // 互补交叉淡化是线框 alpha 随胶囊比例退、实心随
-    // 比例进，整格一起变淡变浓就是渐变感，半程灰/橙
-    // 同轮廓混色也是一层影，关掉（共用开关默认关，
-    // 只淘宝明确关）。正确口径照微信/闲鱼已整合的
-    // fillRevealByCapsuleClip：线框不透明打底，实心
-    // alpha=1 只画胶囊盖住的那截，盖多少露多少，不
-    // 整格 alpha 渐变。只淘宝开。
-    @Override public boolean complementaryCrossfade() { return false; }
-    @Override public boolean fillRevealByCapsuleClip() {
-        return true;
-    }
-    // 文字不跟手（山口 2026-12-28 01:55 真机）：图标已按
-    // 胶囊盖住区间裁剪一截截露，文字旧口径覆盖过半才
-    // 硬切选中色，胶囊照到图标文字还停未选中色。开共用
-    // 开关 labelRevealByCapsuleClip（默认关、只淘宝开，
-    // 微信/QQ/支付宝/闲鱼同开关各自开，其它家不变）：
-    // 文字未选中色打底、选中色只画胶囊盖住的那截，和
-    // 图标同一区间同步露。
-    @Override public boolean labelRevealByCapsuleClip() {
-        return true;
-    }
-    // 胶囊不折射取样内容，只淘宝关（默认开，其它家
-    // 不变）：取样行图标/文字经胶囊透镜折射再画一遍，
-    // 和主层原位图标错位叠加是重影的第二层（丝目/陌陌
-    // 同根因已关）。关了胶囊只折射宿主背景，图标文字
-    // 只在主层画一遍，选中态靠胶囊裁剪露出实心。
-    @Override public boolean capsuleRefractsSampledContent() {
-        return false;
-    }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 图标文字位置不对（山口 2026-12-28 00:17 真机）：
     // 0.2.199 显示框 36dp 装 44x33.8dp 裁格图，总高
     // 36+3+14=53dp 在 64dp 栏内居中，文字顶被顶到

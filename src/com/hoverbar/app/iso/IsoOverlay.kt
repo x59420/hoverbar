@@ -413,14 +413,6 @@ class IsoOverlay private constructor(
     private var fillInks by mutableStateOf<List<Int>>(emptyList())
     /** 未选中保留原色标记：方式2 翻色跳过这些格。 */
     private var keepLineFlags by mutableStateOf<List<Boolean>>(emptyList())
-    /** 两态同轮廓只换颜色（丝目）：拖动互补交叉淡化去重影。 */
-    private var crossfadeState by mutableStateOf(false)
-    /** 胶囊折射取样层图标/文字（默认开）；丝目/陌陌关防重影。 */
-    private var capsuleRefractState by mutableStateOf(true)
-    /** 实心按胶囊覆盖裁剪露出（默认关，微信/闲鱼开）。 */
-    private var fillRevealClipState by mutableStateOf(false)
-    /** 文字按胶囊覆盖裁剪露出选中色（默认关，只微信开）。 */
-    private var labelRevealClipState by mutableStateOf(false)
     /** 本家图标显示框 dp（默认 24，得物/联通照原生单独调）。 */
     private var iconDpState by mutableStateOf(ICON_DP)
     /** 每格显示框 dp（闲鱼中间格大图）；空=整家 iconDpState。 */
@@ -520,10 +512,6 @@ class IsoOverlay private constructor(
                     iconInks = iconInks,
                     fillInks = fillInks,
                     keepLineFlags = keepLineFlags,
-                    complementaryCrossfade = crossfadeState,
-                    capsuleRefractsSampledContent = capsuleRefractState,
-                    fillRevealByCapsuleClip = fillRevealClipState,
-                    labelRevealByCapsuleClip = labelRevealClipState,
                     iconDisplayDp = iconDpState,
                     iconDisplayDps = iconDpsState,
                     iconBitmaps = iconBitmaps,
@@ -654,42 +642,6 @@ class IsoOverlay private constructor(
         if (keepLineFlags != list) keepLineFlags = list
     }
 
-    /** 两态同轮廓只换颜色（丝目）：线框随胶囊比例退、实心随比例进。 */
-    fun setComplementaryCrossfade(enabled: Boolean) {
-        if (disposed) return
-        if (crossfadeState != enabled) {
-            crossfadeState = enabled
-            log("两态互补交叉淡化=" + if (enabled) "开" else "关")
-        }
-    }
-
-    /** 胶囊是否折射取样层图标/文字；关时只折射宿主背景。 */
-    fun setCapsuleRefractsSampledContent(enabled: Boolean) {
-        if (disposed) return
-        if (capsuleRefractState != enabled) {
-            capsuleRefractState = enabled
-            log("胶囊取样内容=" + if (enabled) "开" else "关")
-        }
-    }
-
-    /** 实心按胶囊覆盖裁剪露出，不整格 alpha 渐变。 */
-    fun setFillRevealByCapsuleClip(enabled: Boolean) {
-        if (disposed) return
-        if (fillRevealClipState != enabled) {
-            fillRevealClipState = enabled
-            log("实心覆盖裁剪露出=" + if (enabled) "开" else "关")
-        }
-    }
-
-    /** 文字按胶囊覆盖裁剪露出选中色，和图标同一区间跟手。 */
-    fun setLabelRevealByCapsuleClip(enabled: Boolean) {
-        if (disposed) return
-        if (labelRevealClipState != enabled) {
-            labelRevealClipState = enabled
-            log("文字覆盖裁剪露出=" + if (enabled) "开" else "关")
-        }
-    }
-
     /** 每格图标显示框 dp；日志记显示尺寸，下一轮能证明。 */
     fun setIconDisplayDps(dps: FloatArray?) {
         if (disposed) return
@@ -809,10 +761,6 @@ private fun GlassSurface(
     iconInks: List<Int> = emptyList(),
     fillInks: List<Int> = emptyList(),
     keepLineFlags: List<Boolean> = emptyList(),
-    complementaryCrossfade: Boolean = false,
-    capsuleRefractsSampledContent: Boolean = true,
-    fillRevealByCapsuleClip: Boolean = false,
-    labelRevealByCapsuleClip: Boolean = false,
     iconDisplayDp: Float = ICON_DP,
     iconDisplayDps: List<Float> = emptyList(),
     iconBitmaps: List<Bitmap?> = emptyList(),
@@ -882,8 +830,11 @@ private fun GlassSurface(
                     painter.accept(native)
                     native.restoreToCount(save)
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 painterBrokenAt.set(android.os.SystemClock.uptimeMillis())
+                // 采样失败必须留痕：空采样时玻璃只剩 0.4 表面色叠真实内容，
+                // 画面就是发白透明；不记日志下一轮分不清是采样空还是底色铺底。
+                onDragLog("玻璃采样失败停5秒 原因=" + t.javaClass.simpleName)
                 // 画面拿不到时什么都不画：垫不透明色只会得到一块死色，
                 // 让玻璃表面的半透明色叠在窗口真实内容上。
             }
@@ -931,6 +882,15 @@ private fun GlassSurface(
                 "uniform float4 c; half4 main(float2 p) { return half4(c); }"
             )
         }.isSuccess
+    }
+    // 玻璃透明度实测留痕：容器表面色 alpha 恒 0.4（LiquidBottomTabs
+    // containerColor），发白透明先看模糊开没开、深浅色对不对、采样空没空。
+    LaunchedEffect(isBlurEnabled, dark) {
+        onDragLog(
+            "玻璃表面 模糊=" + (if (isBlurEnabled) "开" else "关") +
+            " 深色=" + dark + " 容器alpha=0.4 采样=" +
+            (if (hostPainter != null) "有画师" else "无画师")
+        )
     }
 
     Box(
@@ -985,8 +945,6 @@ private fun GlassSurface(
                     },
                     onDragLog = onDragLog,
                     collapseProgress = collapseProgress,
-                    capsuleRefractsSampledContent =
-                        capsuleRefractsSampledContent,
                     onCollapsedTap = onFeedExpand
                 ) { activate, drag, collapse ->
                     // 拖动时高亮跟着手指那一颗走：progress 就是当前拖动位置，
@@ -1025,13 +983,9 @@ private fun GlassSurface(
                     val noIcons = icons.all { it == null }
                     labels.forEachIndexed { index, label ->
                         val isSelected = index == followed
-                        // 丝目两态同轮廓只换颜色：取样层也按胶囊比例
-                        // 交叉淡化，不再全格实心经透镜折射错位叠影。
-                        val crossfade = complementaryCrossfade
-                            && collapse == 0f
-                        val overlap = if (crossfade) {
-                            (1f - abs(drag - index)).coerceIn(0f, 1f)
-                        } else if (sampled || collapse > 0f) {
+                        // 统一口径：胶囊盖住该格的比例就是选中
+                        // 露出比例；取样层/收起只认选中格整格。
+                        val overlap = if (sampled || collapse > 0f) {
                             if (isSelected) 1f else 0f
                         } else {
                             (1f - abs(drag - index)).coerceIn(0f, 1f)
@@ -1087,9 +1041,8 @@ private fun GlassSurface(
                             val lineIcon = displayIcons.getOrNull(index)
                             val fillIcon = fills.getOrNull(index)
                                 ?: icons.getOrNull(index)
-                            val nativeIcon = if (crossfade
-                                && lineIcon != null && fillIcon != null) fillIcon
-                            else if (!sampled && collapse == 0f
+                            val nativeIcon = if (!sampled
+                                && collapse == 0f
                                 && lineIcon != null && fillIcon != null) fillIcon
                             else if (showFill) fillIcon else lineIcon
                             // 选中实心图原图原色完全不动；未选中方式2 只翻黑白灰、
@@ -1111,15 +1064,11 @@ private fun GlassSurface(
                                 displayInks.getOrNull(index)
                                     ?.takeIf { it != 0 }
                             }
-                            // 微信文字跟手：labelReveal 开时文字不走
-                            // 这里的整格色（下面双层裁剪画），ink 只
-                            // 作取样层/收起/兜底。没开的家照旧：
-                            // fillReveal 家文字覆盖过半硬切。
-                            val inkFraction = if (fillRevealByCapsuleClip
-                                && !sampled && collapse == 0f) {
-                                if (overlap > 0.5f) 1f else 0f
-                            } else if (crossfade) overlap
-                            else if (sampled || collapse > 0f) {
+                            // 文字跟手全家统一：主层文字不走这里的
+                            // 整格色（下面双层裁剪画），ink 只作
+                            // 取样层/收起单层色。
+                            val inkFraction = if (sampled
+                                || collapse > 0f) {
                                 if (isSelected) 1f else 0f
                             } else overlap
                             val ink = lerp(
@@ -1136,12 +1085,10 @@ private fun GlassSurface(
                             // 取不到图标就只留文字。
                             if (icons.isNotEmpty() && nativeIcon != null) {
                                 Box(modifier = Modifier.size(iconDp.dp)) {
-                                // 主层线框打底、实心按胶囊盖住比例叠加：
-                                // 胶囊照到一点，选中态就显示一点。
-                                // 丝目同轮廓只换颜色：线框随比例退
-                                // （alpha=1-比例），主层取样层同口径，
-                                // 半程一张混色图，不双色叠影。
-                                if ((crossfade || !sampled) && collapse == 0f
+                                // 主层线框不透明打底、实心只画胶囊
+                                // 盖住的那截：盖多少露多少，不整格
+                                // 渐变、不互补淡化。
+                                if (!sampled && collapse == 0f
                                         && lineIcon != null && fillIcon != null
                                         && lineIcon !== fillIcon) {
                                     androidx.compose.foundation.Image(
@@ -1149,9 +1096,7 @@ private fun GlassSurface(
                                         contentDescription = null,
                                         modifier = iconSizeModifier
                                             .graphicsLayer {
-                                                alpha = if (crossfade) {
-                                                    1f - overlap
-                                                } else 1f
+                                                alpha = 1f
                                                 translationY = with(density) {
                                                     iconCenterShiftDp.dp.toPx()
                                                 }
@@ -1161,13 +1106,17 @@ private fun GlassSurface(
                                         colorFilter = null
                                     )
                                 }
-                                val revealClip = fillRevealByCapsuleClip
-                                    && !sampled && collapse == 0f
+                                val revealClip = !sampled
+                                    && collapse == 0f
                                     && lineIcon != null
                                     && fillIcon != null
                                     && lineIcon !== fillIcon
+                                // 格宽口径同胶囊：容器左右各 4dp
+                                // 内边距，格宽=(整宽-8)/格数。旧写法
+                                // 整宽/格数，露出区间随格序越偏越多，
+                                // 胶囊盖住的截和实心露出的截对不齐。
                                 val cellWDp = if (labels.isNotEmpty()) {
-                                    fullWDp / labels.size
+                                    (fullWDp - 8f) / labels.size
                                 } else fullWDp
                                 val iconLeftDp = (cellWDp - iconDp) / 2f
                                 val revealLeft = ((drag - index) * cellWDp
@@ -1196,13 +1145,7 @@ private fun GlassSurface(
                                             } else Modifier
                                         )
                                         .graphicsLayer {
-                                            alpha = if (revealClip) 1f
-                                            else if ((crossfade || !sampled)
-                                                && collapse == 0f
-                                                && lineIcon != null
-                                                && fillIcon != null
-                                                && lineIcon !== fillIcon) overlap
-                                            else 1f
+                                            alpha = 1f
                                             translationY = with(density) {
                                                 iconCenterShiftDp.dp.toPx()
                                             }
@@ -1224,13 +1167,13 @@ private fun GlassSurface(
                                 // 图标突然跳到列中心；保留占位 + 图标下移补偿，
                                 // 图标平滑滑到圆心。图标全空兜底时收起圆里
                                 // 选中文字是唯一内容，放大到 14sp；其余恒 12sp。
-                                // 微信文字跟手（labelReveal 只微信开）：
-                                // 未选中色打底、选中色只画胶囊盖住
-                                // 的那截横向区间，和图标同一区间
-                                // 同步一截截露，不等覆盖过半才跳、
-                                // 也不整格渐变。取样层/收起照旧单层。
-                                val labelReveal = labelRevealByCapsuleClip
-                                    && !sampled && collapse == 0f
+                                // 文字跟手全家统一：未选中色打底、
+                                // 选中色只画胶囊盖住的那截横向
+                                // 区间，和图标同一区间同步一截截
+                                // 露，不等覆盖过半才跳、也不整格
+                                // 渐变。取样层/收起照旧单层。
+                                val labelReveal = !sampled
+                                    && collapse == 0f
                                 val labelInkLine = if (lineInk != null) {
                                     Color(lineInk)
                                 } else contentColor

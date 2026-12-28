@@ -32,9 +32,8 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     // 还是没高亮点一下才有）。保留作活动格等直取认不到时
     // 的兜底，主路改 UnicomIcons 按图标层 id 直取官方两态。
     @Override public boolean numberedTabResourceSibling() { return true; }
-    // 两态直取优先只联通开（共用开关默认关）：通用探针
-    // 假学裁格图占实心缓存时也替换，拖动前实心就齐。
-    @Override public boolean fillIconOverrideFirst() { return true; }
+    // 两态直取全家优先于通用学图：探针假学裁格图占实心
+    // 缓存时也替换，拖动前实心就齐。
     @Override public Bitmap fillIconOverride(int index, int count,
             View cell) {
         return UnicomIcons.fillIcon(cell);
@@ -43,17 +42,9 @@ public final class UnicomSpec implements UnifiedDock.Spec {
             View cell) {
         return UnicomIcons.lineIcon(cell);
     }
-    // 盖多少露多少只联通开（共用开关默认关）：实心按胶囊
-    // 盖住的横向区间裁剪露出，不整格渐变。
-    @Override public boolean fillRevealByCapsuleClip() {
-        return true;
-    }
-    // 文字跟手只联通开（共用开关默认关，山口 2026-12-28
-    // 02:24 联通文字不跟）：文字选中色和图标同一截同步露，
-    // 两态色读原生 main_tab_*_textview 当前色实测推。
-    @Override public boolean labelRevealByCapsuleClip() {
-        return true;
-    }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
+    // 文字两态色读原生 main_tab_*_textview 当前色实测推。
     @Override public int[] labelColors(View bar, List<View> cells,
             int selected) {
         return UnicomIcons.labelColors(cells, selected);

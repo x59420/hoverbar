@@ -51,7 +51,7 @@ import java.util.Map;
  * 认到格内 HandyImageView#bubble_temp_img（23:58 日志里它
  * 0x0 vis=8 被当藏层图标，线框/实心缓存轮流被它的
  * 156x156 满幅图 [0,0-154,154] 污染，和 SVGA 墨迹框
- * 对不齐，互补淡化半程/落定残影就是双轮廓重影）。
+ * 对不齐，半程/落定残影就是双轮廓重影）。
  * 取不到如实记警告（哪一层、哪个方法、帧数多少），不冒充。
  */
 public final class MomoIcons {

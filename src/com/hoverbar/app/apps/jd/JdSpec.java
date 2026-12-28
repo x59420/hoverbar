@@ -49,46 +49,28 @@ public final class JdSpec implements UnifiedDock.Spec {
             View cell) {
         return JdIcons.normalIcon(index, cell);
     }
-    // 实心直取优先：通用探针已把裁格假图学进实心缓存，
-    // fillIconOverride 只在缓存空时被问，永远轮不到。只京东
-    // 开 fillIconOverrideFirst，缓存来源不是本家实心图/选中
-    // 捕获时先问本家直取并替换。
-    @Override public boolean fillIconOverrideFirst() { return true; }
+    // 本家实心直取全家优先于通用学图：探针裁格假图占缓存
+    // 也先问本家替换。
     // 选中图有时变很小（山口 2026-12-28 00:22 真机 0.2.199）：
     // 本家裁墨迹图墨迹恒填满 20dp 框，变小的是通用 156 带边
     // 方画布图（墨迹约 65px、框里只剩约 8dp）混进实心。
-    // fillIconOverrideFirst 共用条件排除「选中捕获」，一时
-    // 取不到本家图时选中捕获进缓存就锁死小图；只京东开
-    // dynamicFillIcon，每轮刷新重问本家直取替换异框型缓存
+    // 一时取不到本家图时选中捕获进缓存会锁死小图；京东
+    // 全格动态实心，每轮刷新重问本家直取替换异框型缓存
     // （返回上次同框型图也不让异框型留着，JdIcons 保证
-    // 学到过就不返回空）。默认关的其它家不变。
+    // 学到过就不返回空）。
     @Override public boolean dynamicFillIcon(int index) {
         return true;
     }
     // 动画帧同框型：点格/松手后逐帧跟随，通用轻帧是 156
-    // 带边捕获图，当实心推画面选中图立刻变小、还写进实心
-    // 缓存。只京东开 animFrameNoFillCache（帧不进缓存、拖
-    // 动开始换回落定图），animIcon 直取本家落定实心图带
-    // 图标层当帧变换，帧图与落定图同方画布同尺寸。
-    @Override public boolean animFrameNoFillCache() { return true; }
+    // 带边捕获图，当实心推画面选中图立刻变小。animIcon
+    // 直取本家落定实心图带图标层当帧变换，帧图与落定图
+    // 同方画布同尺寸；中间帧不进缓存是全家统一口径。
     @Override public Bitmap animIcon(int index, View cell) {
         return JdIcons.animIcon(index, cell);
     }
-    // 拖动高亮口径（山口 2026-12-28 真机 0.2.199：京东
-    // 高亮生效，但和微信一样整格渐变不对）：只京东开
-    // fillRevealByCapsuleClip，胶囊盖住图标多少、选中
-    // 实心图就按覆盖区间露出多少，没盖住的部分仍是
-    // 线框图，不再整格 alpha 渐变。默认关的其它家不变。
-    @Override public boolean fillRevealByCapsuleClip() { return true; }
-    // 文字跟手（山口 2026-12-28 真机 0.2.200：京东文字
-    // 不跟）：图标已按胶囊盖住区间一截截露，文字旧口径
-    // 覆盖过半才硬切选中色，胶囊照到图标文字还停未选中
-    // 色、过半突然跳。只京东开 labelRevealByCapsuleClip
-    // （共用开关默认关，微信/QQ/支付宝/闲鱼/淘宝同开关
-    // 各自开，其它家不变）：文字未选中色打底、选中色只
-    // 画胶囊盖住的那截，和图标同一区间同步露。京东不去
-    // 底色（noBaseColor 不动）。
-    @Override public boolean labelRevealByCapsuleClip() { return true; }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
+    // 京东不去底色（noBaseColor 不动）。
     // 图标照原生字形定：拆包 e.o()=20dp 字形宽，裁墨迹后
     // 字形填满显示框，框定 20dp（旧 24dp 框里带边取图墨迹
     // 只剩约 10dp，山口 2026-12-27 真机：图标太小了）。

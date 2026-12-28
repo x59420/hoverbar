@@ -178,32 +178,11 @@ public final class UnifiedDock {
         default int animFollowFrames() { return ANIM_FOLLOW_FRAMES; }
         /** 本家动画帧取图（闲鱼认 #tab_icon 本体）；null=通用轻帧取图。 */
         default Bitmap animIcon(int index, View cell) { return null; }
-        /**
-         * 本家两态同轮廓只换颜色、拖动互补交叉淡化（丝目官方
-         * tab_*_n/_s 同一实心轮廓灰94↔近白247，墨迹框完全对齐，
-         * 2026-12-27 山口真机：拖动有高亮但有重影）：默认画法线框
-         * 全不透明打底、实心按胶囊比例半透明叠，半程两层同轮廓
-         * 双色叠影，胶囊取样层又全格实心经透镜折射错位再叠一层。
-         * 开了的家线框 alpha=1-比例、实心 alpha=比例，主层与取样
-         * 层同口径，半程只剩一张混色图。默认关，其它家不变。
-         */
-        default boolean complementaryCrossfade() { return false; }
-        // 胶囊透镜折射取样层图标/文字（默认开，Kyant 原样）；
-        // 丝目/陌陌两态同轮廓亮色，折射复制就是山口说的重影，
-        // 只这两家关，胶囊只折射宿主背景、图标只画主层一遍。
-        default boolean capsuleRefractsSampledContent() { return true; }
-        // 实心按胶囊覆盖区域裁剪露出（默认关）：默认画法实心
-        // alpha=覆盖比例整格渐变，山口 2026-12-28 微信/闲鱼
-        // 真机说渐变不对，正确是胶囊盖多少露多少。开了的家
-        // 主层实心 alpha=1、只画胶囊盖住的那截，线框打底。
-        default boolean fillRevealByCapsuleClip() { return false; }
-        // 文字按胶囊覆盖区域裁剪露出选中色（默认关）：开了
-        // fillRevealByCapsuleClip 的家图标盖多少露多少，但文字
-        // 旧口径覆盖过半硬切，山口 2026-12-28 微信真机说文字
-        // 没有跟手——图标一截截露、文字等过半才跳。开了的家
-        // 文字未选中色打底、选中色只画胶囊盖住的那截横向区间，
-        // 和图标同一区间同步。默认关，只微信开，其它家不变。
-        default boolean labelRevealByCapsuleClip() { return false; }
+        // Dock 行为没有每家开关（山口 2026-12-28 定）：各家
+        // 只喂未选中/选中两套图标（有动画取最后一帧完整图）、
+        // 文字、角标、选中格、图标大小；盖多少露多少、文字
+        // 跟手、无重影无渐变、胶囊只折射宿主背景，全部共用
+        // 层唯一口径。哪家不对查那家图标取错，不改 Dock 逻辑。
         // 本家实心图是动态状态图（支付宝首页回顶部/视频 custom
         // 翻转）：默认关，只支付宝格0/格2开，每轮刷新重问本家
         // 实心并替换缓存，返回 null 保留旧图。
@@ -258,25 +237,11 @@ public final class UnifiedDock {
         default Bitmap lineIconOverride(int index, int count, View cell) {
             return null;
         }
-        /**
-         * 本家实心直取优先于通用学图（闲鱼 pageParam.
-         * iconSelectedResId、支付宝 selected_iv、京东
-         * clickDrawable.bitmap）：通用探针/selector 先把假图或
-         * 认错层的图学进实心缓存时，fillIconOverride 只在缓存空
-         * 时被问就永远轮不到。开了的家在通用学图前先问本家直取，
-         * 缓存来源不是本家实心图/选中捕获/本家覆盖图时也替换。
-         * 默认关，闲鱼/支付宝/京东/陌陌开，其它家不变。
-         */
-        default boolean fillIconOverrideFirst() { return false; }
-        /**
-         * 动画帧不写实心缓存（闲鱼 Lottie、支付宝 Gif，山口
-         * 2026-12-27 20:21：动画没完时拖动高亮图标被动画帧
-         * 带变）。默认动画跟随每帧把中间帧写进 fillIconCache，
-         * 拖动停跟随后胶囊用的还是中间帧。开了的家动画帧只推
-         * 画面不进缓存，拖动开始把画面实心换回落定图，松手
-         * 照旧跟随动画、结束全量对账。默认关，闲鱼/支付宝/QQ/陌陌开。
-         */
-        default boolean animFrameNoFillCache() { return false; }
+        // 本家实心直取（fillIconOverride）全家优先于通用学图，
+        // 同线框直取口径：本家给的选中一套图标就是标准，通用
+        // 探针假图占缓存也先问本家替换。动画帧全家不写实心
+        // 缓存：选中一套取落定末帧，中间帧只推画面，拖动开始
+        // 换回落定图，胶囊不被动画帧带变。都没有每家开关。
         /**
          * 本家图标显示框 dp（默认固定 24dp 口径；得物原生图标
          * 层 137x104px 约 42x32dp、24dp 框里太小，联通原生
@@ -1065,11 +1030,9 @@ public final class UnifiedDock {
                     // 动画图标家拖动开始先把实心换回落定图：动画
                     // 进行中开始拖，画面上推着的是动画中间帧，
                     // 胶囊拖过去图标会被中间帧带变（山口
-                    // 2026-12-27 20:21 以支付宝为例）。只开
-                    // animFrameNoFillCache 的闲鱼/支付宝走这里，
-                    // 其它家拖动开始不推数据、行为不变。
-                    if (spec != null && spec.animFrameNoFillCache()
-                            && h.lastLabels != null
+                    // 2026-12-27 20:21 以支付宝为例）。全家统一
+                    // 走这里：选中一套是落定末帧，拖动只露它。
+                    if (h.lastLabels != null
                             && h.lastIcons != null
                             && h.fillIconCache != null) {
                         Bitmap[] settledFills =
@@ -2969,15 +2932,8 @@ public final class UnifiedDock {
             Bitmap[] icons = h.lastIcons.clone();
             Bitmap[] fills = h.lastFills.clone();
             fills[index] = frameIcon;
-            if (h.fillIconCache != null
-                    && index < h.fillIconCache.length
-                    && !(spec != null
-                            && spec.animFrameNoFillCache())) {
-                h.fillIconCache[index] = frameIcon;
-                if (h.fillSourceCache != null) {
-                    h.fillSourceCache[index] = "动画跟随帧";
-                }
-            }
+            // 动画中间帧全家不写实心缓存：实心缓存只放落定
+            // 末帧完整图，中间帧只推这一帧画面。
             boolean[] keep = h.lastKeepColor != null
                     && h.lastKeepColor.length == icons.length
                     ? h.lastKeepColor : new boolean[icons.length];
@@ -3154,18 +3110,18 @@ public final class UnifiedDock {
                         lineOverridden = true;
                     }
                 }
-                // 本家实心直取优先（闲鱼/支付宝/京东/陌陌开）：通用
-                // 探针/selector 已把假图或认错层的图占进缓存时
-                // 也替换，wantFill 随之为假，通用学图不再跑。
+                // 本家实心直取全家优先：本家给的选中一套图标
+                // 就是标准，通用探针/selector 假图占缓存也先问
+                // 本家替换，wantFill 随之为假、通用学图不再跑。
+                // 动态状态格每轮重问（状态翻转要更新）。
                 if (spec != null && (spec.dynamicFillIcon(i)
-                        || (spec.fillIconOverrideFirst()
-                        && (h.fillIconCache[i] == null
-                                || (!"本家实心图".equals(
+                        || h.fillIconCache[i] == null
+                        || (!"本家实心图".equals(
+                                h.fillSourceCache[i])
+                                && !"选中捕获".equals(
                                         h.fillSourceCache[i])
-                                        && !"选中捕获".equals(
-                                                h.fillSourceCache[i])
-                                        && !"本家覆盖图".equals(
-                                                h.fillSourceCache[i])))))) {
+                                && !"本家覆盖图".equals(
+                                        h.fillSourceCache[i])))) {
                     Bitmap fillFirst = spec.fillIconOverride(i,
                             cells.size(), cells.get(i));
                     if (fillFirst != null && bitmapHasInk(fillFirst)) {
@@ -3335,13 +3291,10 @@ public final class UnifiedDock {
                         .append(" 实心=").append(h.fillIconCache[i] == null
                                 ? "未学到(拖动暂用线框)"
                                 : "已学到(" + h.fillSourceCache[i] + ")")
-                        // 丝目重影证据：两态尺寸/墨迹框对齐实测，
-                        // 下一轮能判重影是错位还是叠色（只本家记）。
-                        .append(spec.complementaryCrossfade()
-                                ? " 两态墨迹框=线框" + inkBox(icons[i])
-                                        + "/实心" + inkBox(fills[i])
-                                        + "/互补淡化=开"
-                                : "")
+                        // 两态尺寸/墨迹框对齐实测全家记：下一轮
+                        // 能判重影/跳位是两态图本身错位还是喂错。
+                        .append(" 两态墨迹框=线框" + inkBox(icons[i])
+                                + "/实心" + inkBox(fills[i]))
                         .append(" 学图=").append(info.learnDiag)
                         .append(" 标签长=").append(labels[i].length())
                         .append(" 角标=").append(info.badgeSource)
@@ -3498,14 +3451,6 @@ public final class UnifiedDock {
         // （旧版 setTabFills(icons)：胶囊拖过去图标不变样）。
         h.layer.setTabFills(fills);
         h.layer.setTabKeepLineColors(keepColor);
-        h.layer.setComplementaryCrossfade(
-                spec != null && spec.complementaryCrossfade());
-        h.layer.setCapsuleRefractsSampledContent(
-                spec == null || spec.capsuleRefractsSampledContent());
-        h.layer.setFillRevealByCapsuleClip(
-                spec != null && spec.fillRevealByCapsuleClip());
-        h.layer.setLabelRevealByCapsuleClip(
-                spec != null && spec.labelRevealByCapsuleClip());
         h.layer.setIconDisplayDp(
                 spec != null ? spec.iconDisplayDp() : 24f);
         float[] iconDps = new float[labels.length];

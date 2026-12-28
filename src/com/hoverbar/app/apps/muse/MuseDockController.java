@@ -519,6 +519,7 @@ public final class MuseDockController {
 
     /** 侧栏右移量（px，原生 X/1Je.A00()）：Dock+挡板同步右移，不消失。 */
     private static volatile float panelOffsetPx = 0f;
+    private static volatile boolean sidebarSampleLogged;
 
     static void notePanelOffset(final float px) {
         if (Math.abs(px - panelOffsetPx) < 0.5f) return;
@@ -589,8 +590,42 @@ public final class MuseDockController {
             Consumer<android.graphics.Canvas> painter = canvas -> {
                 Holder hh = ref[0];
                 if (hh != null && hh.live) {
-                    com.hoverbar.app.UnifiedDock.paintHost(root,
-                            hh.layer == null ? null : hh.layer.view(), hh.shield, canvas);
+                    // 侧边菜单展开 Dock 整体 translationX 右移，
+                    // 但玻璃采样区坐标在 Dock 内部不随平移变，
+                    // 采的还是没右移时底下那块——菜单展开后那块
+                    // 正是侧边菜单底部设置/搜索/编辑一行，于是
+                    // 菜单底部内容出现在右移后 Dock 玻璃后面
+                    // （2026-12-28 12:28/12:29 山口真机+截图）。
+                    // 采样前把画布反向平移 panelOffsetPx，采的
+                    // 内容跟右移后 Dock 实际位置对齐；Dock 右移
+                    // 行为和菜单本身不动。只改 Muse 分类画笔，
+                    // 不动共用 IsoOverlay/UnifiedDock。
+                    float off = panelOffsetPx;
+                    if (Math.abs(off) >= 0.5f) {
+                        if (!sidebarSampleLogged) {
+                            sidebarSampleLogged = true;
+                            Glass.log("Muse:侧边菜单展开采样已反向"
+                                    + "平移 offset=" + Math.round(off)
+                                    + "px（Dock玻璃采右移后实际位置"
+                                    + "内容，不再采菜单底部一行）");
+                        }
+                        canvas.save();
+                        try {
+                            canvas.translate(-off, 0f);
+                            com.hoverbar.app.UnifiedDock.paintHost(
+                                    root,
+                                    hh.layer == null ? null
+                                            : hh.layer.view(),
+                                    hh.shield, canvas);
+                        } finally {
+                            canvas.restore();
+                        }
+                    } else {
+                        sidebarSampleLogged = false;
+                        com.hoverbar.app.UnifiedDock.paintHost(root,
+                                hh.layer == null ? null : hh.layer.view(),
+                                hh.shield, canvas);
+                    }
                 }
             };
             DockLayer layer = IsoDock.create(act, log, onTab, () -> {}, painter);

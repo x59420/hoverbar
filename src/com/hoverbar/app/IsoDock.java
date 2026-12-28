@@ -69,10 +69,6 @@ public final class IsoDock implements DockLayer {
     private final Method setSelectedOnlyMethod;
     private final Method setTabFillsMethod;
     private final Method setTabKeepLineMethod;
-    private final Method setComplementaryCrossfadeMethod;
-    private final Method setCapsuleRefractsSampledContentMethod;
-    private final Method setFillRevealByCapsuleClipMethod;
-    private final Method setLabelRevealByCapsuleClipMethod;
     private final Method setIconDisplayDpMethod;
     private final Method setIconDisplayDpsMethod;
     private final Method setBadgesMethod;
@@ -96,17 +92,6 @@ public final class IsoDock implements DockLayer {
         this.setSelectedOnlyMethod = iso.getMethod("setSelectedOnly", int.class);
         this.setTabFillsMethod = iso.getMethod("setTabFills", Bitmap[].class);
         this.setTabKeepLineMethod = iso.getMethod("setTabKeepLineColors", boolean[].class);
-        this.setComplementaryCrossfadeMethod =
-                iso.getMethod("setComplementaryCrossfade", boolean.class);
-        this.setCapsuleRefractsSampledContentMethod =
-                iso.getMethod("setCapsuleRefractsSampledContent",
-                        boolean.class);
-        this.setFillRevealByCapsuleClipMethod =
-                iso.getMethod("setFillRevealByCapsuleClip",
-                        boolean.class);
-        this.setLabelRevealByCapsuleClipMethod =
-                iso.getMethod("setLabelRevealByCapsuleClip",
-                        boolean.class);
         this.setIconDisplayDpMethod =
                 iso.getMethod("setIconDisplayDp", float.class);
         this.setIconDisplayDpsMethod =
@@ -323,30 +308,6 @@ public final class IsoDock implements DockLayer {
     @Override
     public void setTabKeepLineColors(boolean[] keepLine) {
         invoke(setTabKeepLineMethod, "setTabKeepLineColors", (Object) keepLine);
-    }
-
-    @Override
-    public void setComplementaryCrossfade(boolean enabled) {
-        invoke(setComplementaryCrossfadeMethod,
-                "setComplementaryCrossfade", enabled);
-    }
-
-    @Override
-    public void setCapsuleRefractsSampledContent(boolean enabled) {
-        invoke(setCapsuleRefractsSampledContentMethod,
-                "setCapsuleRefractsSampledContent", enabled);
-    }
-
-    @Override
-    public void setFillRevealByCapsuleClip(boolean enabled) {
-        invoke(setFillRevealByCapsuleClipMethod,
-                "setFillRevealByCapsuleClip", enabled);
-    }
-
-    @Override
-    public void setLabelRevealByCapsuleClip(boolean enabled) {
-        invoke(setLabelRevealByCapsuleClipMethod,
-                "setLabelRevealByCapsuleClip", enabled);
     }
 
     @Override

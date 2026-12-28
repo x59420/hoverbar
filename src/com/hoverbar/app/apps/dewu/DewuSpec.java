@@ -26,44 +26,16 @@ public final class DewuSpec implements UnifiedDock.Spec {
     // 得物切格动画把原生栏 alpha 写回 1.0（2026-12-27 日志格1/2/3
     // 背景已清但 alpha=1.0，原生图标露在 Dock 后面）：开 alpha 拦截。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
-    // 重影（山口 2026-12-28 00:19 真机 0.2.199：拖动没高亮、
-    // 点一下就有了、有重影）：得物两态不是同轮廓换色，是线框
-    // ↔实心两张不同图（官方包 6.7.0 两态位图实测，未选中墨迹
-    // 13-18%、选中 33-41%），0.2.199 开互补淡化是把丝目同轮廓
-    // 的画法用错了家——半程线框/实心各半透明叠在一起就是双
-    // 轮廓重影。关互补（共用默认关，这里明写防再开），改实心
-    // 按胶囊覆盖裁剪露出：线框全不透明打底，胶囊盖多少实心
-    // 露多少，和微信/闲鱼各自开的同一共用开关，只得物开。
-    @Override public boolean complementaryCrossfade() { return false; }
-    @Override public boolean fillRevealByCapsuleClip() {
-        return true;
-    }
-    // 文字跟手（山口 2026-12-28 02:13 得物乱）：图标已盖多少
-    // 露多少，文字旧口径覆盖过半才硬切。开文字裁剪只得物
-    // （共用开关默认关，其它家不变），文字选中色和图标同一截同步露。
-    @Override public boolean labelRevealByCapsuleClip() {
-        return true;
-    }
-    // 动画中间帧不进实心缓存只得物开（共用默认关）：旧版
-    // 跟随帧写进 fillIconCache，拖动照到的是动画中间帧、
-    // 大小形状乱变。开了只推画面，拖动用落定实心图。
-    @Override public boolean animFrameNoFillCache() { return true; }
-    // 胶囊不折射取样内容，只得物关（共用默认开，丝目/陌陌各自
-    // 关）：取样行全格实心经透镜色差折射错位叠回主层是重影的
-    // 第二层，得物选中图本身还带红/青边缘，折射复制更明显。
-    // 关了胶囊只折射宿主背景，图标/文字只在主层画一遍。
-    @Override public boolean capsuleRefractsSampledContent() {
-        return false;
-    }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
+    // 得物两态是线框/实心两张不同图（官方包 6.7.0 实测
+    // 未选中墨迹 13-18%、选中 33-41%），本家只管把两套图
+    // 取对，露出画法走统一口径。
     // 实心图本家直取（DewuIcons）：格内只有 dynamic（浅色）/
     // dynamic_dark（深色）两层同态图，隐藏层是另一主题不是
     // 选中态，通用 selector/隐藏层/探针都学不到选中图。
-    // 直取优先于通用学图：通用探针裁格假图先占实心缓存时
-    // （19:33 日志四格实心假学探针裁格），fillIconOverride 只在
-    // 缓存空时被问就永远轮不到，拖过去不变样、点一下靠动画
-    // 帧才有。开了优先，缓存来源不是本家实心图/选中捕获时
-    // 每轮先问本家替换。只得物开，其它家不变。
-    @Override public boolean fillIconOverrideFirst() { return true; }
+    // 本家实心直取全家优先于通用学图：探针裁格假图占缓存
+    // 也先问本家替换，拖动前选中一套就齐。
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
         return DewuIcons.selectedIcon(index, cell);
     }

@@ -75,14 +75,8 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.TabWidget"; }
     @Override public String anchorId() { return "tabs"; }
     @Override public boolean pressTransparentBase() { return true; }
-    // 拖动高亮盖多少露多少+文字同步跟手（山口真机 0.2.200
-    // 2026-12-28 01:48：中间图标选中态是对的、拖动的时候不对，
-    // 也会有一点渐变、文字不跟手）。旧默认整格 alpha 渐变：
-    // 中间发布图形状和线框完全不同，渐变叠着就是拖动不对。
-    // 共用开关默认关、只支付宝开，其它家不变；线框不透明打底，
-    // 实心和文字选中色只画胶囊盖住的那一截、同一截同步露。
-    @Override public boolean fillRevealByCapsuleClip() { return true; }
-    @Override public boolean labelRevealByCapsuleClip() { return true; }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 2; }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
@@ -125,28 +119,14 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 || "推荐".equals(text) || "Reco.".equals(text);
     }
 
-    // 实心直取优先+动画帧不进实心缓存：只支付宝开。动画
-    // 进行中拖动胶囊用落定实心，不被 Gif 中间帧带变。
-    @Override public boolean fillIconOverrideFirst() { return true; }
-    @Override public boolean animFrameNoFillCache() { return true; }
-
     // APNG 最长视频格 life 1.17 秒，120Hz 要 140 帧才播完；
     // 默认 42 帧中途截断跳落定图。150 帧盖住全程，Gif 停后
     // animIcon 返回落定实心同一对象，轻帧不推画面不白重组。
     @Override public int animFollowFrames() { return 150; }
 
-    /**
-     * 待父级整合的共用开关（默认关、只支付宝开）：首页/视频
-     * 实心是动态状态图（回顶部/推荐/custom 发布开关），共用层
-     * fillIconOverrideFirst 只在实心缓存空或来源非「本家实心图」
-     * 时才问本家，状态翻转后缓存里的旧实心永远不更新（回顶
-     * 还显示回顶部就是这条）。整合方法：Spec 加
-     * {@code default boolean dynamicFillIcon(int index){return false;}}
-     * 本方法加 @Override；UnifiedDock.refresh 的 fillFirst 条件
-     * 加 {@code || spec.dynamicFillIcon(i)}，动态格每轮刷新重问
-     * 本家实心并替换缓存（返回 null 保留旧图）。整合前本家
-     * 代码照常编译，状态翻转靠日志证据下一轮判。
-     */
+    // 首页/视频实心是动态状态图（回顶部/推荐/custom 发布
+    // 开关）：动态格每轮刷新重问本家实心并替换缓存，状态
+    // 翻转后不留旧图（返回 null 保留旧图）。
     @Override public boolean dynamicFillIcon(int index) {
         return index == 0 || index == 2;
     }

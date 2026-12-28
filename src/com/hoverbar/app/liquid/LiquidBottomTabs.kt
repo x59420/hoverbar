@@ -46,7 +46,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -63,9 +62,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -114,9 +110,6 @@ fun LiquidBottomTabs(
      *  不缩放不位移（panelOffset 恒 0）。设置页手机预览用——
      *  预览 Dock 要能拖，按住时页面界面不要动。 */
     staticContainer: Boolean = false,
-    /** 胶囊透镜折射取样层图标/文字（默认开，Kyant 原样）；
-     *  丝目/陌陌关：折射复制就是重影，胶囊只折射宿主背景。 */
-    capsuleRefractsSampledContent: Boolean = true,
     content: @Composable RowScope.((Int) -> Unit, Float, Float) -> Unit
 ) {
     val isLightTheme = !(darkOverride ?: isSystemInDarkTheme())
@@ -127,7 +120,6 @@ fun LiquidBottomTabs(
         (if (isLightTheme) Color(0xFFFAFAFA) else Color(0xFF121212))
             .copy(alpha = 0.4f)
 
-    val tabsBackdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val animationScope = rememberCoroutineScope()
@@ -269,9 +261,16 @@ fun LiquidBottomTabs(
             if (android.os.Build.VERSION.SDK_INT < 33) null else InteractiveHighlight(
                 animationScope = animationScope,
                 position = { size, _ ->
+                    // 高光 modifier 在已平移 panelOffset 的 Row 内，
+                    // 局部坐标不再加 panelOffset（旧写法双算）；
+                    // 格中心含容器 4dp 内边距（旧写法漏加，
+                    // 高光中心恒左偏 4dp）。
+                    val contentStartPx = with(density) { 4f.dp.toPx() }
                     Offset(
-                        if (isLtr) (dampedDragAnimation.value + 0.5f) * tabWidthNow + panelOffset
-                        else size.width - (dampedDragAnimation.value + 0.5f) * tabWidthNow + panelOffset,
+                        if (isLtr) contentStartPx +
+                            (dampedDragAnimation.value + 0.5f) * tabWidthNow
+                        else size.width - contentStartPx -
+                            (dampedDragAnimation.value + 0.5f) * tabWidthNow,
                         size.height / 2f
                     )
                 }
@@ -362,7 +361,18 @@ fun LiquidBottomTabs(
                                 " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value))
                         }
                         change.consume()
-                        val chipLeft = (logicalX(change.position.x) - grabOffset)
+                        // 胶囊中心跟手指，不保留按下时手指在格内的
+                        // 偏移：旧 grabOffset 恒定，手指到末格中心时
+                        // 胶囊中心能差半格、照在两格之间（2026-12-28
+                        // 截图胶囊中心离头像格中心约 0.46 格）。
+                        // 抓取偏移在拖过一格内渐变到半格（居中），
+                        // 接管瞬间不跳，拖到目标格时胶囊中心正对
+                        // 手指、照哪格就是手指哪格。
+                        val centreBlend =
+                            (abs(selectionX - downX) / tabW).coerceIn(0f, 1f)
+                        val effectiveGrab = grabOffset +
+                            (tabW / 2f - grabOffset) * centreBlend
+                        val chipLeft = (logicalX(change.position.x) - effectiveGrab)
                             .coerceIn(
                                 contentStart,
                                 contentStart + (count - 1) * tabW
@@ -375,7 +385,11 @@ fun LiquidBottomTabs(
                         if (nearest != lastNearest) {
                             lastNearest = nearest
                             onDragLog("长按拖动高亮跟手落点格=" + nearest +
-                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value))
+                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value) +
+                                " 手指格=" + String.format("%.2f",
+                                    (selectionX - contentStart) / tabW) +
+                                " 胶囊中心格=" + String.format("%.2f",
+                                    dampedDragAnimation.value + 0.5f))
                         }
                     }
                 } catch (e: CancellationException) {
@@ -402,7 +416,11 @@ fun LiquidBottomTabs(
                     onDragLog(
                         "长按拖动高亮跟手松手切页 落点格=" + targetIndex +
                         " 原选中格=" + startIndex +
-                        " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value)
+                        " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value) +
+                        " 手指格=" + String.format("%.2f",
+                            (selectionX - contentStart) / tabW) +
+                        " 胶囊中心格=" + String.format("%.2f",
+                            dampedDragAnimation.value + 0.5f)
                     )
                     // 松手走原生格点击同一回调。
                     onSelectedUpdated(targetIndex)
@@ -491,69 +509,6 @@ fun LiquidBottomTabs(
             }
         }
 
-        if (isBlurEnabled) {
-            CompositionLocalProvider(
-                LocalLiquidBottomTabScale provides {
-                    lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
-                },
-                // 取样层颜色 = 拖动时被拎起那颗的颜色：品牌色优先。
-                // 原版用 ColorFilter.tint(accent) 整层染色，会把头像也染掉，
-                // 这里改走 LocalContentColor，图标按内容色着色、头像保留原色。
-                LocalContentColor provides
-                        (if (accentOverride != 0) Color(accentOverride)
-                         else tabContentColor),
-                LocalLiquidBottomTabSample provides true,
-            ) {
-                Row(
-                    Modifier
-                        .clearAndSetSemantics {}
-                        .alpha(0f)
-                        .layerBackdrop(tabsBackdrop)
-                        .graphicsLayer { translationX = panelOffset }
-                        .drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { Capsule() },
-                            effects = {
-                                val progress = dampedDragAnimation.pressProgress
-                                vibrancy()
-                                blur(8f.dp.toPx())
-                                lens(
-                                    24f.dp.toPx() * progress,
-                                    24f.dp.toPx() * progress
-                                )
-                            },
-                            highlight = {
-                                Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress)
-                            },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
-                        .then(interactiveHighlight?.modifier ?: Modifier)
-                        .height(capsuleHeight)
-                        .fillMaxWidth()
-                        .padding(horizontal = 4f.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    content = { content(::activateTab, dragProgress, collapse) }
-                )
-            }
-        }
-
-        // 收起态点圆展开的顶层触摸面：格子自己的 clickable 铺满整颗圆，
-        // 子级消费后 Row 上的 clickable 永远收不到（点圆没反应根因）。
-        // 顶层盖一块同尺寸透明面接点击，其余区域不盖、触摸照常穿透。
-        if (collapsed && shownWidth != null) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .width(shownWidth)
-                    .height(containerHeight)
-                    .clickable(
-                        interactionSource = collapsedInteraction,
-                        indication = null,
-                        onClick = onCollapsedTap
-                    )
-            )
-        }
-
         if (tabWidth > 0f) {
             if (isBlurEnabled) {
                 Box(
@@ -568,11 +523,10 @@ fun LiquidBottomTabs(
                         // 胶囊只绘制不接手势：整条拖动在容器层，
                         // 任意一格按下都能拖（同设置页底栏）。
                         .drawBackdrop(
-                            backdrop = if (capsuleRefractsSampledContent) {
-                                rememberCombinedBackdrop(backdrop, tabsBackdrop)
-                            } else {
-                                backdrop
-                            },
+                            // 胶囊全家只折射宿主背景，不折射取样
+                            // 层图标/文字：折射复制错位叠回主层
+                            // 就是重影。图标/文字只在主层画一遍。
+                            backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress

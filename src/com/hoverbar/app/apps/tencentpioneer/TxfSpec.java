@@ -51,15 +51,11 @@ public final class TxfSpec implements UnifiedDock.Spec {
     @Override public Bitmap lineIconOverride(int index, int count, View cell) {
         return TxfIcons.lineIcon(index, count, cell);
     }
-    // 本家实心先于通用学图（只先锋开）：社群格通用探针会把
+    // 本家实心直取全家优先于通用学图：社群格通用探针会把
     // a() 深色手柄图学进缓存占位，本家 APNG 末帧绿气泡
     // 轮不到（山口 2026-12-28 01:36 社群图标不对）。
-    @Override public boolean fillIconOverrideFirst() { return true; }
-    // 拖动高亮只一张选中图按胶囊盖住比例露（只先锋开，
-    // 共用开关默认关）：默认整格 alpha 渐变，照到图标按
-    // 距离一帧一帧变样（山口 2026-12-28 01:37）；开了
-    // 实心 alpha=1 只画胶囊盖住的那截，线框打底。
-    @Override public boolean fillRevealByCapsuleClip() { return true; }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TxfBaseColor.onSelectedChanged(bar, decor, selected);
     }

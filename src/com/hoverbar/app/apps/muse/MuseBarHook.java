@@ -72,6 +72,25 @@ public final class MuseBarHook {
      */
     private static final ThreadLocal<Integer> IN_HOST = new ThreadLocal<Integer>();
 
+    /**
+     * 正在 compose 状态胶囊（X/2no.invoke / X/2nt.A05/A06 /
+     * X/2dc.A02，官方包 21.0.0.28.138 拆包定准）：胶囊背景
+     * X/2UG.A03 主题实色 A08、高度 32dp（A02）或内容高
+     * （A06），旧几何判据高 36dp 起认不到 32dp 那颗、宽超
+     * 220dp 也认不到，认不到就没人压 alpha；外层 X/2no 还
+     * 有 AnimatedVisibility 淡入淡出 150ms（fadeIn 初值 0、
+     * fadeOut 目标 0，isPillHidden/isCompactAvatar 切换时
+     * 整颗胶囊淡到完全透明）。山口 2026-12-28 12:24 真机
+     * 0.2.201：状态胶囊偶尔还是会变完全透明。改精确作用域：
+     * 胶囊 compose 期间背景创建直接把颜色 alpha 写成 230
+     * （90% 不透明），淡入淡出 alpha 钳到 1 不再整颗淡没，
+     * 形状/位置/文字原生不变。不靠几何猜认胶囊。
+     */
+    private static final ThreadLocal<Integer> IN_PILL = new ThreadLocal<Integer>();
+    private static final AtomicInteger PILL_BG_PRESSED = new AtomicInteger();
+    private static final AtomicInteger PILL_FADE_CLAMPED = new AtomicInteger();
+    private static final AtomicInteger COMPOSER_CHAIN_PRESSED = new AtomicInteger();
+
     private static void enter(ThreadLocal<Integer> tl) {
         Integer d = tl.get();
         tl.set(Integer.valueOf(d == null ? 1 : d.intValue() + 1));
@@ -125,6 +144,8 @@ public final class MuseBarHook {
         hookHostScope(cl);
         hookExtraBackgroundPaths(cl);
         hookComposerBox(cl);
+        hookStatusPillScope(cl);
+        hookComposerChain(cl);
         hookScrollArrow(cl);
         hookTabRootContentPadding(cl);
         hookContentPaddingMeasure(cl);
@@ -270,6 +291,29 @@ public final class MuseBarHook {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
+                        if (MuseDockController.suppressNative()
+                                && inScope(IN_PILL)
+                                && args.length > 2
+                                && args[2] instanceof Long) {
+                            long c = ((Long) args[2]).longValue();
+                            if ((c & 0x3FL) == 0L
+                                    && (c >>> 56) != 0xE6L) {
+                                args[2] = Long.valueOf(
+                                        (c & 0x00FFFFFFFFFFFFFFL)
+                                                | (0xE6L << 56));
+                                int pn = PILL_BG_PRESSED
+                                        .incrementAndGet();
+                                if (pn == 1 || pn % 50 == 0) {
+                                    Glass.log("Muse:状态胶囊背景创建"
+                                            + "已压90%不透明 第" + pn
+                                            + "次 原alpha=" + (c >>> 56)
+                                            + " 颜色=" + colorDesc(args[2])
+                                            + "（精确作用域认胶囊，"
+                                            + "不靠几何；形状位置原生）");
+                                }
+                            }
+                            return chain.proceed(args);
+                        }
                         if (MuseDockController.suppressNative()) {
                             if (inBar()) {
                                 if (BG_STRIPPED.incrementAndGet() == 1) {
@@ -291,6 +335,22 @@ public final class MuseBarHook {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
+                        if (MuseDockController.suppressNative()
+                                && inScope(IN_PILL)
+                                && args.length > 1 && args[1] != null) {
+                            Object pressed = copyBrushAlpha(args[1], true);
+                            if (pressed != null) {
+                                args[1] = pressed;
+                                int pn = PILL_BG_PRESSED
+                                        .incrementAndGet();
+                                if (pn == 1 || pn % 50 == 0) {
+                                    Glass.log("Muse:状态胶囊渐变背景"
+                                            + "创建已压90%不透明 第" + pn
+                                            + "次（精确作用域认胶囊）");
+                                }
+                            }
+                            return chain.proceed(args);
+                        }
                         if (MuseDockController.suppressNative()
                                 && (inBar() || inScope(IN_HOST))) {
                             if (BRUSH_STRIPPED.incrementAndGet() == 1) {
@@ -672,6 +732,17 @@ public final class MuseBarHook {
     /** 上次因对话框高度变请宿主重排时的单段高 px，防每帧重排。 */
     private static volatile int lastRelayoutHeightPx = -1;
     private static volatile boolean opacityGuardTripped;
+    private static volatile long opacityGuardTrippedAtMs;
+    /**
+     * 已认准的对话框/审批段背景节点（弱引用集）：严格判据认中
+     * 一次就记身份，之后键盘动画/侧栏右移/渐变帧几何对不上
+     * 也按身份压 90%，不再偶尔恢复实色。节点随对话框拆除
+     * 弱引用自动清，不认几何猜新节点。
+     */
+    private static final java.util.Set<Object> COMPOSER_NODES =
+            java.util.Collections.synchronizedSet(
+                    java.util.Collections.newSetFromMap(
+                            new java.util.WeakHashMap<Object, Boolean>()));
     private static volatile boolean clearanceGuardTripped;
     /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
     private static volatile float lastRelayoutOffsetDp = Float.NaN;
@@ -869,6 +940,343 @@ public final class MuseBarHook {
     }
 
     /**
+     * 状态胶囊精确作用域（官方包 21.0.0.28.138 拆包）：
+     * X/2no.invoke 是 HatchStatusPill 外层，里面
+     * AnimatedVisibility（AbstractC57613Ra.A07）enter=
+     * fadeIn(tween150, 初值0)、exit=fadeOut(tween150, 目标0)，
+     * visible=!(isCompactAvatar||isPillHidden)；X/2nt.A05/A06
+     * 是胶囊容器（背景 X/2UG.A03 主题色 A08），X/2dc.A02 是
+     * 文字胶囊（高 32dp，背景同 A08）。这四处 compose 期间
+     * 标记 IN_PILL：背景创建压 90%（hookBackground 内），
+     * fadeIn/fadeOut 构造（X/3RW.A03/A0D）只在胶囊作用域内
+     * 把 alpha 钳到 1，整颗胶囊不再淡到完全透明；出现/消失
+     * 照原生 visible 切换，只是不再淡。其它页面的淡入淡出
+     * 不在作用域内，不动。
+     */
+    private static void hookStatusPillScope(ClassLoader cl) {
+        hookScopeMethod(cl, "X.2no", "invoke", 2);
+        hookScopeMethod(cl, "X.2nt", "A05", 12);
+        hookScopeMethod(cl, "X.2nt", "A06", 7);
+        hookScopeMethod(cl, "X.2dc", "A02", 7);
+        // fadeIn(spec, initialAlpha)：胶囊作用域内初值钳到 1。
+        try {
+            Class<?> c = Class.forName("X.3RW", false, cl);
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A03".equals(m.getName()) && pt.length == 2
+                        && pt[1] == float.class) {
+                    m.setAccessible(true);
+                    Hooks.hook(m).intercept(chain -> {
+                        Object[] args = chain.getArgs().toArray();
+                        if (inScope(IN_PILL)
+                                && MuseDockController.suppressNative()
+                                && args.length > 1
+                                && args[1] instanceof Float
+                                && ((Float) args[1]).floatValue() < 1f) {
+                            int fn = PILL_FADE_CLAMPED.incrementAndGet();
+                            if (fn == 1 || fn % 50 == 0) {
+                                Glass.log("Muse:状态胶囊淡入alpha已钳到1"
+                                        + " 第" + fn + "次 原初值="
+                                        + args[1]
+                                        + "（胶囊不再淡到完全透明，"
+                                        + "背景恒定90%不透明）");
+                            }
+                            args[1] = Float.valueOf(1f);
+                        }
+                        return chain.proceed(args);
+                    });
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-pill-fadein",
+                    "Muse:状态胶囊淡入钳制钩子挂不上 " + t
+                            + " 胶囊出现时可能还会淡");
+        }
+        // fadeOut(spec)：目标 alpha 写死 0 在构造里，胶囊作用域
+        // 内按同结构重构目标 1 的 exit（X/3RY(X/3Ri(null,
+        // X/3Rd(spec,1f),null,null,空集,false))，照 A0D 原样
+        // 只改目标值）；构造失败退回原生 fadeOut 并记警告。
+        try {
+            Class<?> c = Class.forName("X.3RW", false, cl);
+            final ClassLoader fcl = cl;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A0D".equals(m.getName()) && pt.length == 1) {
+                    m.setAccessible(true);
+                    Hooks.hook(m).intercept(chain -> {
+                        Object[] args = chain.getArgs().toArray();
+                        if (inScope(IN_PILL)
+                                && MuseDockController.suppressNative()
+                                && args.length > 0 && args[0] != null) {
+                            Object exit = fadeOutToOne(fcl, args[0]);
+                            if (exit != null) {
+                                int fn = PILL_FADE_CLAMPED
+                                        .incrementAndGet();
+                                if (fn == 1 || fn % 50 == 0) {
+                                    Glass.log("Muse:状态胶囊淡出"
+                                            + "目标alpha已钳到1 第" + fn
+                                            + "次（胶囊不再淡到完全"
+                                            + "透明，背景恒定90%不透明）");
+                                }
+                                return exit;
+                            }
+                            Glass.warnOnce("muse-pill-fadeout-build",
+                                    "Muse:状态胶囊淡出重构失败"
+                                            + " 退回原生fadeOut"
+                                            + " 胶囊消失时可能还会淡");
+                        }
+                        return chain.proceed(args);
+                    });
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-pill-fadeout",
+                    "Muse:状态胶囊淡出钳制钩子挂不上 " + t
+                            + " 胶囊消失时可能还会淡");
+        }
+    }
+
+    /** 给指定类方法套 IN_PILL 作用域标记（compose 同线程嵌套）。 */
+    private static void hookScopeMethod(ClassLoader cl, String cls,
+                                        String name, int paramCount) {
+        try {
+            Class<?> c = Class.forName(cls, false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                if (name.equals(m.getName())
+                        && m.getParameterCount() == paramCount) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-pill-scope-" + cls + name,
+                        "Muse:状态胶囊作用域钩子找不到 " + cls + "."
+                                + name + "/" + paramCount
+                                + " 胶囊90%可能压不上");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                enter(IN_PILL);
+                try {
+                    return chain.proceed(chain.getArgs().toArray());
+                } finally {
+                    exit(IN_PILL);
+                }
+            });
+            Glass.log("Muse:状态胶囊作用域 已挂 " + cls + "." + name);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-pill-scope-fail-" + cls + name,
+                    "Muse:状态胶囊作用域钩子挂不上 " + cls + "."
+                            + name + " " + t);
+        }
+    }
+
+    /** 按 fadeOut 原结构构造目标 alpha=1 的 exit transition。 */
+    private static Object fadeOutToOne(ClassLoader cl, Object spec) {
+        try {
+            Class<?> rd = Class.forName("X.3Rd", false, cl);
+            java.lang.reflect.Constructor<?> rdCtor = null;
+            for (java.lang.reflect.Constructor<?> ctor
+                    : rd.getDeclaredConstructors()) {
+                if (ctor.getParameterCount() == 2
+                        && ctor.getParameterTypes()[1] == float.class) {
+                    rdCtor = ctor;
+                    break;
+                }
+            }
+            Class<?> ri = Class.forName("X.3Ri", false, cl);
+            java.lang.reflect.Constructor<?> riCtor = null;
+            for (java.lang.reflect.Constructor<?> ctor
+                    : ri.getDeclaredConstructors()) {
+                if (ctor.getParameterCount() == 6) {
+                    riCtor = ctor;
+                    break;
+                }
+            }
+            Class<?> ry = Class.forName("X.3RY", false, cl);
+            java.lang.reflect.Constructor<?> ryCtor = null;
+            for (java.lang.reflect.Constructor<?> ctor
+                    : ry.getDeclaredConstructors()) {
+                if (ctor.getParameterCount() == 1) {
+                    ryCtor = ctor;
+                    break;
+                }
+            }
+            Class<?> sets = Class.forName("X.83h", false, cl);
+            Method emptySet = null;
+            for (Method m : sets.getDeclaredMethods()) {
+                if ("A0D".equals(m.getName())
+                        && m.getParameterCount() == 0) {
+                    emptySet = m;
+                    break;
+                }
+            }
+            if (rdCtor == null || riCtor == null || ryCtor == null
+                    || emptySet == null) return null;
+            rdCtor.setAccessible(true);
+            riCtor.setAccessible(true);
+            ryCtor.setAccessible(true);
+            emptySet.setAccessible(true);
+            Object fade = rdCtor.newInstance(spec, Float.valueOf(1f));
+            Object data = riCtor.newInstance(null, fade, null, null,
+                    emptySet.invoke(null), Boolean.FALSE);
+            return ryCtor.newInstance(data);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 对话框背景精确压 90%（官方包拆包）：对话框整列父层
+     * X/1E1.invoke(Modifier,Composer,Integer) 的 modifier 是
+     * 调用方传进来的对话框容器链，背景元素 X/39r 就在这条链
+     * 里（或在更外层 Surface，链里没有时日志报链元素、靠
+     * 节点身份记忆兜底）。山口 2026-12-28 12:24 真机
+     * 0.2.201：对话框偶尔变实色——旧路只靠绘制节点几何认框
+     * 压 alpha，键盘动画/侧栏右移/渐变帧认框失败就恢复
+     * 实色。改在整列 compose 前把链里背景元素颜色 alpha
+     * 直接写成 230（渐变压色标），元素其余字段原样重构，
+     * 形状/位置/抬高不动；链里没有背景元素如实记日志。
+     */
+    private static void hookComposerChain(final ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("X.1E1", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("invoke".equals(m.getName()) && pt.length == 3
+                        && pt[0].getName().equals("X.3du")) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-composer-chain-nomethod",
+                        "Muse:对话框链背景钩子找不到X.1E1.invoke"
+                                + " 对话框可能偶尔恢复实色");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                try {
+                    if (MuseDockController.suppressNative()
+                            && args.length > 0 && args[0] != null) {
+                        Object pressed = pressChainBackground90(
+                                args[0], cl);
+                        if (pressed != null) args[0] = pressed;
+                    }
+                } catch (Throwable t) {
+                    Glass.warnOnce("muse-composer-chain",
+                            "Muse:对话框链背景压90%失败退回原生链 "
+                                    + t);
+                }
+                return chain.proceed(args);
+            });
+            Glass.log("Muse:对话框链背景压90%钩子 已挂 类=X.1E1");
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-composer-chain-hook",
+                    "Muse:对话框链背景钩子挂不上 " + t
+                            + " 对话框可能偶尔恢复实色");
+        }
+    }
+
+    /**
+     * modifier 链里背景元素 X/39r 颜色 alpha 写成 230 重构链；
+     * 渐变 brush 压色标 alpha。链里没有背景元素返回 null 并
+     * 记链元素日志（背景在更外层 Surface 时靠节点身份记忆）。
+     */
+    private static Object pressChainBackground90(Object modifier,
+                                                 ClassLoader cl)
+            throws Exception {
+        Class<?> modCls = Class.forName("X.3du", false, cl);
+        java.util.List<Object> elements = new java.util.ArrayList<Object>();
+        collectElements(modifier, modCls, elements, 0);
+        if (elements.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (Object e : elements) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(e == null ? "null" : e.getClass().getName());
+        }
+        boolean changed = false;
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        for (Object e : elements) {
+            Object pressed = e;
+            if (e != null && "X.39r".equals(e.getClass().getName())) {
+                Object color = fieldOf(e, "A01");
+                // 元素字段：A01=颜色 A02=brush A03=shape
+                // A04=onDraw lambda（官方包 X/39r 核对；节点
+                // X/39q 字段序不同，不要混）。
+                Object elemBrush = fieldOf(e, "A02");
+                Object shape = fieldOf(e, "A03");
+                Object onDraw = fieldOf(e, "A04");
+                long newColor = color instanceof Long
+                        ? ((Long) color).longValue() : 0L;
+                Object newBrush = elemBrush;
+                boolean elemChanged = false;
+                if (elemBrush != null) {
+                    Object pb = copyBrushAlpha(elemBrush, true);
+                    if (pb != null) {
+                        newBrush = pb;
+                        elemChanged = true;
+                    }
+                } else if (color instanceof Long
+                        && (newColor & 0x3FL) == 0L
+                        && (newColor >>> 56) != 0xE6L) {
+                    newColor = (newColor & 0x00FFFFFFFFFFFFFFL)
+                            | (0xE6L << 56);
+                    elemChanged = true;
+                }
+                if (elemChanged) {
+                    try {
+                        java.lang.reflect.Constructor<?> ctor = null;
+                        for (java.lang.reflect.Constructor<?> ct
+                                : e.getClass().getDeclaredConstructors()) {
+                            if (ct.getParameterCount() == 4) {
+                                ctor = ct;
+                                break;
+                            }
+                        }
+                        if (ctor != null) {
+                            ctor.setAccessible(true);
+                            pressed = ctor.newInstance(newBrush, shape,
+                                    onDraw, Long.valueOf(newColor));
+                            changed = true;
+                        }
+                    } catch (Throwable t) {
+                        Glass.warnOnce("muse-composer-chain-elem",
+                                "Muse:对话框背景元素重构失败 " + t);
+                    }
+                }
+            }
+            out.add(pressed);
+        }
+        if (!changed) {
+            if (BG_SEEN.add("composer-chain|" + sb)) {
+                Glass.log("Muse:对话框链里没有可压背景元素"
+                        + " 链元素=[" + sb + "] 背景可能在更外层"
+                        + "Surface，靠节点身份记忆压90%");
+            }
+            return null;
+        }
+        Object result = modCls.getField("A00").get(null);
+        Method then = modCls.getMethod("B0u", modCls);
+        then.setAccessible(true);
+        for (Object e : out) result = then.invoke(result, e);
+        int cn = COMPOSER_CHAIN_PRESSED.incrementAndGet();
+        if (cn == 1 || cn % 50 == 0) {
+            Glass.log("Muse:对话框链背景已压90%不透明 第" + cn
+                    + "次 链元素=[" + sb + "]（整列compose前"
+                    + "写死alpha，键盘/侧栏帧不再恢复实色）");
+        }
+        return result;
+    }
+
+    /**
      * 回到底部箭头同步抬高（2026-12-27 19:38 山口真机截图：滑
      * 列表出现的蓝色向下箭头压在对话框下缘/Dock 上缘之间被挡
      * 一截；19:39 定口径：箭头位置也要和原生一样、相对对话框
@@ -1036,7 +1444,8 @@ public final class MuseBarHook {
      * 对话框后面透出来重叠，19:09 截图就是这样）。
      * 只登记不改节点颜色，底色压透明判据不变。
      */
-    private static boolean noteComposerRect(android.graphics.Rect rect,
+    private static boolean noteComposerRect(Object node,
+                                            android.graphics.Rect rect,
                                             int screenW, int screenH,
                                             float density, boolean solid,
                                             Object colorObj) {
@@ -1089,6 +1498,7 @@ public final class MuseBarHook {
                         - composerHeightPx) > 2
                         || Math.abs(rect.top - composerTopPx) > 2;
                 approvalTopPx = rect.top;
+                if (node != null) COMPOSER_NODES.add(node);
                 approvalLastSeenMs =
                         android.os.SystemClock.uptimeMillis();
                 composerTopPx = rect.top;
@@ -1208,6 +1618,7 @@ public final class MuseBarHook {
             }
             composerMainHeightPx = rect.height();
             composerMainTopPx = rect.top;
+            if (node != null) COMPOSER_NODES.add(node);
             if (segRgb >= 0L) composerMainColorRgb = segRgb;
             // 对话框高度变了（首次量到/打字长高）请宿主重排：聊天
             // 列表让开量含对话框高，量到前那次组合只给了 Dock
@@ -1286,7 +1697,11 @@ public final class MuseBarHook {
     }
     private static void pressOpacity90(Object node, boolean exact,
                                        String what) {
-        if (opacityGuardTripped) return;
+        // 熔断只冷却 10 秒不再永久停压：一次异常永久停压会让
+        // 胶囊/对话框之后一直恢复原样（偶尔透明/实色根因之一）。
+        if (opacityGuardTripped
+                && android.os.SystemClock.uptimeMillis()
+                        - opacityGuardTrippedAtMs < 10000L) return;
         try {
             Object color = fieldOf(node, "A01");
             if (!(color instanceof Long)) {
@@ -1332,6 +1747,8 @@ public final class MuseBarHook {
             }
         } catch (Throwable t) {
             opacityGuardTripped = true;
+            opacityGuardTrippedAtMs =
+                    android.os.SystemClock.uptimeMillis();
             Glass.warnOnce("muse-guard-opacity",
                     "Muse:闪退防护命中 " + what + "90%不透明已停用"
                             + "退回原生 " + t);
@@ -2021,7 +2438,10 @@ public final class MuseBarHook {
 
     /** 对话框渐变背景压 90%：色标 alpha 当帧压回，写回记日志。 */
     private static void pressBrushOpacity90(Object node, Object brush) {
-        if (opacityGuardTripped || brush == null) return;
+        if (brush == null) return;
+        if (opacityGuardTripped
+                && android.os.SystemClock.uptimeMillis()
+                        - opacityGuardTrippedAtMs < 10000L) return;
         try {
             Object pressed = copyBrushAlpha(brush, true);
             if (pressed == null) return;
@@ -2039,6 +2459,8 @@ public final class MuseBarHook {
             }
         } catch (Throwable t) {
             opacityGuardTripped = true;
+            opacityGuardTrippedAtMs =
+                    android.os.SystemClock.uptimeMillis();
             Glass.warnOnce("muse-guard-opacity-brush",
                     "Muse:闪退防护命中 对话框渐变90%不透明已停用"
                             + "退回原生 " + t);
@@ -2301,18 +2723,17 @@ public final class MuseBarHook {
         Object brush = fieldOf(node, "A03");
         Object color = fieldOf(node, "A01");
         // 状态胶囊（2026-12-28 01:30 山口定：和对话框一样压到
-        // 90% 不透明、位置原生；01:31 有时直接透明有时没透明）：
-        // 头像下方居中宽胶囊（01:27/01:29 截图约宽 117dp 高
-        // 59dp、顶约 102dp），原生 alpha 随页眉 scrim 进度变、
-        // 滚动态和静止态不一样，所以一会儿透明一会儿实色。
-        // 只认顶部居中宽高比像胶囊的纯色背景节点，alpha 精确
-        // 压到 230，形状位置不动；头像方节点宽高比不够不进，
-        // 日期小胶囊高不够不进。日志记矩形/原颜色，下一轮证明
-        // 认的是不是状态胶囊。
+        // 90% 不透明、位置原生）：主路已改精确作用域
+        // （hookStatusPillScope，背景创建压 230 + 淡入淡出
+        // alpha 钳 1），这里几何只作兜底。官方包拆包：文字
+        // 胶囊高 32dp（旧判据 36dp 起认不到）、长文字宽可超
+        // 220dp，兜底判据按原生尺寸放宽高 28..84dp、宽
+        // 64..300dp，仍要求顶部居中宽高比像胶囊的纯色节点，
+        // 头像方节点/日期小胶囊不进，形状位置不动。
         if (brush == null && density > 0f
-                && nodeRect.width() >= 80f * density
-                && nodeRect.width() <= 220f * density
-                && nodeRect.height() >= 36f * density
+                && nodeRect.width() >= 64f * density
+                && nodeRect.width() <= 300f * density
+                && nodeRect.height() >= 28f * density
                 && nodeRect.height() <= 84f * density
                 && nodeRect.width() > nodeRect.height() * 1.4f
                 && nodeRect.top >= 48f * density
@@ -2332,15 +2753,21 @@ public final class MuseBarHook {
             pressOpacity90(node, true, "状态胶囊");
             return;
         }
-        boolean isComposer = noteComposerRect(nodeRect, screenW, screenH,
-                density, brush == null, color);
-        if (isComposer) {
+        boolean isComposer = noteComposerRect(node, nodeRect, screenW,
+                screenH, density, brush == null, color);
+        if (isComposer || COMPOSER_NODES.contains(node)) {
             // 对话框+审批卡整体不透明度压到 90%（2026-12-27
             // 19:37 山口定，旧 95% 口径改 90%，审批框同样
             // 90%）：只改背景节点颜色 alpha 位，形状/停位/
             // 连在一起整体抬高不变。原 alpha 本就低于 90%
-            // 的不往上提。
-            pressComposerOpacity90(node);
+            // 的不往上提。已认准节点按身份压：键盘动画/侧栏
+            // 右移/渐变帧几何对不上也压，不再偶尔恢复实色
+            // （2026-12-28 12:24 山口真机 0.2.201）。
+            if (brush != null) {
+                pressBrushOpacity90(node, brush);
+            } else {
+                pressComposerOpacity90(node);
+            }
             return;
         }
         // 对话框恢复实色防线（2026-12-28 01:31 山口真机）：认框

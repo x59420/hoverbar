@@ -52,7 +52,6 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public Bitmap animIcon(int index, View cell) {
         return QqIcons.animIcon(index, cell);
     }
-    @Override public boolean animFrameNoFillCache() { return true; }
     // 显示框照原生图标层 29dp（官方包 setIconSize 29dp、
     // Lottie 画布 58x58）：图就是图标层本身，29dp 框里
     // 字形是原生大小；总高 29+3+14=46dp，图标中心在
@@ -62,16 +61,8 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 撤掉。下一轮日志 QqIcons 记图标层实测尺寸/墨迹框
     // 验真 29dp 和字形对齐。
     @Override public float iconDisplayDp() { return 29f; }
-    // 拖动高亮盖多少露多少（山口 2026-12-28 01:42：
-    // QQ文字也是没跟手）：图标实心和文字选中色都按
-    // 胶囊盖住的横向区间裁剪露出，同一截同步。
-    // 共用开关默认关、只 QQ 开（微信同开关各自开）。
-    @Override public boolean fillRevealByCapsuleClip() {
-        return true;
-    }
-    @Override public boolean labelRevealByCapsuleClip() {
-        return true;
-    }
+    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
+    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 原生文字两态色实测：选中格标签 TextView 当前色
     // （原生蓝）/未选中格标签色。没推时文字跟图标主色，
     // 频道/联系人/动态实心图主色是白（深色），拖过去
