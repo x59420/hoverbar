@@ -1327,7 +1327,7 @@ private fun GlassSurface(
                     label = label,
                     image = if (count == -3) badgeImage else null,
                     dot = count == -1,
-                    sampled = sampled
+                    sampled = false
                 )
             }
         }
