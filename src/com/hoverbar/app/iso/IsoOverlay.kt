@@ -32,11 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -948,19 +946,12 @@ private fun GlassSurface(
                     collapseProgress = collapseProgress,
                     onCollapsedTap = onFeedExpand
                 ) { activate, drag, collapse ->
-                    // 拖动时高亮跟着手指那一颗走：progress 就是当前拖动位置，
-                    // 没拖动时它就等于选中项（LaunchedEffect 会同步）。
-                    // 以前这里固定写死 selectedIndex —— 用户在微信上长按把高亮拖走之后，
-                    // 原来那一颗仍然亮着高亮色，就是这条造成的。
-                    // 用四舍五入而不是截断：拖动时手指过了半格，高亮就该交给下一颗。
-                    // 以前写的是 toInt()，从第 1 格拖到第 2 格要等进度到 1.0 才换，
-                    // 中间那一段「原来选中的那颗一直亮着」，看起来就是没跟手。
+                    // 上游机制：主层全格只画未选中（线框图标+未选中
+                    // 文字色），取样层全格只画选中态（实心图标+文字
+                    // 选中色，动图选中态是落定最后一帧），胶囊折射
+                    // 取样层盖多少露多少。followed 只供收起滑动和
+                    // 日志，不再决定哪格画实心。
                     val followed = drag.roundToInt().coerceIn(0, labels.lastIndex)
-                    // 胶囊精确位置 drag（格为单位）：每格选中态比例 =
-                    // 胶囊盖住该格的比例，照到一点变一点。
-                    // 取样层（被拎起来那颗胶囊的底图）里，每一格都按「已经拎起来」画：
-                    // 这样拖动时慢慢滑过去的那一颗，图标和字一直保持着色 + 实心，
-                    // 不会「胶囊滑到了、里面却还是线框」。主层不受影响。
                     val sampled = LocalLiquidBottomTabSample.current
                     // 画面侧证据：主层高亮格随胶囊变的那一刻记下来
                     // （取样层不记，免重复）。手势日志只有触发/落点
@@ -975,7 +966,7 @@ private fun GlassSurface(
                         onDragLog(
                                 "画面高亮格=" + followed +
                                 " 胶囊位置=" + String.format("%.2f", drag) +
-                                " 选中态比例=" + ratios +
+                                " 胶囊覆盖比例=" + ratios +
                                 " 选中格=" + selectedIndex
                             )
                         }
@@ -984,14 +975,6 @@ private fun GlassSurface(
                     val noIcons = icons.all { it == null }
                     labels.forEachIndexed { index, label ->
                         val isSelected = index == followed
-                        // 统一口径：胶囊盖住该格的比例就是选中
-                        // 露出比例；取样层/收起只认选中格整格。
-                        val overlap = if (sampled || collapse > 0f) {
-                            if (isSelected) 1f else 0f
-                        } else {
-                            (1f - abs(drag - index)).coerceIn(0f, 1f)
-                        }
-                        val showFill = sampled || overlap > 0.5f
                         // 收起：非选中格前半程淡出；选中格滑到圆心，图标放大到
                         // 24dp（用户定，29dp 太大）。旧版缩到 0.78 只剩约 19dp，
                         // 圆里看着太小，不再缩小。
@@ -1042,16 +1025,18 @@ private fun GlassSurface(
                             val lineIcon = displayIcons.getOrNull(index)
                             val fillIcon = fills.getOrNull(index)
                                 ?: icons.getOrNull(index)
-                            val nativeIcon = if (!sampled
-                                && collapse == 0f
-                                && lineIcon != null && fillIcon != null) fillIcon
-                            else if (showFill) fillIcon else lineIcon
-                            // 选中实心图原图原色完全不动；未选中方式2 只翻黑白灰、
-                            // 彩色保留（用户 2026-12-19 选定，21 家同步）。
-                            // 文字跟随当前显示那张图标的主色（未选中取翻完后的主色）。
-                            // 文字色按胶囊盖住比例在未选中/选中色之间
-                            // 渐变，不许过半格才跳变（拖动生效不完全
-                            // 的一截就是文字色跳变、图标渐变对不上）。
+                            // 主层未选中、取样层选中态，全格同口径；
+                            // 收起时胶囊淡没，选中格主层直接画实心
+                            // （圆里只剩这一格）。动图：fills 是落定
+                            // 最后一帧，拖动露它；点格/落定后动画帧
+                            // 逐帧推 fills，胶囊下播的就是动画。
+                            val nativeIcon = if (sampled) fillIcon
+                                else if (collapse > 0f && isSelected) fillIcon
+                                else lineIcon
+                            // 选中实心图原图原色完全不动；未选中方式2
+                            // 只翻黑白灰、彩色保留（用户 2026-12-19
+                            // 选定）。文字色同层口径：取样层选中色、
+                            // 主层未选中色，收起选中格主层选中色。
                             val fillInk = if (selectedLabelColor != 0) {
                                 selectedLabelColor
                             } else {
@@ -1065,86 +1050,24 @@ private fun GlassSurface(
                                 displayInks.getOrNull(index)
                                     ?.takeIf { it != 0 }
                             }
-                            // 文字跟手全家统一：主层文字不走这里的
-                            // 整格色（下面双层裁剪画），ink 只作
-                            // 取样层/收起单层色。
-                            val inkFraction = if (sampled
-                                || collapse > 0f) {
-                                if (isSelected) 1f else 0f
-                            } else overlap
-                            val ink = lerp(
-                                if (lineInk != null) Color(lineInk)
-                                    else contentColor,
+                            val ink = if (sampled ||
+                                (collapse > 0f && isSelected)) {
                                 if (fillInk != null) Color(fillInk)
-                                    else contentColor,
-                                inkFraction
-                            )
+                                else contentColor
+                            } else {
+                                if (lineInk != null) Color(lineInk)
+                                else contentColor
+                            }
                             // icons 为空 = 这个宿主一个真实图标都没取到：
                             // 干脆不画图标，只留文字。以前这里会退回一套通用线稿图标，
                             // 跟原生完全对不上，用户看到的就是「tab 图标都不对」。
                             // 用户明确要求：**只显示原生图标，不要线稿代替**。
                             // 取不到图标就只留文字。
-                            if (!sampled && icons.isNotEmpty() && nativeIcon != null) {
-                                Box(modifier = Modifier.size(iconDp.dp)) {
-                                // 主层线框不透明打底、实心只画胶囊
-                                // 盖住的那截：盖多少露多少，不整格
-                                // 渐变、不互补淡化。
-                                if (!sampled && collapse == 0f
-                                        && lineIcon != null && fillIcon != null
-                                        && lineIcon !== fillIcon) {
-                                    androidx.compose.foundation.Image(
-                                        bitmap = lineIcon,
-                                        contentDescription = null,
-                                        modifier = iconSizeModifier
-                                            .graphicsLayer {
-                                                alpha = 1f
-                                                translationY = with(density) {
-                                                    iconCenterShiftDp.dp.toPx()
-                                                }
-                                            },
-                                        contentScale = ContentScale.Fit,
-                                        filterQuality = FilterQuality.High,
-                                        colorFilter = null
-                                    )
-                                }
-                                val revealClip = !sampled
-                                    && collapse == 0f
-                                    && lineIcon != null
-                                    && fillIcon != null
-                                    && lineIcon !== fillIcon
-                                // 格宽口径同胶囊：容器左右各 4dp
-                                // 内边距，格宽=(整宽-8)/格数。旧写法
-                                // 整宽/格数，露出区间随格序越偏越多，
-                                // 胶囊盖住的截和实心露出的截对不齐。
-                                val cellWDp = if (labels.isNotEmpty()) {
-                                    (fullWDp - 8f) / labels.size
-                                } else fullWDp
-                                val iconLeftDp = (cellWDp - iconDp) / 2f
-                                val revealLeft = ((drag - index) * cellWDp
-                                    - iconLeftDp) / iconDp
-                                val revealRight = ((drag - index + 1f)
-                                    * cellWDp - iconLeftDp) / iconDp
+                            if (icons.isNotEmpty() && nativeIcon != null) {
                                 androidx.compose.foundation.Image(
                                     bitmap = nativeIcon,
                                     contentDescription = null,
                                     modifier = iconSizeModifier
-                                        .then(
-                                            if (revealClip) {
-                                                Modifier.drawWithContent {
-                                                    val contentScope = this
-                                                    clipRect(
-                                                        left = size.width *
-                                                            revealLeft
-                                                                .coerceIn(0f, 1f),
-                                                        top = 0f,
-                                                        right = size.width *
-                                                            revealRight
-                                                                .coerceIn(0f, 1f),
-                                                        bottom = size.height
-                                                    ) { contentScope.drawContent() }
-                                                }
-                                            } else Modifier
-                                        )
                                         .graphicsLayer {
                                             alpha = 1f
                                             translationY = with(density) {
@@ -1159,7 +1082,6 @@ private fun GlassSurface(
                                     // 原图原色：不加任何 colorFilter。
                                     colorFilter = null
                                 )
-                                }
                             }
                             // 原生没文字就不塞空 Text —— 空 Text 照样占行高，
                             // 图标会被顶在上面；没有这个兄弟节点图标自然居中。
@@ -1168,83 +1090,35 @@ private fun GlassSurface(
                                 // 图标突然跳到列中心；保留占位 + 图标下移补偿，
                                 // 图标平滑滑到圆心。图标全空兜底时收起圆里
                                 // 选中文字是唯一内容，放大到 14sp；其余恒 12sp。
-                                // 文字跟手全家统一：未选中色打底、
-                                // 选中色只画胶囊盖住的那截横向
-                                // 区间，和图标同一区间同步一截截
-                                // 露，不等覆盖过半才跳、也不整格
-                                // 渐变。取样层/收起照旧单层。
-                                val labelReveal = !sampled
-                                    && collapse == 0f
-                                val labelInkLine = if (lineInk != null) {
-                                    Color(lineInk)
-                                } else contentColor
-                                val labelInkFill = if (fillInk != null) {
-                                    Color(fillInk)
-                                } else contentColor
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = label,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .graphicsLayer {
-                                                alpha = if (isSelected
-                                                    && noIcons) 1f
-                                                    else (1f - collapse * 2f)
-                                                        .coerceIn(0f, 1f)
-                                            },
-                                        fontSize = if (isSelected && noIcons)
-                                            (LABEL_SP + 2f * collapse).sp
-                                            else LABEL_SP.sp,
-                                        lineHeight = if (isSelected
-                                            && noIcons)
-                                            (LABEL_LINE_DP
-                                                + 2f * collapse).sp
-                                            else LABEL_LINE_DP.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        // 长标签省略号收在自己格内，
-                                        // 不许溢出压到邻格图标/文字。
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center,
-                                        color = if (labelReveal) {
-                                            labelInkLine
-                                        } else ink
-                                    )
-                                    if (labelReveal) {
-                                        Text(
-                                            text = label,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .drawWithContent {
-                                                    val contentScope = this
-                                                    clipRect(
-                                                        left = size.width *
-                                                            (drag - index)
-                                                                .coerceIn(
-                                                                    0f, 1f),
-                                                        top = 0f,
-                                                        right = size.width *
-                                                            (drag - index
-                                                                + 1f)
-                                                                .coerceIn(
-                                                                    0f, 1f),
-                                                        bottom = size.height
-                                                    ) {
-                                                        contentScope
-                                                            .drawContent()
-                                                    }
-                                                },
-                                            fontSize = LABEL_SP.sp,
-                                            lineHeight = LABEL_LINE_DP.sp,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow =
-                                                TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center,
-                                            color = labelInkFill
-                                        )
-                                    }
-                                }
+                                // 文字同图标分层：主层未选中色、
+                                // 取样层选中色，胶囊盖到哪截露哪截，
+                                // 不再主层双层裁剪、不整格渐变。
+                                Text(
+                                    text = label,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            alpha = if (isSelected
+                                                && noIcons) 1f
+                                                else (1f - collapse * 2f)
+                                                    .coerceIn(0f, 1f)
+                                        },
+                                    fontSize = if (isSelected && noIcons)
+                                        (LABEL_SP + 2f * collapse).sp
+                                        else LABEL_SP.sp,
+                                    lineHeight = if (isSelected
+                                        && noIcons)
+                                        (LABEL_LINE_DP
+                                            + 2f * collapse).sp
+                                        else LABEL_LINE_DP.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    // 长标签省略号收在自己格内，
+                                    // 不许溢出压到邻格图标/文字。
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    color = ink
+                                )
                             }
                         }
                     }

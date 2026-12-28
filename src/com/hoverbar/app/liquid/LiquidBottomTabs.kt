@@ -1,14 +1,19 @@
 // Adapted from Kyant0/AndroidLiquidGlass catalog LiquidBottomTabs (Apache 2.0):
-// container/sample/capsule layers, springs and effects follow the original.
-// Whole-bar press-drag restored (scanning-era / settings bottom bar):
-// press any tab, capsule slides to that tab, drag past touch slop and
-// the capsule follows the finger; release selects the finger tab.
-// Retained adaptations (user-confirmed): repeat-tap on current tab callbacks
-// host, host brand accent colour,
-// avatar tab, hide-glass setting, no-blur fallback,
+// container/sample/capsule layers, springs, effects and drag follow the
+// original (user 2026-12-28: Dock logic follows upstream). Main row draws
+// unselected content; the alpha=0 sample row records the reveal content
+// (host: selected-state icon + selected label colour; settings: accent)
+// into tabsBackdrop; the capsule refracts the combined backdrop, so the
+// covered part is exactly what shows selected. Drag starts on the capsule
+// only (DampedDragAnimation + InteractiveHighlight gesture modifiers on
+// the capsule, as upstream); tapping another tab switches via clickable.
+// Retained adaptations: repeat-tap on current tab callbacks host, host
+// brand accent colour, avatar tab, hide-glass setting, no-blur fallback,
 // dark/content-colour overrides, fixed bar width from host geometry,
-// drag-state callback for backdrop recording, nearest-tab progress for
-// icon highlight.
+// collapse-to-circle, static preview container, drag-state/log callbacks,
+// nearest-tab progress for collapse slide and logs. InteractiveHighlight
+// centre keeps the 4dp container padding and does not double-count
+// panelOffset (the row itself is already translated by it).
 
 package com.hoverbar.app.liquid
 
@@ -23,8 +28,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
@@ -51,9 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -74,7 +74,7 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -100,7 +100,7 @@ fun LiquidBottomTabs(
     accentOverride: Int = 0,
     /** 拖动状态回调：宿主层据此冻结/恢复背景采样。 */
     onDraggingChanged: (Boolean) -> Unit = {},
-    /** 长按拖动高亮跟手日志：触发/落点/松手切页/取消恢复。 */
+    /** 胶囊拖动日志：按下/落点/松手切页。 */
     onDragLog: (String) -> Unit = {},
     /**
      * 收圆进度 0..1（收圆总规则）：
@@ -128,16 +128,24 @@ fun LiquidBottomTabs(
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val animationScope = rememberCoroutineScope()
     var draggedPx = 0f
+    var dragStartIndex = selectedIndex
+    var lastNearest = selectedIndex
     var currentIndex by remember { mutableIntStateOf(selectedIndex) }
     var dragging by remember { mutableStateOf(false) }
-    var pendingExternalSelected by remember { mutableIntStateOf(-1) }
     val tabsCountNow by rememberUpdatedState(tabsCount)
-    val isLtrNow by rememberUpdatedState(isLtr)
-    val densityNow by rememberUpdatedState(density)
+    val onDraggingChangedUpdated by rememberUpdatedState(onDraggingChanged)
+    val onDragLogUpdated by rememberUpdatedState(onDragLog)
     fun notifyDragging(value: Boolean) {
         dragging = value
-        onDraggingChanged(value)
+        onDraggingChangedUpdated(value)
     }
+    // Capsule tap fires the drag-stopped callback and the clickable tab
+    // underneath would fire too; swallow that one duplicate activation.
+    // Remembered state: written from the remembered drag callbacks,
+    // read from activateTab recreated on recomposition.
+    var suppressClickIndex by remember { mutableIntStateOf(-1) }
+    var activationNonce by remember { mutableIntStateOf(0) }
+    val selectedIndexNow by rememberUpdatedState(selectedIndex)
     var suppressClickUntilMs by remember { mutableLongStateOf(0L) }
     val onSelectedUpdated by rememberUpdatedState(onSelected)
 
@@ -166,10 +174,13 @@ fun LiquidBottomTabs(
         val totalWidthPx = constraints.maxWidth.toFloat()
 
         val offsetAnimation = remember { Animatable(0f) }
+        // totalWidthPx 随收起动画/旋转/定宽变化：derived 里读最新值，
+        // 不能捕获首帧宽度当分母（上游宽度恒定没这问题，本地收圆会变）。
+        val totalWidthNow by rememberUpdatedState(totalWidthPx)
         val panelOffset by remember(density, staticContainer) {
             derivedStateOf {
                 if (staticContainer) return@derivedStateOf 0f
-                val fraction = (offsetAnimation.value / totalWidthPx).fastCoerceIn(-1f, 1f)
+                val fraction = (offsetAnimation.value / totalWidthNow).fastCoerceIn(-1f, 1f)
                 with(density) {
                     4f.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
                 }
@@ -180,6 +191,7 @@ fun LiquidBottomTabs(
         // 高光着色器每帧重建（RuntimeShader 反复编译）压满主线程。
         // 回调里读最新值，对象本身只按结构参数重建。
         val tabWidthNow by rememberUpdatedState(tabWidth)
+        val staticContainerNow by rememberUpdatedState(staticContainer)
         val dampedDragAnimation = remember(animationScope, isLtr) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -189,43 +201,82 @@ fun LiquidBottomTabs(
                 initialScale = 1f,
                 pressedScale = 78f / 56f,
                 onDragStarted = {
-                    // 原版：按下不跳格；点按切页靠每格 clickable。
+                    // Upstream: drag starts on the capsule only, no jump
+                    // to the pressed tab. Host layer freezes refresh and
+                    // swaps animated fills back to the settled last frame
+                    // on this callback, so dragging reveals that frame.
                     draggedPx = 0f
+                    dragStartIndex = currentIndex
+                    lastNearest = currentIndex
+                    // 胶囊下格子 clickable 与胶囊手势谁先收到抬手不确定：
+                    // 按下当刻就吞起始格 clickable，松手再刷新 300ms，
+                    // 点胶囊只回调一次、拖回原格不误触发重复点。
+                    suppressClickIndex = dragStartIndex
+                    suppressClickUntilMs =
+                        android.os.SystemClock.uptimeMillis() + 10000L
+                    onDragLogUpdated(
+                        "胶囊拖动按下 原选中格=" + dragStartIndex +
+                        " 胶囊位置=" + String.format("%.2f", value)
+                    )
                     notifyDragging(true)
                 },
                 onDragStopped = {
                     val targetIndex = targetValue.roundToInt().coerceIn(0, tabsCountNow - 1)
-                    // 点按（几乎无位移）不改选中，交给 clickable，避免竞态回滚；
-                    // 重复点当前格也回调宿主（抖音回顶部靠这个）。
-                    if (abs(draggedPx) > tabWidthNow * 0.1f && currentIndex != targetIndex) {
-                        currentIndex = targetIndex
+                    currentIndex = targetIndex
+                    animateToValue(targetIndex.toFloat())
+                    animationScope.launch {
+                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
+                    }
+                    notifyDragging(false)
+                    // Tap on the capsule (almost no travel) is a repeat
+                    // tap on the current tab and still callbacks the host
+                    // (Douyin back-to-top relies on it); a real drag
+                    // callbacks only when the landing tab changed.
+                    val tapped = draggedPx <= tabWidthNow * 0.1f
+                    // 不管落哪格，胶囊下 clickable 的同次抬手都吞掉：
+                    // 拖回原格且抬手还在原格内时 clickable 会误报重复点。
+                    suppressClickIndex = dragStartIndex
+                    suppressClickUntilMs =
+                        android.os.SystemClock.uptimeMillis() + 300L
+                    activationNonce++
+                    if (tapped || targetIndex != dragStartIndex) {
+                        onDragLogUpdated(
+                            "胶囊拖动松手切页 落点格=" + targetIndex +
+                            " 原选中格=" + dragStartIndex +
+                            " 点按=" + tapped +
+                            " 胶囊位置=" + String.format("%.2f", value)
+                        )
                         onSelectedUpdated(targetIndex)
-                    }
-                    notifyDragging(false)
-                    updateValue(
-                        if (abs(draggedPx) > tabWidthNow * 0.1f) targetIndex.toFloat()
-                        else currentIndex.toFloat()
-                    )
-                    animationScope.launch {
-                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
+                    } else {
+                        onDragLogUpdated(
+                            "胶囊拖动松手回原格 落点格=" + targetIndex +
+                            " 原选中格=" + dragStartIndex
+                        )
                     }
                 },
-                onDragCancelled = {
-                    notifyDragging(false)
-                    updateValue(currentIndex.toFloat())
-                    animationScope.launch {
-                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
-                    }
-                },
+                // No onDragCancelled: upstream treats cancel as stopped
+                // (landing tab wins), DampedDragAnimation default.
                 onDrag = { _, dragAmount ->
                     if (tabWidthNow > 0f && dragAmount.x != 0f) {
                         updateValue(
                             (targetValue + dragAmount.x / tabWidthNow * if (isLtr) 1f else -1f)
                                 .fastCoerceIn(0f, (tabsCountNow - 1).toFloat())
                         )
-                        draggedPx += dragAmount.x
-                        animationScope.launch {
-                            offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                        // 总行程不是净位移：拖出去再拖回来不算点按。
+                        draggedPx += abs(dragAmount.x)
+                        if (!staticContainerNow) {
+                            animationScope.launch {
+                                offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                            }
+                        }
+                        val nearest = targetValue.roundToInt()
+                            .coerceIn(0, tabsCountNow - 1)
+                        if (nearest != lastNearest) {
+                            lastNearest = nearest
+                            onDragLogUpdated(
+                                "胶囊拖动落点格=" + nearest +
+                                " 胶囊位置=" + String.format("%.2f", value)
+                            )
                         }
                     }
                 }
@@ -236,32 +287,50 @@ fun LiquidBottomTabs(
             dampedDragAnimation.updateValueRange(0f..(tabsCountNow - 1).toFloat())
         }
 
-        // content 拿胶囊精确位置（不取整）：选中态按胶囊盖住每格的
-        // 比例显示，照到一点变一点，不等过半格整格跳变。
+        // content 拿胶囊精确位置（不取整）：收起滑动和日志用；
+        // 选中露出不靠它算比例，靠胶囊折射取样层（上游机制）。
         val dragProgress = dampedDragAnimation.progress.value
-        // 拖动中宿主刷新推回旧选中不许把高亮拽回去（Muse 不频繁
-        // 刷新所以能拖，其它宿主刷新频繁是拖不动的差别之一）：
-        // 拖动期间外部选中先记下，取消时再同步，松手切页以落点为准。
+        // 外部选中变化（宿主自己切页/刷新对账）：胶囊弹簧滑过去，
+        // 不回调宿主。拖动中不抢胶囊，松手落点为准。
         LaunchedEffect(selectedIndex) {
-            if (dragging) {
-                pendingExternalSelected = selectedIndex
-            } else if (currentIndex != selectedIndex) {
+            if (!dragging && currentIndex != selectedIndex) {
                 currentIndex = selectedIndex
                 dampedDragAnimation.animateToValue(selectedIndex.toFloat())
             }
         }
 
+        // 发布格/宿主不采纳落点时 selectedIndex 不变、上面 effect
+        // 不重跑，胶囊会卡在发布格。点格/松手后等宿主采纳窗口
+        // （非发布格宿主同帧乐观推选中，400ms 足够），没采纳就
+        // 滑回宿主选中格；拖动中外部切页被 dragging 守卫吞掉的
+        // 也在这里对账。日志留痕，真机能证明滑回没滑回。
+        LaunchedEffect(activationNonce) {
+            if (activationNonce == 0) return@LaunchedEffect
+            delay(400L)
+            if (!dragging && currentIndex != selectedIndexNow) {
+                onDragLogUpdated(
+                    "胶囊落点宿主未采纳滑回 落点格=" + currentIndex +
+                    " 宿主选中格=" + selectedIndexNow
+                )
+                currentIndex = selectedIndexNow
+                dampedDragAnimation.animateToValue(selectedIndexNow.toFloat())
+            }
+        }
+
         fun activateTab(index: Int) {
             if (index !in 0 until tabsCount) return
-            // 整条拖动松手已切页：格子 clickable 随后可能再触发一次，
-            // 300ms 内吞掉，避免重复切页两次。
-            if (android.os.SystemClock.uptimeMillis() < suppressClickUntilMs) return
+            // 胶囊点按/松手已回调宿主：胶囊下格子 clickable 随后
+            // 可能再触发同格一次，300ms 内吞掉，避免重复切页两次。
+            if (index == suppressClickIndex &&
+                android.os.SystemClock.uptimeMillis() < suppressClickUntilMs) return
             currentIndex = index
+            activationNonce++
             onSelectedUpdated(index)
             dampedDragAnimation.animateToValue(index.toFloat())
         }
 
         // InteractiveHighlight 内部构造 RuntimeShader，API 33+ 才有。
+        val densityNow by rememberUpdatedState(density)
         val interactiveHighlight = remember(animationScope, dampedDragAnimation) {
             if (android.os.Build.VERSION.SDK_INT < 33) null else InteractiveHighlight(
                 animationScope = animationScope,
@@ -270,7 +339,7 @@ fun LiquidBottomTabs(
                     // 局部坐标不再加 panelOffset（旧写法双算）；
                     // 格中心含容器 4dp 内边距（旧写法漏加，
                     // 高光中心恒左偏 4dp）。
-                    val contentStartPx = with(density) { 4f.dp.toPx() }
+                    val contentStartPx = with(densityNow) { 4f.dp.toPx() }
                     Offset(
                         if (isLtr) contentStartPx +
                             (dampedDragAnimation.value + 0.5f) * tabWidthNow
@@ -283,186 +352,9 @@ fun LiquidBottomTabs(
         }
 
 
-        // 整条 Dock 长按拖动高亮跟手（扫描时期 / 设置页底栏同款）：
-        // 设置页底栏默认 Miuix 官方 GlassNavigationBar（MiuixCoverage-
-        // NavigationBar 镜像）：按下任意一格指示器先滑到那一格，
-        // 横移超过 touchSlop 后按 grabOffset 跟手指绝对位置走，
-        // 松手按手指所在格切页。这里在共享液态玻璃层同口径恢复：
-        // Initial pass 只旁观按下、接管后才消费移动/抬起，普通点按
-        // 不消费、仍走每格 clickable；不设长按等待（扫描时期
-        // inspectDragGestures 按下即开始，0.2.149 的系统长按检测被
-        // 格子 clickable 消费挡住、0.2.151 的 180ms 接管被指不灵敏，
-        // 两者都不再用）。收起成圆不拖，整颗圆只点开。
-        // pointerInput 不带 tabsCount/isLtr/density 键：宿主刷新重组
-        // 时键变化会重启手势协程，拖动中途被取消（Muse 格数固定、
-        // 不频繁刷新所以能拖）。最新值走 rememberUpdatedState 读。
-        val wholeBarDragModifier = if (collapsed) Modifier else Modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(false, PointerEventPass.Initial)
-                val widthPx = size.width.toFloat()
-                val tabW = tabWidthNow
-                if (tabW <= 0f || widthPx <= 0f) return@awaitEachGesture
-                val count = tabsCountNow
-                val ltr = isLtrNow
-                val contentStart = with(densityNow) { 4f.dp.toPx() }
-                fun logicalX(x: Float) = if (ltr) x else widthPx - x
-                fun indexAt(x: Float): Int =
-                    ((x - contentStart) / tabW).toInt().coerceIn(0, count - 1)
-                val downX = logicalX(down.position.x)
-                val pressedIndex = indexAt(downX)
-                val startIndex = currentIndex
-                var selectionX = downX
-                var grabOffset = Float.NaN
-                var takenOver = false
-                var lastNearest = pressedIndex
-                draggedPx = 0f
-                pendingExternalSelected = -1
-                // 按下必记：20:14 日志四家拖动零记录，分不清触摸没到
-                // Dock 还是到了没触发。按下行先证明手势收到 down，
-                // 后面触发/落点/松手三段再证明拖动全程。
-                onDragLog(
-                    "长按拖动高亮跟手按下 按下格=" + pressedIndex +
-                    " 原选中格=" + startIndex
-                )
-                notifyDragging(true)
-                dampedDragAnimation.press()
-                // 同设置页底栏：按下任意一格，高亮先滑到那一格。
-                dampedDragAnimation.updateValue(pressedIndex.toFloat())
-                var upChange: androidx.compose.ui.input.pointer.PointerInputChange? = null
-                var cancelled = false
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                            ?: run { cancelled = true; break }
-                        if (change.changedToUpIgnoreConsumed()) {
-                            upChange = change
-                            if (takenOver) change.consume()
-                            break
-                        }
-                        if (!change.pressed) { cancelled = true; break }
-                        // 不累加 positionChange()：格子 clickable 在
-                        // Main pass 消费 move 后，positionChange() 按
-                        // Compose 语义返回 Zero，累加永远到不了
-                        // touchSlop，触发日志和接管都不会发生（20:14
-                        // 日志四家拖动零记录、点格却正常）。直接用手指
-                        // 绝对位置算位移，消费与否都不影响。
-                        selectionX = logicalX(change.position.x)
-                        draggedPx = selectionX - downX
-                        if (!takenOver) {
-                            if (abs(selectionX - downX) < viewConfiguration.touchSlop) {
-                                continue
-                            }
-                            takenOver = true
-                            grabOffset = downX - (contentStart + pressedIndex * tabW)
-                            onDragLog(
-                                "长按拖动高亮跟手触发 按下格=" + pressedIndex +
-                                " 原选中格=" + startIndex +
-                                " 阈值=touchSlop" +
-                                String.format("%.1f", viewConfiguration.touchSlop) + "px"
-                            )
-                            lastNearest = indexAt(selectionX)
-                            onDragLog("长按拖动高亮跟手落点格=" + lastNearest +
-                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value))
-                        }
-                        change.consume()
-                        // 胶囊中心跟手指，不保留按下时手指在格内的
-                        // 偏移：旧 grabOffset 恒定，手指到末格中心时
-                        // 胶囊中心能差半格、照在两格之间（2026-12-28
-                        // 截图胶囊中心离头像格中心约 0.46 格）。
-                        // 抓取偏移在拖过一格内渐变到半格（居中），
-                        // 接管瞬间不跳，拖到目标格时胶囊中心正对
-                        // 手指、照哪格就是手指哪格。
-                        val centreBlend =
-                            (abs(selectionX - downX) / tabW).coerceIn(0f, 1f)
-                        val effectiveGrab = grabOffset +
-                            (tabW / 2f - grabOffset) * centreBlend
-                        val chipLeft = (logicalX(change.position.x) - effectiveGrab)
-                            .coerceIn(
-                                contentStart,
-                                contentStart + (count - 1) * tabW
-                            )
-                        dampedDragAnimation.snapValue((chipLeft - contentStart) / tabW)
-                        animationScope.launch {
-                            if (!staticContainer) offsetAnimation.snapTo(draggedPx)
-                        }
-                        val nearest = indexAt(selectionX)
-                        if (nearest != lastNearest) {
-                            lastNearest = nearest
-                            onDragLog("长按拖动高亮跟手落点格=" + nearest +
-                                " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value) +
-                                " 手指格=" + String.format("%.2f",
-                                    (selectionX - contentStart) / tabW) +
-                                " 胶囊中心格=" + String.format("%.2f",
-                                    dampedDragAnimation.value + 0.5f))
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    // 手势协程被重组/摘除取消时也要留痕，不许零记录：
-                    // 取消发生在触发前还是触发后，日志直接分清。
-                    onDragLog(
-                        "长按拖动高亮跟手取消恢复 原选中格=" + startIndex +
-                        " 原因=手势协程取消 已触发=" + takenOver
-                    )
-                    throw e
-                } finally {
-                    notifyDragging(false)
-                    dampedDragAnimation.release()
-                    animationScope.launch {
-                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
-                    }
-                }
-                val up = upChange
-                if (up != null && takenOver) {
-                    val targetIndex = indexAt(selectionX)
-                    suppressClickUntilMs = up.uptimeMillis + 300L
-                    currentIndex = targetIndex
-                    dampedDragAnimation.updateValue(targetIndex.toFloat())
-                    onDragLog(
-                        "长按拖动高亮跟手松手切页 落点格=" + targetIndex +
-                        " 原选中格=" + startIndex +
-                        " 胶囊位置=" + String.format("%.2f", dampedDragAnimation.value) +
-                        " 手指格=" + String.format("%.2f",
-                            (selectionX - contentStart) / tabW) +
-                        " 胶囊中心格=" + String.format("%.2f",
-                            dampedDragAnimation.value + 0.5f)
-                    )
-                    // 松手走原生格点击同一回调。
-                    onSelectedUpdated(targetIndex)
-                } else if (up != null) {
-                    // 普通点按：不消费、不在这里切页，交给每格 clickable；
-                    // 抬起落在按下格内时高亮已在那格，clickable 随后切页。
-                    // 抬起滑出按下格且没接管拖动：高亮回原选中格。
-                    if (indexAt(logicalX(up.position.x)) != pressedIndex) {
-                        val restore = if (pendingExternalSelected >= 0)
-                            pendingExternalSelected else startIndex
-                        currentIndex = restore
-                        dampedDragAnimation.updateValue(restore.toFloat())
-                        onDragLog(
-                            "长按拖动高亮跟手取消恢复 原选中格=" + startIndex +
-                            " 原因=抬起滑出按下格"
-                        )
-                    }
-                } else {
-                    // 取消拖动：高亮回到原来选中格，不切页。
-                    suppressClickUntilMs =
-                        android.os.SystemClock.uptimeMillis() + 300L
-                    val restore = if (pendingExternalSelected >= 0)
-                        pendingExternalSelected else startIndex
-                    currentIndex = restore
-                    dampedDragAnimation.updateValue(restore.toFloat())
-                    onDragLog(
-                        "长按拖动高亮跟手取消恢复 原选中格=" + startIndex +
-                        " 原因=" + if (cancelled) "手势取消" else "无抬起事件"
-                    )
-                }
-            }
-        }
-
         Row(
             Modifier
                 .selectableGroup()
-                .then(wholeBarDragModifier)
                 .graphicsLayer { translationX = panelOffset }
                 .then(
                     if (isBlurEnabled) {
@@ -491,8 +383,8 @@ fun LiquidBottomTabs(
                         Modifier.background(containerColor, Capsule())
                     }
                 )
-                // 整条 Dock 可拖（扫描时期/设置页底栏同款，见上）。
-                // 收起态不拖：整颗圆只负责点开，触摸区域随圆缩小、其余穿透。
+                // 上游：主行只挂 InteractiveHighlight 绘制，不接拖动；
+                // 拖动手势在胶囊上。收起态整颗圆只负责点开。
                 .then(
                     if (collapsed) {
                         Modifier.clickable(
@@ -514,22 +406,18 @@ fun LiquidBottomTabs(
             }
         }
 
-        // 取样行（设置页原样，0.2.202 统一批误删）：alpha=0 行把
-        // 取样层内容录进 tabsBackdrop，胶囊 combined backdrop
-        // 折射露出。设置页选中强调色靠这一层：主层全格原色，
-        // 取样层全格强调色，胶囊裁到哪哪部分变色。删了它设置
-        // 选中格不再变色、拖动不露强调色（2026-12-28 山口
-        // 「连设置都改坏了」）。宿主取样层不画图标文字（IsoOverlay
-        // sampled 分支空画），胶囊只折射宿主背景，防重影第二层；
-        // 宿主选中露出走主层裁剪，口径不变。
+        // 取样行（上游原样）：alpha=0 行把露出内容录进
+        // tabsBackdrop，胶囊 combined backdrop 折射露出，盖多少
+        // 露多少。露出的内容是唯一换掉的：上游同内容整行 tint
+        // 强调色；这里宿主取样层全格画选中态图标+文字选中色
+        // （动图选中态是落定最后一帧，点格才播动画帧），设置
+        // 取样层全格强调色。主层只画未选中内容，不再主层裁剪
+        // 露出、不再双层重影。
         if (isBlurEnabled) {
             CompositionLocalProvider(
                 LocalLiquidBottomTabScale provides {
                     lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
                 },
-                LocalContentColor provides
-                        (if (accentOverride != 0) Color(accentOverride)
-                         else tabContentColor),
                 LocalLiquidBottomTabSample provides true,
             ) {
                 Row(
@@ -555,6 +443,7 @@ fun LiquidBottomTabs(
                             },
                             onDrawSurface = { drawRect(containerColor) }
                         )
+                        .then(interactiveHighlight?.modifier ?: Modifier)
                         .height(capsuleHeight)
                         .fillMaxWidth()
                         .padding(horizontal = 4f.dp),
@@ -575,8 +464,17 @@ fun LiquidBottomTabs(
                                 if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                                 else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
                         }
-                        // 胶囊只绘制不接手势：整条拖动在容器层，
-                        // 任意一格按下都能拖（同设置页底栏）。
+                        // 上游：拖动手势只挂胶囊（高光手势+阻尼拖动），
+                        // 按住胶囊拖，点其它格靠 clickable 切页。
+                        // 收起态不拖，整颗圆点开。
+                        .then(
+                            if (collapsed) Modifier
+                            else (interactiveHighlight?.gestureModifier ?: Modifier)
+                        )
+                        .then(
+                            if (collapsed) Modifier
+                            else dampedDragAnimation.modifier
+                        )
                         .drawBackdrop(
                             backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                             shape = { Capsule() },
@@ -631,7 +529,12 @@ fun LiquidBottomTabs(
                                 if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                                 else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
                         }
-                        // 无模糊兜底同样整条拖动，胶囊不单独接手势。
+                        // 无模糊兜底同上游：拖动手势挂胶囊，取样内容
+                        // 裁在胶囊内露出（无折射时的等价露出）。
+                        .then(
+                            if (collapsed) Modifier
+                            else dampedDragAnimation.modifier
+                        )
                         .clip(Capsule())
                         .background(accentColor.copy(alpha = 0.15f), Capsule())
                         .height(capsuleHeight)
@@ -639,8 +542,6 @@ fun LiquidBottomTabs(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     CompositionLocalProvider(
-                        LocalContentColor provides
-                                (if (accentOverride != 0) Color(accentOverride) else tabContentColor),
                         LocalLiquidBottomTabSample provides true
                     ) {
                         Row(

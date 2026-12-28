@@ -1,3 +1,13 @@
+## 0.2.204（2026-12-28 山口批准推版，拖动入口按上游他说可以，真机未验）Dock 逻辑照 Liquid 上游一致
+
+- 山口定（2026-12-28 19:54）：按上游一致。HoverBar Dock 逻辑照 Kyant0 AndroidLiquidGlass 的 LiquidBottomTabs，只把露出的内容换成选中态图标；动图选中态点格播、拖动露最后一帧。版本 0.2.204 / versionCode 404，叠在 0.2.203 之上直推 main。拖动入口按上游（按住选中格胶囊拖）山口 2026-12-28 20:22 说可以。
+- 审计差异（上游 vs 改前）：①取样层——上游 alpha=0 取样行同内容整行 tint 强调色录进 tabsBackdrop，改前宿主取样层图标空画、文字只有选中格选中色，设置取样层强调色是对的但主层还在裁剪露出；②胶囊折射——combined backdrop 与 lens/高光/阴影参数改前已同上游，但胶囊上没有上游的两个手势 modifier；③拖动——上游只按住胶囊拖（DampedDragAnimation.modifier + InteractiveHighlight.gestureModifier 挂胶囊，位移增量除格宽进阻尼弹簧，松手四舍五入落格），改前是自研整条拖动（任意格按下胶囊先跳过去、touchSlop 接管、手指绝对位置 snap、抓取偏移渐变）；④露出——上游只有取样层透过胶囊折射露出、主层恒定未选中内容，改前主层再手工裁剪一截实心图标+双层文字选中色，和取样层双机制叠加，就是重影/渐变的来源。
+- 改法：LiquidBottomTabs 删整条拖动整套，胶囊挂回上游两个手势 modifier（无模糊兜底胶囊挂阻尼拖动、取样内容裁在胶囊内露出）；取样行补上游 InteractiveHighlight 绘制；onDrag 照上游增量进弹簧、松手落格、取消同松手（上游默认）；点其它格照旧 clickable 切页，点胶囊本身仍回调宿主（重复点当前格），胶囊下 clickable 的重复触发 300ms 内吞掉。IsoOverlay 主层全格只画未选中线框图标+未选中文字色，取样层全格只画选中态实心图标+文字选中色，删主层裁剪露出/双层文字/整格渐变色；收起成圆时胶囊淡没，选中格主层直接画实心。设置 Dock 与预览本就主层原色、取样层全格强调色，同上游机制，只同步注释口径。DampedDragAnimation 删整条拖动专用的 snapValue 死路。顺手修 IsoOverlay 角标处 sampled 未定义引用（改 sampled=false，角标只在主层画）。
+- 动图口径不变且与上游露出对齐：fills 恒为选中态落定最后一帧，拖动开始 UnifiedDock 已把实心换回落定图，拖动露的就是最后一帧；点格/松手落定后动画帧逐帧推 fills，胶囊下播动画。拖动入口变了：按住选中格胶囊拖，任意格按下拖不再跳格——这是上游行为，山口已定按上游。
+- 保留的非上游适配（不属本批）：收起成圆、设置预览 staticContainer、宿主几何定宽、深浅/内容色覆盖、重复点当前格回调、拖动日志与冻结采样回调、InteractiveHighlight 中心含 4dp 内边距且不双算 panelOffset（上游漏 4dp 又双算平移，照抄会偏）。无模糊 Canvas 兜底 FallbackDock 不在本批点名范围，未动。
+- 只改 LiquidBottomTabs.kt+IsoOverlay.kt+DampedDragAnimation.kt+GlassDockMiuix.kt 注释+STATUS.md。本地不能完整编译，CI 才是完整构建；真机未验，不画勾。山口已批准推 0.2.204，装上看设置 Dock 和一家宿主：按住胶囊拖、点格切页、选中露出说一句就行。
+- 上游逐项核对（2026-12-28 20:12 山口「仔细点不急、让其它 AI 一起核对」，对照本地上游源码 scratch/android-liquid-glass）：三层结构/弹簧参数/胶囊 effects/highlight/shadow/innerShadow/layerBlock/onDrawSurface/tabWidth/panelOffset 公式与上游一致；差异均为适配并逐项判过——取样内容换选中态（山口定）、取样层无 tint（tint 会把选中图标原色染成强调色，与露选中态冲突，容器 surface 不染是唯一画面差）、高光中心补 4dp 不双算 panelOffset（上游漏加又双算）、tabWidth/tabsCount/staticContainer/density 读最新值防陈旧、外部选中不回声回调、点胶囊重复点回调、拖动冻结/落定图回调、收圆/staticContainer/定宽/深浅覆盖、API<33 无高光但拖动在、inspectDragGestures consumed 有位移不取消。核对揪出并本地修五处：①胶囊下 clickable 与胶囊手势谁先收抬手不确定，suppress 改按下当刻就吞起始格、松手所有分支刷新 300ms（旧版拖回原格不设 suppress，抬手在原格内 clickable 会误报重复点）；②点按判定改总行程（旧净位移，拖出去拖回会被当点按）；③发布格（抖音/贴吧/小红书/闲鱼中间格）宿主不采纳落点、selectedIndex 不变，胶囊会卡发布格，改点格/松手 400ms 后对账滑回宿主选中格并记日志「胶囊落点宿主未采纳滑回」，拖动中外部切页被守卫吞的也靠这条对账；④panelOffset 分母 totalWidthPx 被 remember 捕获首帧，收圆/旋转后陈旧，改读最新值；⑤设置 Dock 格子 onClick 绕过 activate 直设状态，改走 activate 同宿主/预览一套。统一清单第五项旧条文「按任意格横拖」同步改按住胶囊拖（山口定按上游的推论，山口 20:22 已说入口可以）。Gemini 核对：gemini-3.8-flash 三次 503、gemini-4-hydrogen 超时，降级 gemini-3.5-flash-lite 审完，意见与本地判断一致（suppress/总行程/发布格/panelOffset/设置绕过 activate 都是真问题，取样无 tint 是合理适配，动图链路完整）；它另提收起双层重影，本地核过主层实心与取样实心同位同滑、胶囊淡没过程重叠对齐，是否重影只能真机看。未动：FallbackDock（Canvas 兜底）仍任意格拖，不在本批点名范围，要不要同步上游入口等山口定。真机未验：胶囊入口手感、点胶囊只回调一次、拖回原格不误触发、发布格滑回、动图拖动露末帧点格播、收起双层。版本 0.2.204/404 直推 main。
+
 ## 0.2.203（2026-12-28 山口批准推版，真机未验）设置 Dock 被统一批改坏恢复
 
 - 版本 0.2.203 / versionCode 403，叠在 0.2.202 之上直推 main。本批只恢复设置 Dock 原样，其它家统一口径不变。本地不能完整编译，CI 才是完整构建；真机未验，不画勾。
@@ -88,7 +98,7 @@
 - [ ] 日志手动上传，拉到的就是山口传的那份；缺哪家先说清缺哪家
 
 ## 五、长按拖动（胶囊跟手）
-- [ ] 按任意格横拖，胶囊跟手指走，松手落在手指下那格并切换
+- [ ] 按住选中胶囊横拖（上游入口，山口 2026-12-28 定按上游一致；旧「任意格拖」条文作废），胶囊跟手指走，松手落在手指下那格并切换；点其它格切页
 - [ ] 盖多少露多少：胶囊盖住图标哪一截，选中实心就露哪一截，不整格渐变、不按距离一帧帧变图
 - [ ] 文字跟手：文字选中色和图标同一截同步露，盖多少露多少，不过半才跳
 - [ ] 无重影：落定和拖动图标文字都只有一层，无错位第二层影子

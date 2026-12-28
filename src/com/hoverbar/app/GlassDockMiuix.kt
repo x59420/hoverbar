@@ -2258,13 +2258,12 @@ private fun SettingsDock(selected: Int, backdrop: Backdrop, dark: Boolean, accen
             tabs.forEachIndexed { index, label ->
                 LiquidBottomTab(
                     selected = selectedState.intValue == index,
-                    onClick = {
-                        selectedState.intValue = index
-                        onSelect(index)
-                    },
+                    // 走 activate 同宿主/预览：胶囊动画、点胶囊吞
+                    // 重复 clickable、落点对账都同一套，不绕过。
+                    onClick = { activate(index) },
                 ) {
-                    // 同应用 Dock：取样层全格按强调色画，胶囊裁到
-                    // 哪、哪部分变色（照一半显一半）；主层全格原色。
+                    // 上游机制：主层全格原色，取样层全格强调色，
+                    // 胶囊折射取样层盖多少露多少。
                     val sampled = LocalLiquidBottomTabSample.current
                     val ink = if (sampled) accent
                         else if (dark) Color(0xFFEDEDED) else Color(0xFF161616)
