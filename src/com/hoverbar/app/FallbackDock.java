@@ -240,8 +240,8 @@ public final class FallbackDock implements DockLayer {
         private float downY = -1f;
         private int dragStartIndex = -1;
         private float dragIndex = -1f;
-        private float grabOffset;
-        private boolean dragTakenOver;
+        private boolean dragOnCapsule;
+        private float dragTravel;
         private Consumer<Boolean> draggingListener;
 
         void setOnDraggingChanged(Consumer<Boolean> listener) {
@@ -703,6 +703,9 @@ public final class FallbackDock implements DockLayer {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
+            // 照 Liquid 上游入口：只有按住选中格胶囊才能拖，
+            // 点其它格松手切页；旧版任意格按下胶囊先跳过去+
+            // grabOffset 差半格+touchSlop，是没删干净的旧口径。
             int count = Math.max(1, labels.length);
             float cell = tabs.width() / (float) count;
             switch (event.getActionMasked()) {
@@ -713,69 +716,49 @@ public final class FallbackDock implements DockLayer {
                     dragStartIndex = selected;
                     int pressed = Math.max(0, Math.min(count - 1,
                             (int) ((downX - tabs.left) / cell)));
-                    dragIndex = pressed;
-                    grabOffset = downX - (tabs.left + pressed * cell);
-                    dragTakenOver = false;
-                    notifyDragging(true);
+                    dragOnCapsule = pressed == selected;
+                    dragIndex = dragOnCapsule ? selected : -1f;
+                    dragTravel = 0f;
+                    if (dragOnCapsule) notifyDragging(true);
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (downX < 0f || cell <= 0f) return false;
-                    if (!dragTakenOver
-                            && Math.abs(event.getX() - downX)
-                                    < android.view.ViewConfiguration.get(getContext())
-                                            .getScaledTouchSlop()) {
-                        return true;
-                    }
-                    if (!dragTakenOver) {
-                        dragTakenOver = true;
-                        log.accept("长按拖动高亮跟手触发 按下格="
-                                + Math.round(dragIndex) + " 原选中格=" + dragStartIndex
-                                + " 渲染器=FallbackDock");
-                    }
-                    float chipLeft = Math.max(tabs.left, Math.min(
-                            tabs.left + (count - 1) * cell,
-                            event.getX() - grabOffset));
-                    dragIndex = (chipLeft - tabs.left) / cell;
+                    if (downX < 0f || cell <= 0f || !dragOnCapsule) return downX >= 0f;
+                    dragTravel += Math.abs(event.getX() - downX);
+                    // 增量口径同上游：胶囊位置=起始格+总位移/格宽，
+                    // 中心跟手指，不差半格。
+                    dragIndex = Math.max(0f, Math.min(count - 1f,
+                            dragStartIndex + (event.getX() - downX) / cell));
                     invalidate();
                     return true;
-                case MotionEvent.ACTION_UP: {
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    // 上游取消同松手：落点格胜出。
                     boolean wasDown = downX >= 0f;
-                    boolean taken = dragTakenOver;
-                    int target = Math.max(0, Math.min(count - 1,
-                            Math.round(dragIndex >= 0f ? dragIndex : selected)));
+                    boolean onCapsule = dragOnCapsule;
+                    int pressed = Math.max(0, Math.min(count - 1,
+                            (int) ((event.getX() - tabs.left) / cell)));
+                    int target = onCapsule
+                            ? Math.max(0, Math.min(count - 1,
+                                    Math.round(dragIndex >= 0f ? dragIndex : selected)))
+                            : pressed;
                     downX = -1f;
                     downY = -1f;
                     dragIndex = -1f;
-                    dragTakenOver = false;
-                    notifyDragging(false);
+                    dragOnCapsule = false;
+                    if (onCapsule) notifyDragging(false);
                     invalidate();
                     if (wasDown && inside(event.getX(), event.getY())) {
-                        if (taken) {
-                            log.accept("长按拖动高亮跟手松手切页 落点格=" + target
-                                    + " 原选中格=" + dragStartIndex);
+                        if (onCapsule && target != dragStartIndex) {
+                            log.accept("胶囊拖动松手切页 落点格=" + target
+                                    + " 原选中格=" + dragStartIndex
+                                    + " 渲染器=FallbackDock");
                         }
                         onTab.accept(target);
-                    } else if (taken) {
-                        log.accept("长按拖动高亮跟手取消恢复 原选中格="
-                                + dragStartIndex + " 原因=抬起滑出Dock");
                     }
                     dragStartIndex = -1;
                     return true;
                 }
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragTakenOver) {
-                        log.accept("长按拖动高亮跟手取消恢复 原选中格="
-                                + dragStartIndex + " 原因=手势取消");
-                    }
-                    downX = -1f;
-                    downY = -1f;
-                    dragIndex = -1f;
-                    dragTakenOver = false;
-                    dragStartIndex = -1;
-                    notifyDragging(false);
-                    invalidate();
-                    return false;
                 default:
                     return true;
             }

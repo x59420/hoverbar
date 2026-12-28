@@ -332,8 +332,11 @@ fun LiquidBottomTabs(
                 android.os.SystemClock.uptimeMillis() < suppressClickUntilMs) return
             currentIndex = index
             activationNonce++
-            onSelectedUpdated(index)
+            // 先启动胶囊弹簧再回调宿主切页：旧版同步切页重活跑完
+            // 胶囊才起步，点格卡感一半是起步晚（上游 currentIndex
+            // 变了动画与回调同帧）。
             dampedDragAnimation.animateToValue(index.toFloat())
+            onSelectedUpdated(index)
         }
 
         // InteractiveHighlight 内部构造 RuntimeShader，API 33+ 才有。

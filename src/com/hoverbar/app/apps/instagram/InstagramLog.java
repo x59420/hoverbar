@@ -72,9 +72,6 @@ final class InstagramLog {
     }
 
     /** 关键行：绕过 I 级详细/按家过滤，总开关仍由接收端把关。 */
-    static boolean key(String message) {
-        return key(message, null);
-    }
 
     static boolean key(String message, Context ctx) {
         if (message == null) return false;
@@ -87,9 +84,6 @@ final class InstagramLog {
     }
 
     /** 同一关键行只发一次，避免候选探针把上传日志刷爆。 */
-    static boolean keyOnce(String dedupeKey, String message) {
-        return keyOnce(dedupeKey, message, null);
-    }
 
     static boolean keyOnce(String dedupeKey, String message, Context ctx) {
         if (dedupeKey != null && SENT.contains(dedupeKey)) return true;

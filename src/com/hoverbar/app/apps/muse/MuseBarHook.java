@@ -747,7 +747,6 @@ public final class MuseBarHook {
     /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
     private static volatile float lastRelayoutOffsetDp = Float.NaN;
 
-    static int composerRaised() { return COMPOSER_RAISED.get(); }
 
     /** 对话框 offset dp：底边停 Dock 顶边上方 4dp；没量到先按 -32dp。 */
     private static float composerOffsetDp() {

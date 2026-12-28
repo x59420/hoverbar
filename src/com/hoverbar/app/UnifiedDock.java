@@ -188,16 +188,6 @@ public final class UnifiedDock {
         // 实心并替换缓存，返回 null 保留旧图。
         default boolean dynamicFillIcon(int index) { return false; }
         /**
-         * 本家选中态是 SVGA 动画末帧、翻 selected 不动帧（陌陌
-         * 2026-12-27 20:06 山口真机：拖动没高亮、点一下就有了；
-         * 19:33 日志图标=MomoSVGAImageView#iv_tab，实心假学
-         * 裁格 143x117、点后选中捕获 156x156；官方包 tab SVGA
-         * 资产 item_*_light/home_tab_*，帧0线框、末帧实心）。
-         * 开了的家探针把 SVGA 推到末帧抓图再恢复原帧。默认关，
-         * 其它家不变。
-         */
-        default boolean svgaEndFrameProbe() { return false; }
-        /**
          * 本家高亮实心色照原生选中实测色校正（YouTube 2026-12-27
          * 20:03 山口真机：高亮颜色不对；19:33 日志格1/2 实心=
          * selector选中态、格0=选中捕获）。selector 复制图不带宿主
@@ -393,6 +383,11 @@ public final class UnifiedDock {
         int animFollowGen;
         int animFollowFrames;
         int animIconChangedFrames;
+        int animUnchangedFrames;
+        int animChangedTotal;
+        boolean selectedNotifyPending;
+        int lastSelectedNotifyIndex = -1;
+        long lastSelectedNotifyMs;
         String animSource = "通用轻帧";
         int optimisticSelected = -1;
         long optimisticUntilMs;
@@ -639,9 +634,11 @@ public final class UnifiedDock {
                                 }
                             }
                             refreshSoon(h);
-                            if (spec != null) {
-                                spec.onSelectedChanged(h.bar, h.decor, h.selected);
-                            }
+                            // 切 tab 时宿主逐格 setSelected：旧版每次同步
+                            // 调 onSelectedChanged，底色复查被乘法重启、
+                            // 第一帧同步 apply 跑好几遍，就是切 tab 卡。
+                            // 合并成下一帧一次，格号读届时最新选中。
+                            scheduleSelectedNotify(h);
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -651,6 +648,26 @@ public final class UnifiedDock {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /** onSelectedChanged 统一入口：同格 500ms 内只通知一次。 */
+    private static void notifySelectedChanged(Holder h, int index) {
+        if (spec == null || h == null || !h.live) return;
+        long now = SystemClock.uptimeMillis();
+        if (index == h.lastSelectedNotifyIndex
+                && now - h.lastSelectedNotifyMs < 500L) return;
+        h.lastSelectedNotifyIndex = index;
+        h.lastSelectedNotifyMs = now;
+        notifySelectedChanged(h, index);
+    }
+
+    private static void scheduleSelectedNotify(Holder h) {
+        if (h == null || h.layer == null || h.selectedNotifyPending) return;
+        h.selectedNotifyPending = true;
+        h.layer.view().postOnAnimation(() -> {
+            h.selectedNotifyPending = false;
+            if (h.live) notifySelectedChanged(h, h.selected);
+        });
     }
 
     /** 角标/标签跟原生：格子内 TextView 文字变化就刷新（只认已藏底栏的子树）。 */
@@ -1299,6 +1316,16 @@ public final class UnifiedDock {
 
     private static void clearBg(Holder h, View v) {
         synchronized (HIDDEN) { HIDDEN.add(v); }
+        // 已清过且背景/前景/tint 都还空着：直接返回。旧版每帧
+        // describe 两次再无条件写 null 失效重绘，60 帧复查全是
+        // 白活，切 tab 卡的一半在这里。
+        if (h.clearedBg.containsKey(v) && v.getBackground() == null) {
+            boolean fgEmpty = true;
+            boolean tintEmpty = true;
+            try { fgEmpty = v.getForeground() == null; } catch (Throwable ignored) {}
+            try { tintEmpty = v.getBackgroundTintList() == null; } catch (Throwable ignored) {}
+            if (fgEmpty && tintEmpty) return;
+        }
         if (!h.clearedBg.containsKey(v)) h.clearedBg.put(v, v.getBackground());
         String before = describeLayer(v);
         h.applying = true;
@@ -2773,7 +2800,7 @@ public final class UnifiedDock {
             h.refreshPending = true;
             followSelectionAnimation(h, spec != null ? spec.animFollowFrames() : ANIM_FOLLOW_FRAMES);
             if (spec != null && !popup) {
-                spec.onSelectedChanged(h.bar, h.decor, index);
+                notifySelectedChanged(h, index);
             }
         } catch (Throwable t) {
             Glass.warnOnce("unified-tap-" + spec.pkg(),
@@ -2861,6 +2888,8 @@ public final class UnifiedDock {
         h.animFollowFrames = 0;
         // -1 起步：第一帧的选中态翻图不算动画帧，后面逐帧变的才算。
         h.animIconChangedFrames = -1;
+        h.animUnchangedFrames = 0;
+        h.animChangedTotal = 0;
         followSelectionFrame(h, gen, frames);
     }
 
@@ -2884,14 +2913,24 @@ public final class UnifiedDock {
                 refresh(h);
             }
             h.animFollowFrames++;
-            if (left > 1) {
+            // 早停：图标连续 12 帧没变（静态图/动画已落定）就停，
+            // 不跑满 42/110/150 帧白栅格白比对。动图真在播时
+            // 帧帧变，不会误停；落定全量刷照旧。
+            if (h.animIconChangedFrames <= 0) {
+                h.animUnchangedFrames++;
+            } else {
+                h.animUnchangedFrames = 0;
+                h.animChangedTotal += h.animIconChangedFrames;
+                h.animIconChangedFrames = 0;
+            }
+            if (left > 1 && h.animUnchangedFrames < 12) {
                 followSelectionFrame(h, gen, left - 1);
             } else {
                 Glass.log(spec.label() + ":选中动画跟随结束 选中格=" + h.selected
                         + " 跟随帧=" + h.animFollowFrames
-                        + " 图标变化帧=" + Math.max(0, h.animIconChangedFrames)
+                        + " 图标变化帧=" + (h.animChangedTotal + Math.max(0, h.animIconChangedFrames))
                         + " 每帧只读选中格1张图 来源=" + h.animSource
-                        + (h.animIconChangedFrames > 0
+                        + (h.animChangedTotal + h.animIconChangedFrames > 0
                                 ? "（动画帧已逐帧推到画面）"
                                 : "（图标像素没变：原生无动画或动画没取到）"));
                 // 跟随结束全量刷一次：两态/角标/标签按落定态对账，
@@ -3055,6 +3094,7 @@ public final class UnifiedDock {
             int[] badges = new int[cells.size()];
             String[] badgeTexts = new String[cells.size()];
             Bitmap[] badgeImages = new Bitmap[cells.size()];
+            boolean logDetail = Glass.verbose();
             StringBuilder cellLog = new StringBuilder();
             boolean[] keepColor = new boolean[cells.size()];
             int nativeSelectedInk = 0;
@@ -3271,6 +3311,7 @@ public final class UnifiedDock {
                 badges[i] = info.badge;
                 badgeTexts[i] = info.badgeText;
                 badgeImages[i] = info.badgeImage;
+                if (logDetail) {
                 if (i > 0) cellLog.append(" | ");
                 cellLog.append("格").append(i)
                         .append('[').append(cells.get(i).getClass().getName())
@@ -3299,6 +3340,7 @@ public final class UnifiedDock {
                         .append(" 标签长=").append(labels[i].length())
                         .append(" 角标=").append(info.badgeSource)
                         .append(']');
+                }
                 keepColor[i] = true; // 原生图标原色，不重染
                 sig.append('|').append(labels[i]).append(':').append(badges[i])
                         .append(':').append(badgeTexts[i])
@@ -3341,7 +3383,7 @@ public final class UnifiedDock {
             }
             float density = h.act.getResources().getDisplayMetrics().density;
             float iconDp = spec != null ? spec.iconDisplayDp() : 24f;
-            String cellLogText = "显示口径=图标" + iconDp
+            String cellLogText = !logDetail ? "" : "显示口径=图标" + iconDp
                     + "dp固定框等比/间隔3dp"
                     + "/文字12sp行高14dp总高" + (iconDp + 17f)
                     + "dp/栏64dp不重叠"
@@ -3351,7 +3393,7 @@ public final class UnifiedDock {
                     + " 实测栏=" + describeLayer(h.bar)
                     + " 格数=" + cells.size() + " 选中格=" + selected
                     + " " + cellLog;
-            if (!cellLogText.equals(h.lastCellLog)) {
+            if (logDetail && !cellLogText.equals(h.lastCellLog)) {
                 boolean first = h.lastCellLog.isEmpty();
                 h.lastCellLog = cellLogText;
                 Glass.log(spec.label() + (first ? ":认栏当刻 " : ":切格/角标变化当刻 ")
@@ -3516,7 +3558,7 @@ public final class UnifiedDock {
         }
         // 逐帧跟随选中动画，不延后补刷。
         refreshFrames(h, spec != null ? spec.animFollowFrames() : ANIM_FOLLOW_FRAMES);
-        if (spec != null) spec.onSelectedChanged(h.bar, h.decor, h.selected);
+        notifySelectedChanged(h, h.selected);
     }
 
     private static final class CellInfo {
@@ -3674,10 +3716,38 @@ public final class UnifiedDock {
      * 阈值：差异像素超过 6 个（48x48 里）算不同图，只换 tint
      * 颜色、只多一个小点都算不同；抗锯齿噪声不算。
      */
+    // 同一对图对象比过就记结果：refresh 每切全格重比、每比建
+    // 两张 48x48 缩放图逐像素，是切 tab 卡的白活。弱引用不留图。
+    private static final java.lang.ref.WeakReference<Bitmap>[] SAME_A =
+            new java.lang.ref.WeakReference[128];
+    private static final java.lang.ref.WeakReference<Bitmap>[] SAME_B =
+            new java.lang.ref.WeakReference[128];
+    private static final boolean[] SAME_R = new boolean[128];
+    private static int sameCacheNext;
+
     static boolean bitmapsVisuallySame(Bitmap a, Bitmap b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
         if (a.isRecycled() || b.isRecycled()) return false;
+        synchronized (SAME_R) {
+            for (int i = 0; i < SAME_R.length; i++) {
+                if (SAME_A[i] != null && SAME_A[i].get() == a
+                        && SAME_B[i] != null && SAME_B[i].get() == b) {
+                    return SAME_R[i];
+                }
+            }
+        }
+        boolean result = bitmapsVisuallySameUncached(a, b);
+        synchronized (SAME_R) {
+            int slot = sameCacheNext++ & 127;
+            SAME_A[slot] = new java.lang.ref.WeakReference<>(a);
+            SAME_B[slot] = new java.lang.ref.WeakReference<>(b);
+            SAME_R[slot] = result;
+        }
+        return result;
+    }
+
+    private static boolean bitmapsVisuallySameUncached(Bitmap a, Bitmap b) {
         try {
             if (a.getWidth() == b.getWidth()
                     && a.getHeight() == b.getHeight()
@@ -3985,11 +4055,6 @@ public final class UnifiedDock {
                 bmp = lottieEndFrameIcon(cell, all, px, diag);
                 if (bmp != null) kind = "Lottie末帧";
             }
-            if (bmp == null && targetSelected && spec != null
-                    && spec.svgaEndFrameProbe()) {
-                bmp = svgaEndFrameIcon(cell, all, px, diag);
-                if (bmp != null) kind = "SVGA末帧";
-            }
             if (diagOut != null && diagOut.length > 0) {
                 diagOut[0] = diag.toString();
             }
@@ -4072,64 +4137,6 @@ public final class UnifiedDock {
      * 或 frames 字段），读不到就逐帧试到帧号不再变。只本家开关
      * 开了才试，抓不到/异常如实记 diag，不冒充学到。
      */
-    private static Bitmap svgaEndFrameIcon(View cell, List<View> all,
-            int px, StringBuilder diag) {
-        for (View v : all) {
-            String cls = v.getClass().getName();
-            if (!cls.contains("SVGA") && !cls.contains("svga")) {
-                continue;
-            }
-            try {
-                Method getF = null;
-                Method setF = null;
-                for (Method m : v.getClass().getMethods()) {
-                    if (m.getName().equals("getCurrentFrame")
-                            && m.getParameterCount() == 0) getF = m;
-                    if (m.getName().equals("setCurrentFrame")
-                            && m.getParameterCount() == 2) setF = m;
-                }
-                if (getF == null || setF == null) {
-                    diag.append("/SVGA=无帧方法");
-                    return null;
-                }
-                int old = ((Number) getF.invoke(v)).intValue();
-                int frames = -1;
-                try {
-                    Object item = v.getClass()
-                            .getMethod("getVideoItem").invoke(v);
-                    if (item != null) {
-                        try {
-                            frames = ((Number) item.getClass()
-                                    .getMethod("getFrames")
-                                    .invoke(item)).intValue();
-                        } catch (Throwable ignored) {
-                            java.lang.reflect.Field ff = item.getClass()
-                                    .getField("frames");
-                            frames = ff.getInt(item);
-                        }
-                    }
-                } catch (Throwable ignored) {}
-                Bitmap before = drawViewIcon(v, px);
-                int target = frames > 0 ? frames - 1 : 999;
-                setF.invoke(v, target, false);
-                int landed = ((Number) getF.invoke(v)).intValue();
-                Bitmap after = drawViewIcon(v, px);
-                setF.invoke(v, old, false);
-                diag.append("/SVGA=帧").append(old).append("->")
-                        .append(landed).append("/总").append(frames)
-                        .append(' ').append(probeVerdict(after, before));
-                if (usableProbeBitmap(after, before)) return after;
-                return null;
-            } catch (Throwable t) {
-                diag.append("/SVGA=异常").append(t);
-                return null;
-            }
-        }
-        diag.append("/SVGA=无SVGA层");
-        return null;
-    }
-
-    /** 把一个 View 按图标尺寸画出来（Lottie 末帧用）。 */
     private static Bitmap drawViewIcon(View v, int px) {
         try {
             int w = v.getWidth();
@@ -5161,7 +5168,7 @@ public final class UnifiedDock {
                         }));
                 Evidence.ok("替换", 0L, "unified-dock",
                         spec.label() + " 统一悬浮Dock 格子=" + h.cells.size());
-                spec.onSelectedChanged(h.bar, h.decor, h.selected);
+                notifySelectedChanged(h, h.selected);
                 return;
             }
             h.mountFailReason = fail;

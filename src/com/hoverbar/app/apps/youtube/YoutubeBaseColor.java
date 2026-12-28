@@ -93,8 +93,6 @@ public final class YoutubeBaseColor {
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
-        try{ v.setForeground(null); }catch(Throwable ignored){}
-        try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
         if(ok && st.seen.add(v)) st.cleared++;
         return ok;
     }
@@ -109,13 +107,6 @@ public final class YoutubeBaseColor {
             if(g.getWidth()>0 && c.getWidth()<g.getWidth()*0.8f)continue;
             if(c.getHeight()>bh*maxBarMul)continue;
             press(bar,c,st); }
-    }
-    private static View findByIdName(View root,String name,int[] budget){
-        if(root==null||budget[0]--<=0)return null;
-        if(name.equals(idName(root)))return root;
-        if(root instanceof ViewGroup){ ViewGroup g=(ViewGroup)root;
-            for(int i=0;i<g.getChildCount();i++){ View r=findByIdName(g.getChildAt(i),name,budget); if(r!=null)return r; } }
-        return null;
     }
     private static String chain(View bar){
         StringBuilder sb=new StringBuilder(); View cur=bar;

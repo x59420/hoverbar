@@ -114,7 +114,7 @@ private const val LABEL_SP = 12f
 // + 标签行高14 = 41dp，栏高64/胶囊56都装得下不重叠；
 // 标签行高写死，不随宿主字体度量漂移压到图标上。
 private const val LABEL_LINE_DP = 14f
-private const val ICON_LABEL_GAP_DP = 3f
+private const val ICON_LABEL_GAP_DP = 2f
 
 /** 镂空圆环角标（纯显示共用件）：modifier 决定位置与尺寸。 */
 @Composable
@@ -1147,7 +1147,7 @@ private fun GlassSurface(
                     ?: iconAnchors.getOrNull(i)
                 val iconRight = tabsRect.left + pad + cellW * (i + 0.5f) - iconPx / 2f +
                     iconPx * (anchor?.getOrNull(0) ?: 1f)
-                // 有标签时图标列总高41dp（24+3+14）在64dp栏内
+                // 有标签时图标列总高40dp（24+2+14）在64dp栏内
                 // 居中：图标顶 = 栏顶 + 4dp内边距 + (56-41)/2
                 // = 栏顶下11.5dp；无标签图标栏高内居中。
                 val iconTop = (if (labels.getOrNull(i).isNullOrEmpty()) {

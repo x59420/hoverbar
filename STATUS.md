@@ -1,3 +1,12 @@
+## 0.2.207（2026-12-29 山口批准推版，真机未验）切 tab 卡顿+上游不一致+逐家残留
+
+- 山口真机 0.2.206（2026-12-28 21:06）：现在切换tab的时候怎么有点卡呢；补充：再好好检查哪里还有不一致的、每个软件看看有没有没删干净的地方、有些软件又正常，正常和不正常的差别就是每家残留，逐家对。版本 0.2.207 / versionCode 407，叠在 0.2.206 之上直推 main。真机未验，不画勾。本地不能完整编译，CI 才是完整构建。
+- 切 tab 卡根因（代码口径，子 agent 审计+Gemini 3.5-flash-lite 同判）：①hookSelected 每次宿主 setSelected 同步调 onSelectedChanged，宿主切页逐格刷新选中态，底色 60 帧复查被成倍重启、首帧 apply 同步跑多次，tapCell 又以正确格再调一次；改 UnifiedDock notifySelectedChanged 同格 500ms 去重、钩子路合并到下一帧读最新选中格。②clearBg 已清层每帧仍拼 describeLayer 两次+无条件写空失效；改已登记且背景/前景/tint 仍空直接返回。③动画跟随恒跑 42 帧（闲鱼 110、支付宝 150）逐帧栅格比对；改连续 12 帧不变早停、末尾仍全刷新。④LiquidBottomTabs 点格先同步宿主回调再起胶囊弹簧；改先起弹簧再回调。⑤bitmapsVisuallySame 同对位图反复缩放比对；加身份缓存。⑥refresh 每轮拼全格日志串；改详细日志开才拼。未动：采样切页冻结（怕定格黑帧，等真机证据）、全 refresh 次数、稀疏复查推广（逐家证据）。
+- 上游不一致本地改：LiquidBottomTab 图标文字间距 3dp→2dp 同上游，IsoOverlay 图标文字间隙同步 2dp；FallbackDock 任意格拖改按住选中胶囊拖、位移定胶囊、取消同落定，同上游入口；删死开关 svgaEndFrameProbe 整套（无家启用，陌陌本家 SVGA 直取）。
+- 逐家残留本地删（21 家分三组审计，电信不管未动）：微信/QQ/YouTube/小红书/闲鱼/淘宝/拼多多 press() 重复清前景/tint 七处（clearBg 已清）；YouTube 死方法 findByIdName；得物/抖音/快手冗余 accent()=0、阿里云盘/腾讯先锋冗余 category()="工具"；Instagram 未用 key/keyOnce 重载、Muse 未用 LABEL 与 composerRaised() getter、支付宝未用 ViewParent import；18 家 Spec 头旧注释「只写锚点和几何/本家不再有控制器代码」改现行口径。修真 bug：得物失败冷却键 FAIL_AT.get(index)→get(slot)，旧版冷却查不到反复栅格比对。补两套一致：贴吧线框直取字段 o（TiebaIcons.normalIcon 与实心同画布同重染、节流按格+态分开），旧版只有实心直取、线框靠通用学图。
+- 审计留档未删（需真机证据/逐家点到点）：各家 60 帧几何底色清扫、拼多多线框/实心不同源与 gif 首帧、腾讯先锋 APNG dispose 与监听不摘、丝目 300 帧扫描、支付宝墨迹归一与几何清扫、Muse 整家不走统一 Dock 与多套底色路径、京东回顶部动图跟帧、联通 numberedTabResourceSibling、陌陌失败覆盖好缓存、抖音文字角标被吞。正常家（YouTube/Instagram 已确认）残留最少，不正常家残留集中在图标两套不同源与底色几何清扫，与山口判断一致。
+- 真机验点：切 tab 还卡不卡（哪家）、切格首帧底色在不在（复查合并晚一帧风险）、支付宝/闲鱼点格动画还播不播、贴吧线框/实心大小对不对、设置 Dock 点格与拖动。
+
 ## 0.2.206（2026-12-28 山口批准推版，真机未验）还是有点拖不动：仔细核对全部差别
 
 - 山口真机 0.2.205（2026-12-28 20:44）：还是有点拖不动，你仔细核对。逐项对照上游：弹簧参数/入口/无阈值/三遍玻璃（容器 blur8+lens24、取样行 blur8+lens24×进度、胶囊 lens 色散）与上游一致；采样拖动冻结保留（背后不动、冻结无损）；宿主窗口采样条带 region 40dp 纹理边距保留。剩余差别三处本地改：①容器 drawBackdrop effects 强制 padding 40dp 删（上游默认，强制值把容器模糊/透镜面积撑大一圈拖动每帧多算）；②角标环嵌套 drawBackdrop padding 40dp 删（小环模糊面积撑到约 95dp 见方，多角标多遍）；③DampedDragAnimation.updateValue/animateToValue 显式 cancel 弹簧任务删，照上游靠 Animatable 互斥接管（显式取消重开每拖动事件重置速度，Gemini 3.5-flash-lite 核对同判第一嫌疑）。未动：起拖同步换落定图+位图比对（起拖一顿嫌疑，正常静态图同图快路跳过）、全屏覆盖层、采样冻结。只改 LiquidBottomTabs.kt+IsoOverlay.kt+DampedDragAnimation.kt+STATUS.md+版本号。版本 0.2.206 / versionCode 406，叠在 0.2.205 之上直推 main。本地不能完整编译，CI 才是完整构建。真机未验，不画勾，装上按住胶囊拖说一句还重不重。

@@ -93,8 +93,6 @@ public final class XhsBaseColor {
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
-        try{ v.setForeground(null); }catch(Throwable ignored){}
-        try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
         if(ok && st.seen.add(v)) st.cleared++;
         return ok;
     }

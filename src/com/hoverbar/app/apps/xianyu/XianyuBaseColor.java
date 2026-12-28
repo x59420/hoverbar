@@ -223,8 +223,6 @@ public final class XianyuBaseColor {
             return true;
         }
         boolean ok = UnifiedDock.pressTransparentExternal(bar, v);
-        try { v.setForeground(null); } catch (Throwable ignored) {}
-        try { v.setBackgroundTintList(null); } catch (Throwable ignored) {}
         if (ok) {
             st.seen.add(v);
             if (st.counted.add(v)) st.cleared++;

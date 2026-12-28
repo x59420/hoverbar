@@ -49,8 +49,8 @@ public final class TiebaIcons {
     private static Bitmap plusCache;
     private static int plusCacheTint;
     private static String plusCacheSig = "";
-    private static final Map<View, Long> LAST_TRY =
-            Collections.synchronizedMap(new WeakHashMap<View, Long>());
+    private static final Map<String, Long> LAST_TRY =
+            Collections.synchronizedMap(new java.util.HashMap<String, Long>());
 
     public static Bitmap plusIcon(View cell) {
         if (cell == null) return null;
@@ -171,17 +171,28 @@ public final class TiebaIcons {
     }
 
     public static Bitmap selectedIcon(int index, View cell) {
+        return stateIcon(index, cell, true);
+    }
+
+    /** 线框图同路直取字段 o，与实心同画布同重染，两态同源。 */
+    public static Bitmap normalIcon(int index, View cell) {
+        return stateIcon(index, cell, false);
+    }
+
+    private static Bitmap stateIcon(int index, View cell, boolean selected) {
         if (cell == null) return null;
         long now = android.os.SystemClock.uptimeMillis();
-        Long last = LAST_TRY.get(cell);
+        // 节流按格+态分开：同轮刷新两态都要取，共用节流会挡线框。
+        String throttleKey = System.identityHashCode(cell) + ":" + selected;
+        Long last = LAST_TRY.get(throttleKey);
         if (last != null && now - last.longValue() < 1500L) return null;
-        LAST_TRY.put(cell, now);
+        LAST_TRY.put(throttleKey, now);
         try {
-            int selectedId = intField(cell, "p");
+            int selectedId = intField(cell, selected ? "p" : "o");
             int normalId = intField(cell, "o");
             if (selectedId == 0) {
                 Glass.logOnce("tieba-fill-" + index,
-                        "百度贴吧:实心直取 格" + index
+                        "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
                                 + " 选中资源id=0 未选中资源id=" + normalId
                                 + " 没学到");
                 return null;
@@ -195,7 +206,7 @@ public final class TiebaIcons {
                     : recolor(bmp, tint);
             Glass.logOnce("tieba-fill-" + index + "-" + selectedId
                             + "-" + tint,
-                    "百度贴吧:实心直取 格" + index
+                    "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
                             + " 选中资源id=" + selectedId
                             + " 未选中资源id=" + normalId
                             + " 取图=" + (fixed == null ? "无"
@@ -208,7 +219,7 @@ public final class TiebaIcons {
             return fixed;
         } catch (Throwable t) {
             Glass.logOnce("tieba-fill-err-" + index,
-                    "百度贴吧:实心直取 格" + index + " 异常 " + t);
+                    "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index + " 异常 " + t);
             return null;
         }
     }

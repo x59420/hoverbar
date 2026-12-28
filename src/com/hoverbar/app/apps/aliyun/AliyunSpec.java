@@ -6,8 +6,8 @@ import android.view.ViewGroup;
 import com.hoverbar.app.UnifiedDock;
 
 /**
- * 阿里云盘规格（干净重写）：只写锚点和几何。
- * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家不再有控制器/图标/角标代码。
+ * 阿里云盘规格（干净重写）：锚点+本家数据喂统一 Dock。
+ * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
  */
 public final class AliyunSpec implements UnifiedDock.Spec {
 
@@ -29,7 +29,6 @@ public final class AliyunSpec implements UnifiedDock.Spec {
     @Override public void onTeardown(View bar) {
         AliyunBaseColor.onTeardown(bar);
     }
-    @Override public String category() { return "工具"; }
     @Override public String shortName() { return "ALI"; }
     @Override public String desc() { return "底部三格"; }
     @Override public String sortKey() { return "ALYP"; }

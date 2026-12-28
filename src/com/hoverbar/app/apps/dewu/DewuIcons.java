@@ -164,7 +164,7 @@ public final class DewuIcons {
         }
         synchronized (FAIL_SIG) {
             Integer failed = FAIL_DRAWABLE.get(slot);
-            Long at = FAIL_AT.get(index);
+            Long at = FAIL_AT.get(slot);
             if (failed != null && failed.intValue() == drawableId
                     && at != null
                     && SystemClock.uptimeMillis() - at.longValue()

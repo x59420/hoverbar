@@ -140,8 +140,6 @@ public final class PddBaseColor {
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         // 只在真有值时写：每帧无条件写 null 也会 invalidate，
         // 和宿主动画叠在一起就是闪。
-        try{ if (v.getForeground() != null) v.setForeground(null); }catch(Throwable ignored){}
-        try{ if (v.getBackgroundTintList() != null) v.setBackgroundTintList(null); }catch(Throwable ignored){}
         if(ok && st.seen.add(v)) st.cleared++;
         return ok;
     }
