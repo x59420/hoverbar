@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.xhs;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -7,7 +8,7 @@ import com.hoverbar.app.UnifiedDock;
 
 /**
  * 小红书规格（干净重写）：锚点+本家数据喂统一 Dock。
- * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
+ * 只留原生图标进统一悬浮Dock：藏原生栏去底色，文字/角标/选中实时取原生格子，图标喂以前存的官方两态图，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
  */
 public final class XhsSpec implements UnifiedDock.Spec {
 
@@ -32,6 +33,25 @@ public final class XhsSpec implements UnifiedDock.Spec {
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动小红书）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public boolean popupSlot(int index) { return index == 2; }
+
+    // 小红书存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
+    // 官方矢量转换五格（热门官方 PNG 描摹），选中小红书红。原生只有文字没图标两态，
+    // 通用学图学不到真图标；animIcon 守选中图，通用动画帧抓
+    // 不拿原生文字裁图换掉存图。细节见 XhsIcons。
+    @Override public Bitmap lineIconOverride(int index, int count,
+                                             View cell) {
+        return XhsIcons.lineIcon(index, count, cell);
+    }
+    @Override public Bitmap fillIconOverride(int index, int count,
+                                             View cell) {
+        return XhsIcons.fillIcon(index, count, cell);
+    }
+    @Override public Bitmap animIcon(int index, View cell) {
+        int count = cell != null
+                && cell.getParent() instanceof ViewGroup
+                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
+        return XhsIcons.fillIcon(index, count, cell);
+    }
     @Override public String category() { return "视频"; }
     @Override public String shortName() { return "XHS"; }
     @Override public String desc() { return "底部五格"; }

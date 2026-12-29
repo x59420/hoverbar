@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.kuaishou;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -7,7 +8,7 @@ import com.hoverbar.app.UnifiedDock;
 
 /**
  * 快手规格（干净重写）：锚点+本家数据喂统一 Dock。
- * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
+ * 只留原生图标进统一悬浮Dock：藏原生栏去底色，文字/角标/选中实时取原生格子，图标喂以前存的 Remix 两态图，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
  */
 public final class KuaishouSpec implements UnifiedDock.Spec {
 
@@ -34,6 +35,25 @@ public final class KuaishouSpec implements UnifiedDock.Spec {
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public String category() { return "视频"; }
     @Override public String shortName() { return "KS"; }
-    @Override public String desc() { return "底部四格"; }
+    @Override public String desc() { return "底部五格"; }
+
+    // 快手存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
+    // Remix A 套五格，选中快手橙，中间＋官方橙块。原生只有文字没图标两态，
+    // 通用学图学不到真图标；animIcon 守选中图，通用动画帧抓
+    // 不拿原生文字裁图换掉存图。细节见 KuaishouIcons。
+    @Override public Bitmap lineIconOverride(int index, int count,
+                                             View cell) {
+        return KuaishouIcons.lineIcon(index, count, cell);
+    }
+    @Override public Bitmap fillIconOverride(int index, int count,
+                                             View cell) {
+        return KuaishouIcons.fillIcon(index, count, cell);
+    }
+    @Override public Bitmap animIcon(int index, View cell) {
+        int count = cell != null
+                && cell.getParent() instanceof ViewGroup
+                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
+        return KuaishouIcons.fillIcon(index, count, cell);
+    }
     @Override public String sortKey() { return "KS"; }
 }

@@ -100,6 +100,14 @@ public final class SimuBaseColor {
     // 卡片外底部按钮行 translationY 原值记账。
     private static final Map<View, Float> BTN_TY =
             Collections.synchronizedMap(new WeakHashMap<View, Float>());
+    // 让位验几何兜底：负边距推不动的固定高滚动层，lp.height
+    // 补短缺量，原值记账拆除还原。值：[原lp.height]。
+    private static final Map<View, int[]> HEIGHT_SAVED =
+            Collections.synchronizedMap(new WeakHashMap<View, int[]>());
+    // 让位没真动的警告节流：每层只警告一次。
+    private static final java.util.Set<View> YIELD_WARNED =
+            Collections.synchronizedSet(
+                    Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
     private static volatile String lastHomeCardDiag = "未量";
 
     public static void onSelectedChanged(View bar, ViewGroup decor, int selected) {
@@ -152,6 +160,23 @@ public final class SimuBaseColor {
             CLIP_SAVED.clear();
         }
         YIELDED.clear();
+        synchronized (HEIGHT_SAVED) {
+            for (Map.Entry<View, int[]> e
+                    : new ArrayList<>(HEIGHT_SAVED.entrySet())) {
+                View v = e.getKey();
+                int[] orig = e.getValue();
+                if (v == null || orig == null) continue;
+                try {
+                    ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    if (lp != null && lp.height != orig[0]) {
+                        lp.height = orig[0];
+                        v.setLayoutParams(lp);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            HEIGHT_SAVED.clear();
+        }
+        YIELD_WARNED.clear();
         restoreCardMarginExcept(null);
         restoreBtnTyExcept(null);
     }
@@ -208,7 +233,16 @@ public final class SimuBaseColor {
                         if (page == null || page.getVisibility() != View.VISIBLE) continue;
                         if (page.getWidth() < container.getWidth() * 0.9f) continue;
                         if (page.getHeight() < decor.getHeight() * 0.25f) continue;
-                        UnifiedDock.stretchToParentBottomExternal(bar, page);
+                        // 页根已伸到 container 底就不再拉伸：拉伸会先把
+                        // 下内边距清零、铺底再补回 55dp，每帧一清一补
+                        // 反复重排 300 帧，Dock 条带内容跟着跳、玻璃
+                        // 采样采到的就是跳动中的条带（直播页内容天生
+                        // 铺满屏底不显，其它页显）。只在页根真短一截
+                        // 时拉伸一次，内边距随后稳定补 55dp。
+                        if (bottomInDecor(page, decor)
+                                < bottomInDecor(container, decor) - 2) {
+                            UnifiedDock.stretchToParentBottomExternal(bar, page);
+                        }
                         UnifiedDock.paveContentWithPaddingExternal(bar, page, barH, 0);
                         // 页根下内边距 55dp 保布局原生，但条带
                         // （2593-2772）没人画、露窗口色 0xff100e1c
@@ -307,10 +341,20 @@ public final class SimuBaseColor {
         if (!(container instanceof ViewGroup)) return null;
         ViewGroup g = (ViewGroup) container;
         View best = null;
+        int[] cloc = new int[2];
+        container.getLocationInWindow(cloc);
         for (int i = 0; i < g.getChildCount(); i++) {
             View c = g.getChildAt(i);
             if (c == null || c.getVisibility() != View.VISIBLE) continue;
             if (c.getWidth() < container.getWidth() * 0.9f) continue;
+            // ViewPager 预加载的屏外页同宽同高：横向不在屏内
+            // 的不算当前页，量到它复查就是假话。
+            int[] loc = new int[2];
+            c.getLocationInWindow(loc);
+            if (loc[0] + c.getWidth() <= cloc[0]
+                    || loc[0] >= cloc[0] + container.getWidth()) {
+                continue;
+            }
             if (best == null || c.getHeight() > best.getHeight()) {
                 best = c;
             }
@@ -551,7 +595,7 @@ public final class SimuBaseColor {
             View container, View page, int barH) {
         List<View> found = new ArrayList<>();
         collectScrollable(bar, decor, container, page, barH,
-                0, new int[]{160}, found);
+                0, new int[]{400}, found);
         for (View v : found) {
             boolean ancestorOfOther = false;
             for (View o : found) {
@@ -611,38 +655,78 @@ public final class SimuBaseColor {
                 ((ViewGroup) v).setClipToPadding(false);
                 ((ViewGroup) v).setClipChildren(false);
             }
+            // 让位验几何：负边距写上不等于层底真到屏底——
+            // WRAP_CONTENT/固定高+顶锚定的层底边纹丝不动，
+            // 边距相等后续帧又跳过重试，永久假让位、条带照样
+            // 没内容、采样照样空。量实测底，短多少补多少高
+            // （只固定高层，顶锚定内容位置不变），原高记账
+            // 拆除还原；补不动记警告说清层名/父类/原高。
+            int shortPx = decor.getHeight() - bottomInDecor(v, decor);
+            if (shortPx > 2) {
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                if (lp != null && lp.height > 0) {
+                    if (!HEIGHT_SAVED.containsKey(v)) {
+                        HEIGHT_SAVED.put(v, new int[]{lp.height});
+                    }
+                    int wantH = HEIGHT_SAVED.get(v)[0] + shortPx;
+                    if (lp.height != wantH) {
+                        lp.height = wantH;
+                        v.setLayoutParams(lp);
+                    }
+                } else if (YIELD_WARNED.add(v)) {
+                    Glass.warn("丝目:滚动层让位没真动 层=" + nameOf(v)
+                            + " 父=" + (v.getParent() instanceof View
+                                    ? nameOf((View) v.getParent()) : "无")
+                            + " lp高=" + (lp == null ? -1 : lp.height)
+                            + " 底短缺=" + shortPx + "px 条带仍没内容");
+                }
+            }
         }
     }
 
     private static void collectScrollable(View bar, ViewGroup decor,
             View container, View page, int barH, int depth,
             int[] budget, List<View> found) {
-        if (depth > 5 || !(page instanceof ViewGroup)) return;
+        if (depth > 8 || !(page instanceof ViewGroup)) return;
         ViewGroup g = (ViewGroup) page;
         int screenH = decor.getHeight();
         for (int i = 0; i < g.getChildCount(); i++) {
             if (budget[0]-- <= 0) return;
             View c = g.getChildAt(i);
             if (c == null || c.getVisibility() != View.VISIBLE) continue;
-            if (c.getWidth() < container.getWidth() * 0.95f) continue;
             int bottom = bottomInDecor(c, decor);
             int top = bottom - c.getHeight();
-            boolean pageLike = c.getHeight() >= screenH * 0.5f
-                    && top <= screenH * 0.25f;
-            // 滚动层候选：整宽、高、底边贴条带上沿（页根内边距
-            // 区上沿），顶在多高不论，大页眉的页也认得到。
+            // 滚动层候选：近整宽、够高、底边贴条带上沿（页根
+            // 内边距区上沿），顶在多高不论，大页眉的页也认得到。
+            // 旧判据宽要 95%、高要屏高 35%，且非整页层不往里
+            // 递归：页眉占掉上半、列表只剩三成高，或外层壳带
+            // 边距不到 95% 宽的页，滚动层认不到、没人让位，
+            // 内容停在原生栏上沿，Dock 条带只剩窗口纯色，
+            // 玻璃采样采到的就是整条纯色（直播页内容天生铺满
+            // 屏底，所以只有直播 tab 采样正常）。
             boolean scrollCandidate = isScrollable(c)
-                    && c.getHeight() >= screenH * 0.35f
+                    && c.getWidth() >= container.getWidth() * 0.9f
+                    && c.getHeight() >= screenH * 0.2f
                     && bottom >= screenH - barH * 2;
-            if (pageLike || scrollCandidate) {
-                if (scrollCandidate) found.add(c);
+            if (scrollCandidate) {
+                found.add(c);
                 // 真滚动层不往里递归：里面是列表项，孪生带判据
                 // 会误伤贴底的项。壳（SwipeRefresh/Coordinator）
                 // 才继续往深找 RecyclerView 本体。
-                if (!(scrollCandidate && isTrueScroller(c))) {
+                if (!isTrueScroller(c)) {
                     collectScrollable(bar, decor, container, c, barH,
                             depth + 1, budget, found);
                 }
+                continue;
+            }
+            // 非候选的宽高容器继续往里找：页眉+列表、带边距的
+            // 壳都从这里穿过去，不再因一层不像整页就断路。
+            // 真滚动层（没够候选尺寸的）不往里找，里面是列表项。
+            if (c instanceof ViewGroup && !isTrueScroller(c)
+                    && c.getWidth() >= container.getWidth() * 0.8f
+                    && c.getHeight() >= screenH * 0.15f) {
+                collectScrollable(bar, decor, container, c, barH,
+                        depth + 1, budget, found);
                 continue;
             }
             boolean twinStrip = c.getHeight() <= barH * 1.8f
@@ -658,20 +742,44 @@ public final class SimuBaseColor {
         }
     }
 
-    /** 真滚动容器（类名认）：子层是列表项，不递归进去。 */
+    /** 真滚动容器（类名认）：子层是列表项，不递归进去。
+     *  横向 RecyclerView（ViewPager2 分类页内层）不算：它
+     *  是壳，里面的竖向列表才是要让位的那层，当候选认了
+     *  又不往里递归，分类页列表永远让不了位。 */
     private static boolean isTrueScroller(View v) {
         if (v == null) return false;
         String n = v.getClass().getName();
-        return n.endsWith("RecyclerView") || n.endsWith("NestedScrollView")
+        if (n.endsWith("RecyclerView")) return !isHorizontalRecycler(v);
+        return n.endsWith("NestedScrollView")
                 || n.endsWith("ScrollView") || n.endsWith("ListView")
                 || n.endsWith("GridView") || n.endsWith("WebView");
     }
 
-    /** 滚动层判据（只丝目）：类名认滚动容器，或实测能竖滚。 */
+    /** RecyclerView 是否横向专用：反射 LayoutManager
+     *  canScrollVertically，读不到按竖向（现行口径）不猜。 */
+    private static boolean isHorizontalRecycler(View v) {
+        try {
+            Object lm = v.getClass().getMethod("getLayoutManager")
+                    .invoke(v);
+            if (lm == null) return false;
+            Object canV = lm.getClass()
+                    .getMethod("canScrollVertically").invoke(lm);
+            Object canH = lm.getClass()
+                    .getMethod("canScrollHorizontally").invoke(lm);
+            return Boolean.FALSE.equals(canV)
+                    && Boolean.TRUE.equals(canH);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 滚动层判据（只丝目）：类名认滚动容器，或实测能竖滚。
+     *  横向 RecyclerView 不算竖向滚动层，当壳递归穿过去。 */
     private static boolean isScrollable(View v) {
         if (v == null) return false;
         String n = v.getClass().getName();
-        if (n.endsWith("RecyclerView") || n.endsWith("NestedScrollView")
+        if (n.endsWith("RecyclerView")) return !isHorizontalRecycler(v);
+        if (n.endsWith("NestedScrollView")
                 || n.endsWith("ScrollView") || n.endsWith("ListView")
                 || n.endsWith("GridView") || n.endsWith("WebView")) {
             return true;
@@ -717,13 +825,17 @@ public final class SimuBaseColor {
         while (!stack.isEmpty() && budget-- > 0) {
             View v = stack.remove(stack.size() - 1);
             if (v == null || v.getVisibility() != View.VISIBLE) continue;
-            if (v.getWidth() >= container.getWidth() * 0.95f
+            // 宽门与滚动层候选一致 90%：90-95% 宽的已让位层
+            // 旧版报无覆盖假警告。几何到屏底不等于条带里有
+            // 像素：背景不透明，或层内有子层底进条带，才算
+            // 真覆盖；列表项没填满条带时不报去净。
+            if (v.getWidth() >= container.getWidth() * 0.9f
                     && bottomInDecor(v, decor) >= screenH - 2
                     && bottomInDecor(v, decor) - v.getHeight()
                             <= screenH - barH
-                    && (isScrollable(v) || (v.getBackground() != null
-                            && !bgTransparent(v)
-                            && v.getAlpha() > 0.01f))) {
+                    && v.getAlpha() > 0.01f
+                    && ((v.getBackground() != null && !bgTransparent(v))
+                            || childBottomInStrip(v, decor, barH))) {
                 return v;
             }
             if (v instanceof ViewGroup && !isTrueScroller(v)) {
@@ -734,6 +846,34 @@ public final class SimuBaseColor {
             }
         }
         return null;
+    }
+
+    /** 层内有没有可见子层底进条带（条带里真有像素的证据）。 */
+    private static boolean childBottomInStrip(View v, ViewGroup decor,
+            int barH) {
+        if (!(v instanceof ViewGroup)) return false;
+        List<View> stack = new ArrayList<>();
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount(); i++) stack.add(g.getChildAt(i));
+        int budget = 120;
+        int screenH = decor.getHeight();
+        while (!stack.isEmpty() && budget-- > 0) {
+            View c = stack.remove(stack.size() - 1);
+            if (c == null || c.getVisibility() != View.VISIBLE) continue;
+            if (c.getWidth() >= v.getWidth() * 0.5f
+                    && bottomInDecor(c, decor) > screenH - barH
+                    && bottomInDecor(c, decor) - c.getHeight()
+                            < screenH) {
+                return true;
+            }
+            if (c instanceof ViewGroup && !isTrueScroller(c)) {
+                ViewGroup cg = (ViewGroup) c;
+                for (int i = 0; i < cg.getChildCount(); i++) {
+                    stack.add(cg.getChildAt(i));
+                }
+            }
+        }
+        return false;
     }
 
     /** 可见页整宽层逐层实测：类名#id/底边/背景/下内边距/滚动。 */
@@ -859,7 +999,11 @@ public final class SimuBaseColor {
     private static void logTruth(View bar, ViewGroup decor, int selected, State st) {
         try {
             View container = containerOf(bar);
-            View pageRoot = pageRootOf(container);
+            // 量当前可见页（最高的那页），不是 container 最后一个
+            // 可见子层：多页叠着时后者可能是盖在下面的旧页，
+            // 条带覆盖量到旧页就是假话。
+            View pageRoot = visiblePage(container);
+            if (pageRoot == null) pageRoot = pageRootOf(container);
             float density = bar.getResources().getDisplayMetrics().density;
             int screenH = decor.getHeight();
             int containerBottom = bottomInDecor(container, decor);

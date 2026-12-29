@@ -5,15 +5,12 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.ImageView;
-import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -63,6 +60,7 @@ public final class MomoIcons {
         Bitmap line;
         Bitmap fill;
         long lastTryMs;
+        boolean stale;
     }
 
     private static final Map<Integer, Entry> CACHE = new HashMap<>();
@@ -80,61 +78,23 @@ public final class MomoIcons {
     }
 
     /**
-     * 文字两态色：读选中/未选中格原生标签当前色实测
-     * （TabItemView.getItemText()，官方包实测选中/未选中由
-     * TabFrameConfig.tabTextColor 写进这个标签）。读不到不同
-     * 色不假推、记日志，文字退回跟图标主色。
+     * 动画帧：直画 iv_tab 当前帧，不推帧号。通用轻帧认最大
+     * ImageView，首页/小宇宙格里有 gone 的重复引导层（SVGA+
+     * 文字）和 bubble_temp_img，点击动画期间会认到多余那张
+     * 图推上 Dock，就是多余图标没叠着、点击时能看见。
      */
-    public static int[] labelColors(List<View> cells, int selected) {
-        if (cells == null || selected < 0
-                || selected >= cells.size()) return null;
-        Integer sel = labelColor(cells.get(selected));
-        Integer unsel = null;
-        for (int i = 0; i < cells.size(); i++) {
-            if (i == selected) continue;
-            Integer c = labelColor(cells.get(i));
-            if (c != null) { unsel = c; break; }
-        }
-        if (sel == null || unsel == null
-                || sel.intValue() == unsel.intValue()) {
-            Glass.logOnce("momo-label-colors-none",
-                    "陌陌:文字两态色没读到不同色 选中=" + sel
-                            + " 未选中=" + unsel + "，不假推");
-            return null;
-        }
-        Glass.logOnce("momo-label-colors-" + sel + "-" + unsel,
-                "陌陌:文字两态色实测 选中=0x"
-                        + Integer.toHexString(sel)
-                        + " 未选中=0x" + Integer.toHexString(unsel));
-        return new int[]{sel, unsel};
-    }
-
-    private static Integer labelColor(View cell) {
+    public static Bitmap animIcon(int index, View cell) {
         if (cell == null) return null;
-        try {
-            Object v = cell.getClass().getMethod("getItemText")
-                    .invoke(cell);
-            if (v instanceof TextView) {
-                return ((TextView) v).getCurrentTextColor();
-            }
-        } catch (Throwable ignored) {}
-        return scanLabel(cell, 0);
-    }
-
-    private static Integer scanLabel(View v, int depth) {
-        if (v == null || depth > 6) return null;
-        if (v instanceof TextView
-                && "tab_item_tv_label".equals(idName(v))) {
-            return ((TextView) v).getCurrentTextColor();
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                Integer hit = scanLabel(g.getChildAt(i), depth + 1);
-                if (hit != null) return hit;
-            }
-        }
-        return null;
+        ImageView iv = findSvga(cell);
+        if (iv == null || iv.getDrawable() == null) return null;
+        float density = cell.getResources().getDisplayMetrics().density;
+        Bitmap bmp = drawFrame(iv, iv.getDrawable(),
+                Math.round(48f * density));
+        if (bmp != null && hasInk(bmp)) return bmp;
+        // 抓空回落本家末帧图，绝不返回空让通用轻帧认
+        // bubble_temp_img 多余图推上画面。
+        Entry e = entry(index, cell);
+        return e == null ? null : e.fill;
     }
 
     private static Entry entry(int index, View cell) {
@@ -182,7 +142,9 @@ public final class MomoIcons {
         synchronized (CACHE) {
             Entry e = CACHE.get(index);
             if (e != null && key.equals(e.key)
-                    && (e.line != null || e.fill != null)) {
+                    && (e.line != null || e.fill != null)
+                    && (!e.stale || SystemClock.uptimeMillis()
+                            - e.lastTryMs < 3000L)) {
                 return e;
             }
             if (e != null && key.equals(e.key)
@@ -192,6 +154,18 @@ public final class MomoIcons {
         }
         Entry fresh = capture(index, iv, dr, url, frames, px, key);
         synchronized (CACHE) {
+            Entry old = CACHE.get(index);
+            // 换深浅资产抓到空图（小宇宙 item_universe_dark/light
+            // 日志两态空图）不许覆盖已学好的两态图：保留旧图，
+            // 键和时间更新，3 秒后重试新资产。
+            if (old != null) {
+                if (fresh.line == null && old.line != null) {
+                    fresh.line = old.line; fresh.stale = true;
+                }
+                if (fresh.fill == null && old.fill != null) {
+                    fresh.fill = old.fill; fresh.stale = true;
+                }
+            }
             CACHE.put(index, fresh);
         }
         return fresh;
@@ -202,13 +176,14 @@ public final class MomoIcons {
         synchronized (CACHE) {
             Entry e = CACHE.get(index);
             long now = SystemClock.uptimeMillis();
-            if (e != null && e.line == null && e.fill == null
-                    && now - e.lastTryMs < 3000L) {
+            if (e != null && now - e.lastTryMs < 3000L
+                    && ("fail|" + url).equals(e.key)) {
                 return e;
             }
             Entry fresh = new Entry();
             fresh.key = "fail|" + url;
             fresh.lastTryMs = now;
+            if (e != null) { fresh.line = e.line; fresh.fill = e.fill; }
             CACHE.put(index, fresh);
             Glass.warnOnce("momo-icons-fail-" + index + "-" + url
                             + "-" + why.hashCode(),
@@ -309,30 +284,13 @@ public final class MomoIcons {
         return e;
     }
 
-    /** getItemSvga() 优先，格内扫描认类名+id 兜底，绝不认 bubble_temp_img。 */
+    /** getItemSvga() 直达 iv_tab（日志实测通），不扫描格内层。 */
     private static ImageView findSvga(View cell) {
         try {
             Object v = cell.getClass().getMethod("getItemSvga")
                     .invoke(cell);
             if (v instanceof ImageView) return (ImageView) v;
         } catch (Throwable ignored) {}
-        return scanSvga(cell, 0);
-    }
-
-    private static ImageView scanSvga(View v, int depth) {
-        if (v == null || depth > 6) return null;
-        if (v instanceof ImageView
-                && v.getClass().getName().contains("SVGA")
-                && "iv_tab".equals(idName(v))) {
-            return (ImageView) v;
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                ImageView hit = scanSvga(g.getChildAt(i), depth + 1);
-                if (hit != null) return hit;
-            }
-        }
         return null;
     }
 
@@ -364,7 +322,7 @@ public final class MomoIcons {
             if (hasInk(bmp)) return bmp;
             bmp.recycle();
         } catch (Throwable ignored) {}
-        return drawIcon(iv, px);
+        return null;
     }
 
     /** 主色：不透明像素里出现最多的颜色，日志证明两态色。 */
@@ -387,35 +345,6 @@ public final class MomoIcons {
         }
         return bestN == 0 ? "空图"
                 : "0x" + Integer.toHexString(best);
-    }
-
-    private static Bitmap drawIcon(ImageView iv, int px) {
-        int w = iv.getWidth();
-        int h = iv.getHeight();
-        if (w <= 0 || h <= 0) return null;
-        int oldVis = iv.getVisibility();
-        float oldAlpha = iv.getAlpha();
-        try {
-            iv.setVisibility(View.VISIBLE);
-            iv.setAlpha(1f);
-            Bitmap full = Bitmap.createBitmap(w, h,
-                    Bitmap.Config.ARGB_8888);
-            iv.draw(new Canvas(full));
-            if (Math.max(w, h) == px) return full;
-            float scale = px / (float) Math.max(w, h);
-            Bitmap scaled = Bitmap.createScaledBitmap(full,
-                    Math.max(1, Math.round(w * scale)),
-                    Math.max(1, Math.round(h * scale)), true);
-            if (scaled != full) full.recycle();
-            return scaled;
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            try {
-                iv.setVisibility(oldVis);
-                iv.setAlpha(oldAlpha);
-            } catch (Throwable ignored) {}
-        }
     }
 
     private static boolean hasInk(Bitmap bmp) {

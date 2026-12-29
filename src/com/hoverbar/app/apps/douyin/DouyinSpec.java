@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.douyin;
 
+import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -7,7 +8,7 @@ import com.hoverbar.app.UnifiedDock;
 
 /**
  * 抖音规格（干净重写）：锚点+本家数据喂统一 Dock。
- * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
+ * 只留原生图标进统一悬浮Dock：藏原生栏去底色，文字/角标/选中实时取原生格子，图标喂以前存的 Remix 两态图，朋友格有更新时原生头像覆盖，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
  */
 public final class DouyinSpec implements UnifiedDock.Spec {
 
@@ -32,6 +33,38 @@ public final class DouyinSpec implements UnifiedDock.Spec {
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动抖音）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public boolean popupSlot(int index) { return index == 2; }
+
+    // 抖音存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
+    // Remix A 套五格，选中抖音红，中间发布官方双色造型。
+    // 朋友格正常用存图 group，有朋友更新时原生头像覆盖两态
+    // （头像不能固定，见 DouyinFriendAvatar），更新没了回存图；
+    // dynamicFillIcon 让朋友格选中图每轮重问，头像来去都跟上。
+    // animIcon 守选中图，通用动画帧抓不换掉存图/头像。
+    @Override public Bitmap lineIconOverride(int index, int count,
+                                             View cell) {
+        if (index == 1) {
+            Bitmap avatar = DouyinFriendAvatar.avatarOrNull(cell);
+            if (avatar != null) return avatar;
+        }
+        return DouyinIcons.lineIcon(index, count, cell);
+    }
+    @Override public Bitmap fillIconOverride(int index, int count,
+                                             View cell) {
+        if (index == 1) {
+            Bitmap avatar = DouyinFriendAvatar.avatarOrNull(cell);
+            if (avatar != null) return avatar;
+        }
+        return DouyinIcons.fillIcon(index, count, cell);
+    }
+    @Override public boolean dynamicFillIcon(int index) {
+        return index == 1;
+    }
+    @Override public Bitmap animIcon(int index, View cell) {
+        int count = cell != null
+                && cell.getParent() instanceof ViewGroup
+                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
+        return fillIconOverride(index, count, cell);
+    }
 
     // 抖音标签/角标本家读法：BottomTab 标题层不在格内扫描范围
     // （日志5格标签全无、消息73误读成标签），反射原生 getter 读。

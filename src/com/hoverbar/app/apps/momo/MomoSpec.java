@@ -2,7 +2,6 @@ package com.hoverbar.app.apps.momo;
 
 import android.graphics.Bitmap;
 import android.view.View;
-import java.util.List;
 import android.view.ViewGroup;
 
 import com.hoverbar.app.UnifiedDock;
@@ -24,13 +23,9 @@ public final class MomoSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return "tabwidget"; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
-    // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
-    // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
-    // 陌陌文字两态色照原生实测推，不跟图标主色猜。
-    @Override public int[] labelColors(View bar, List<View> cells,
-                                       int selected) {
-        return MomoIcons.labelColors(cells, selected);
-    }
+    // 文字色不推单对两态色：陌陌每格选中色不同（青/粉/橙/红/绿），
+    // 单对色表达不了，日志实测两态都读到黑色从没成功；文字跟
+    // 本格图标主色（截图首页青色）就是原生口径。
     // 拖动没高亮点一下就有了（2026-12-27 23:58 日志格1-4
     // 实心未学到、探针 SVGA=无帧方法）：帧方法不在视图上，
     // 在 SVGADrawable 上（getCurrentFrame/
@@ -38,8 +33,9 @@ public final class MomoSpec implements UnifiedDock.Spec {
     // 9.23.9 拆包实测），共用探针的签名对不上陌陌。
     // 两态本家直取同一 iv_tab：帧0线框、末帧实心、恢复原帧
     // （MomoIcons），同视图同尺寸墨迹框对齐，也不再被格内
-    // bubble_temp_img 满幅图污染缓存造成重影。实心直取优先，
-    // 通用探针/选中捕获学到的中间帧图也换成本家末帧图；
+    // bubble_temp_img 满幅图污染缓存造成重影。实心直取优先；
+    // 格0 实心来源选中捕获时共享层不替换（共享层口径，
+    // 日志实测），动画帧本家直取不走通用轻帧；
     // 动画跟随帧只推画面不进实心缓存（全家统一），落定
     // 不留中间帧尺寸。
     @Override public Bitmap fillIconOverride(int index, int count,
@@ -50,10 +46,18 @@ public final class MomoSpec implements UnifiedDock.Spec {
                                              View cell) {
         return MomoIcons.lineIcon(index, cell);
     }
+    // 动画帧本家直取 iv_tab 当前帧：通用轻帧会认到首页/小宇宙
+    // 格里 gone 的重复引导层，多余图标点击时冒出来。
+    @Override public Bitmap animIcon(int index, View cell) {
+        return MomoIcons.animIcon(index, cell);
+    }
+    // SVGA 总帧 120，默认跟随 42 帧动画没播完就截断落定；
+    // 直播格通用取图不变还被 12 帧早停掐。跟满 150 帧，
+    // 落定不变 12 帧照旧早停。
+    @Override public int animFollowFrames() { return 150; }
     @Override public String category() { return "社交"; }
     @Override public String shortName() { return "MM"; }
     @Override public String desc() { return "原生底栏"; }
-    @Override public String sortKey() { return "MM"; }
     @Override public int accent() { return 0xFF1A1A1A; }
     // 底色：包装层 maintab_bottom_container 背景/分隔线压透明，切页复查（MomoBaseColor）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {

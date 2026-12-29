@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -77,6 +78,14 @@ public final class TxfBaseColor {
         // 已记过的内容让开量（滚动层->让开px），防每帧刷屏。
         final Map<View, Integer> clearanceLogged =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+        // 闪现防护：切格/宿主布局变化置脏，绘制前（OnPreDraw，
+        // 布局后、画之前）当帧清根层+孪生层+导航栏，不等下一帧
+        // 复查——底色出现一下才消失就是新页底色先画了一帧、
+        // 复查下一帧才清。监听挂 decor，拆除时摘。
+        boolean dirty;
+        boolean preDrawOn;
+        ViewGroup preDrawDecor;
+        ViewTreeObserver.OnPreDrawListener preDrawListener;
     }
 
     private static final Map<View, State> STATES =
@@ -90,12 +99,82 @@ public final class TxfBaseColor {
         st.displacedThisRound = 0;
         st.applyErrors = 0;
         st.applyError = "";
+        st.dirty = true;
+        ensurePreDraw(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
 
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            removePreDraw(st);
+        }
+    }
+
+    /**
+     * 绘制前清闪现（只腾讯先锋）：OnPreDraw 在布局之后、绘制
+     * 之前触发，宿主切页新页/孪生层在布局阶段写上的底色，
+     * 当帧画出来之前清掉，不闪一帧。只在脏（切格/布局变化）
+     * 或根层背景又出现时跑轻清（导航栏+根层+孪生层），
+     * 不跑让位/长高/让开量那套全量 apply，不常驻扫树。
+     */
+    private static void ensurePreDraw(final View bar,
+                                      final ViewGroup decor,
+                                      final State st) {
+        if (st.preDrawOn || decor == null) return;
+        ViewTreeObserver obs = decor.getViewTreeObserver();
+        if (obs == null || !obs.isAlive()) return;
+        st.preDrawListener = () -> {
+            if (STATES.get(bar) != st || !bar.isAttachedToWindow()
+                    || st.applying) return true;
+            ViewGroup root = bar.getParent() instanceof ViewGroup
+                    ? (ViewGroup) bar.getParent() : null;
+            boolean rootBg = root != null && root.getBackground() != null
+                    && !bgTransparent(root);
+            if (!st.dirty && !rootBg) return true;
+            st.dirty = false;
+            try {
+                UnifiedDock.reapplyTransparentNavExternal(bar);
+                int cleared = 0;
+                if (rootBg) {
+                    UnifiedDock.pressTransparentExternal(bar, root);
+                    cleared++;
+                }
+                float density = bar.getResources()
+                        .getDisplayMetrics().density;
+                int barH = bar.getHeight() > 0 ? bar.getHeight()
+                        : (int) (56 * density);
+                cleared += clearBarTwin(bar, decor, barH);
+                if (cleared > 0) {
+                    Glass.log("腾讯先锋:绘制前清闪现底色 清层=" + cleared
+                            + " 根背景=" + (rootBg ? "有已清" : "无")
+                            + " 当帧绘制前清掉，不闪一帧");
+                }
+            } catch (Throwable t) {
+                Glass.warn("腾讯先锋:绘制前清闪现底色异常 " + t
+                        + " 本帧可能闪底色，下一帧复查再清");
+            }
+            return true;
+        };
+        obs.addOnPreDrawListener(st.preDrawListener);
+        st.preDrawDecor = decor;
+        st.preDrawOn = true;
+    }
+
+    private static void removePreDraw(State st) {
+        try {
+            if (st.preDrawDecor != null && st.preDrawListener != null) {
+                ViewTreeObserver obs =
+                        st.preDrawDecor.getViewTreeObserver();
+                if (obs != null && obs.isAlive()) {
+                    obs.removeOnPreDrawListener(st.preDrawListener);
+                }
+            }
+        } catch (Throwable ignored) {}
+        st.preDrawOn = false;
+        st.preDrawDecor = null;
+        st.preDrawListener = null;
     }
 
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -111,9 +190,11 @@ public final class TxfBaseColor {
         st.applying = true;
         st.frames++;
         try {
-            if (st.frames == 1 || st.frames % 30 == 0) {
-                UnifiedDock.reapplyTransparentNavExternal(bar);
-            }
+            // 导航栏每帧压：旧版只第1/30帧压，宿主切页后写回
+            // 导航栏色要等近30帧才清，就是底色出现一下才消失。
+            // 已透明时压透明只是读色比对，不写窗口。
+            UnifiedDock.reapplyTransparentNavExternal(bar);
+            ensurePreDraw(bar, decor, st);
             if (!(bar.getParent() instanceof ViewGroup)) return;
             ViewGroup root = (ViewGroup) bar.getParent();
             float density = bar.getResources().getDisplayMetrics().density;
@@ -155,6 +236,9 @@ public final class TxfBaseColor {
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (st.applying || !bar.isAttachedToWindow()) return;
             if (STATES.get(bar) != st) return;
+            // 置脏让绘制前轻清当帧清底色，不等 post 下一轮；
+            // 全量 apply 照旧 post 跑让位/长高。
+            st.dirty = true;
             decor.post(() -> {
                 if (STATES.get(bar) == st && bar.isAttachedToWindow()) {
                     apply(bar, decor, st);
@@ -226,9 +310,11 @@ public final class TxfBaseColor {
                 loc[0] + v.getWidth(), loc[1] + v.getHeight());
     }
 
-    private static void clearBarTwin(View bar, ViewGroup decor, int barH) {
+    /** 返回本次真清掉背景的孪生层数（绘制前清闪现记账用）。 */
+    private static int clearBarTwin(View bar, ViewGroup decor, int barH) {
         Rect br = windowRect(bar);
-        if (br.width() <= 0 || br.height() <= 0) return;
+        if (br.width() <= 0 || br.height() <= 0) return 0;
+        int cleared = 0;
         ArrayDeque<View> q = new ArrayDeque<>();
         q.add(decor);
         int budget = 4000;
@@ -245,7 +331,9 @@ public final class TxfBaseColor {
                         && r.height() <= (int) (br.height() * 1.8f)
                         && overlap >= br.height() * 0.6f;
                 if (sameBand && !isContentCard(v, bar)) {
+                    boolean hadBg = !bgTransparent(v);
                     UnifiedDock.pressTransparentExternal(bar, v);
+                    if (hadBg) cleared++;
                 }
             }
             if (v instanceof ViewGroup) {
@@ -253,6 +341,7 @@ public final class TxfBaseColor {
                 for (int i = 0; i < g.getChildCount(); i++) q.add(g.getChildAt(i));
             }
         }
+        return cleared;
     }
 
     private static boolean isAncestorOf(View a, View v) {
