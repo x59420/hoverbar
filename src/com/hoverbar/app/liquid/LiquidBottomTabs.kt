@@ -414,7 +414,10 @@ fun LiquidBottomTabs(
                 .padding(4f.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CompositionLocalProvider(LocalContentColor provides tabContentColor) {
+            CompositionLocalProvider(
+                LocalContentColor provides tabContentColor,
+                LocalLiquidBottomDragValue provides { dampedDragAnimation.value }
+            ) {
                 content(::activateTab, dragProgress, collapse)
             }
         }

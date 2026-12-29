@@ -542,7 +542,13 @@ public final class FallbackDock implements DockLayer {
                 // 高亮格画原生实心图（没取到退回线性版）；保留原色格不动；
                 // 未选中翻黑白灰（方式2）。
                 boolean exempt = on || (i < keepLines.length && keepLines[i]);
+                // 选中图空墨兜底同玻璃层：fills 非空但整图没有
+                // alpha>128 的墨迹（dominantInk=0）时当没取到，
+                // 退回未选中源图，胶囊区间只画这一套不缺图标；
+                // 本层无取样层、双套直画，本就没有取样为空。
                 Bitmap fillIcon = i < fills.length && fills[i] != null
+                        && !(dominantInk(fills[i]) == 0
+                            && dominantInk(icon) != 0)
                         ? fills[i] : icon;
                 Bitmap shownIcon = exempt ? fillIcon : flipAchromatic(icon, dark);
                 // 胶囊盖住比例：照到一点选中态显示一点（同玻璃层）。
@@ -572,14 +578,24 @@ public final class FallbackDock implements DockLayer {
                             && fillIcon != icon) {
                         Bitmap line = (i < keepLines.length && keepLines[i])
                                 ? icon : flipAchromatic(icon, dark);
-                        // 统一口径：线框不透明打底，实心 alpha=1
-                        // 只画胶囊盖住的那截，盖多少露多少，
-                        // 不整格渐变、不互补淡化。
-                        image.setAlpha(255);
-                        drawIconFit(canvas, line, cx, centerY, iconSize);
+                        // 统一口径：线框只画胶囊没盖住的区间，
+                        // 实心 alpha=1 只画胶囊盖住的那截，盖多少
+                        // 露多少，不整格渐变、不互补淡化。线框在
+                        // 胶囊区间不画，实心盖不住线框墨迹也不重影
+                        // （同玻璃层主层裁剪口径）。
                         float cellLeft = tabs.left + cell * i;
                         float capLeft = tabs.left
                                 + cell * dragIndex;
+                        image.setAlpha(255);
+                        int saveLine = canvas.save();
+                        canvas.clipOutRect(
+                                Math.max(cellLeft, capLeft),
+                                tabs.top,
+                                Math.min(cellLeft + cell,
+                                        capLeft + cell),
+                                tabs.bottom);
+                        drawIconFit(canvas, line, cx, centerY, iconSize);
+                        canvas.restoreToCount(saveLine);
                         int save = canvas.save();
                         canvas.clipRect(
                                 Math.max(cellLeft, capLeft),
@@ -623,14 +639,23 @@ public final class FallbackDock implements DockLayer {
                     float baseline = groupTop + iconSize + gap
                             + labelLine * 0.78f;
                     if (dragIndex >= 0f) {
-                        // 文字跟手同玻璃层：未选中色打底、选中色
-                        // 只画胶囊盖住的那截，和图标同一区间。
-                        text.setColor(lineInk);
-                        canvas.drawText(shownLabel, cx, baseline,
-                                text);
+                        // 文字跟手同玻璃层：未选中色只画胶囊没盖
+                        // 住的区间、选中色只画胶囊盖住的那截，
+                        // 和图标同一区间，不双字重影。
                         float cellLeft = tabs.left + cell * i;
                         float capLeft = tabs.left
                                 + cell * dragIndex;
+                        text.setColor(lineInk);
+                        int saveLine = canvas.save();
+                        canvas.clipOutRect(
+                                Math.max(cellLeft, capLeft),
+                                tabs.top,
+                                Math.min(cellLeft + cell,
+                                        capLeft + cell),
+                                tabs.bottom);
+                        canvas.drawText(shownLabel, cx, baseline,
+                                text);
+                        canvas.restoreToCount(saveLine);
                         int save = canvas.save();
                         canvas.clipRect(
                                 Math.max(cellLeft, capLeft),

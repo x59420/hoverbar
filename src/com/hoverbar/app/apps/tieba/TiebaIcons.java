@@ -170,6 +170,97 @@ public final class TiebaIcons {
         }
     }
 
+    /**
+     * 选中动图当帧（山口 2026-12-29 纠正贴吧也有动图）：
+     * 官方包 23.0.1.0 实测格子 MainTabBottomOptIndicator
+     * 字段 g=HomeTabWebpIcon（动态 WebP 图标，内含 ImageView
+     * 字段 b）、f=TbImageView，动图在这两层播，不在静态
+     * 图标层 e；另一套 MaintabBottomIndicator 字段 e/f=
+     * TBLottieAnimationView。审计只查了 TiebaSpec 有没有
+     * animIcon，没查官方包动态层，所以漏了；通用轻帧按
+     * 面积取最大 ImageView，静态层 e 和动图层同尺寸时取
+     * 到静态层，帧帧不变、12 帧早停，动图推不到画面。
+     * 改法只贴吧：动画帧直画动图层当帧（含缩放变换，弹跳
+     * 也在），同 stateIcon 48dp 画布口径；动图层不可见或
+     * 没墨迹返回空走通用，不冒充。中间格不取。
+     */
+    public static Bitmap animIcon(int index, View cell) {
+        if (cell == null || index == 2) return null;
+        try {
+            View layer = animLayer(cell);
+            if (layer == null) return null;
+            Bitmap frame = drawAnimLayer(layer, cell);
+            if (frame == null || dominantInk(frame) == 0) {
+                if (frame != null) frame.recycle();
+                return null;
+            }
+            Glass.logOnce("tieba-anim-" + index + "-"
+                            + layer.getClass().getSimpleName(),
+                    "百度贴吧:动画帧直取 格" + index
+                            + " 动图层=" + layer.getClass().getName()
+                            + " 层尺寸=" + layer.getWidth() + "x"
+                            + layer.getHeight()
+                            + " 帧图=" + frame.getWidth() + "x"
+                            + frame.getHeight()
+                            + " 主色=" + hex(dominantInk(frame)));
+            return frame;
+        } catch (Throwable t) {
+            Glass.warnOnce("tieba-anim-err-" + index,
+                    "百度贴吧:动画帧直取 格" + index + " 异常 " + t);
+            return null;
+        }
+    }
+
+    /** 动图层：g 动态 WebP 优先，其次 f；Lottie 套 e/f。 */
+    private static View animLayer(View cell) {
+        Object g = objectField(cell, "g");
+        if (g instanceof View && visible((View) g)) return (View) g;
+        if (g != null) {
+            Object b = objectFieldOf(g, "b");
+            if (b instanceof View && visible((View) b)) return (View) b;
+        }
+        Object f = objectField(cell, "f");
+        if (f instanceof View && visible((View) f)
+                && !(f instanceof ImageView
+                        && ((ImageView) f).getDrawable() == null)) {
+            return (View) f;
+        }
+        Object e = objectField(cell, "e");
+        if (e instanceof View && visible((View) e)
+                && e.getClass().getName().contains("Lottie")) {
+            return (View) e;
+        }
+        return null;
+    }
+
+    private static boolean visible(View v) {
+        return v.getVisibility() == View.VISIBLE
+                && v.getAlpha() > 0.05f
+                && v.getWidth() > 0 && v.getHeight() > 0;
+    }
+
+    /** 直画动图层当帧：48dp 画布同两态口径，缩放变换带上。 */
+    private static Bitmap drawAnimLayer(View layer, View cell) {
+        float d = cell.getResources().getDisplayMetrics().density;
+        int px = (int) (48 * d);
+        int w = layer.getWidth();
+        int h = layer.getHeight();
+        float scale = px / (float) Math.max(w, h);
+        int bw = Math.max(1, Math.round(w * scale));
+        int bh = Math.max(1, Math.round(h * scale));
+        Bitmap bmp = Bitmap.createBitmap(bw, bh,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.scale(scale, scale);
+        float sx = layer.getScaleX();
+        float sy = layer.getScaleY();
+        if (sx != 1f || sy != 1f) {
+            canvas.scale(sx, sy, w / 2f, h / 2f);
+        }
+        layer.draw(canvas);
+        return bmp;
+    }
+
     public static Bitmap selectedIcon(int index, View cell) {
         return stateIcon(index, cell, true);
     }
@@ -314,12 +405,16 @@ public final class TiebaIcons {
     }
 
     private static Object objectField(View cell, String name) {
-        Class<?> cls = cell.getClass();
+        return objectFieldOf(cell, name);
+    }
+
+    private static Object objectFieldOf(Object target, String name) {
+        Class<?> cls = target.getClass();
         while (cls != null) {
             try {
                 Field f = cls.getDeclaredField(name);
                 f.setAccessible(true);
-                return f.get(cell);
+                return f.get(target);
             } catch (Throwable ignored) {
                 cls = cls.getSuperclass();
             }

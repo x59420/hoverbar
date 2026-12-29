@@ -41,6 +41,14 @@ internal val LocalLiquidBottomTabScale =
  */
 val LocalLiquidBottomTabSample = staticCompositionLocalOf { false }
 
+/**
+ * 胶囊精确位置（格序浮点）读取口：主层内容在绘制阶段读它，
+ * 把胶囊盖住区间的未选中图标/文字裁掉，只露取样层选中态，
+ * 两套图标形状不同也不会双层重影。只在 draw 阶段调用，
+ * 不进组合，拖动不重组（同上游 content 不读拖动进度）。
+ */
+val LocalLiquidBottomDragValue = staticCompositionLocalOf { { 0f } }
+
 @Composable
 fun RowScope.LiquidBottomTab(
     selected: Boolean,

@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -44,9 +46,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -58,6 +62,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.hoverbar.app.liquid.LiquidBottomTab
 import com.hoverbar.app.liquid.LiquidBottomTabs
+import com.hoverbar.app.liquid.LocalLiquidBottomDragValue
 import com.hoverbar.app.liquid.LocalLiquidBottomTabSample
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -955,6 +960,20 @@ private fun GlassSurface(
                     // 日志，不再决定哪格画实心。
                     val followed = drag.roundToInt().coerceIn(0, labels.lastIndex)
                     val sampled = LocalLiquidBottomTabSample.current
+                    // 主层重影根因：胶囊下主层未选中图标/文字还
+                    // 透过玻璃（容器表面 alpha 0.4）看得见，取样层
+                    // 选中图盖不住线框墨迹、或两套图大小位置对不
+                    // 齐，就双层重影；上游同图只变强调色所以不显。
+                    // 修法：主层图标/文字在胶囊盖住的区间裁掉不画，
+                    // 区间内只露取样层选中态，区间外未选中照常。
+                    // 精确位置只在绘制阶段读，不重组。收起时胶囊
+                    // 淡没、主层选中格直接画实心，不裁。
+                    val dragValue = LocalLiquidBottomDragValue.current
+                    val dragSign = if (LocalLayoutDirection.current ==
+                        LayoutDirection.Ltr) 1f else -1f
+                    val cellWidthPx = if (labels.isEmpty()) 0f else
+                        (tabsRect.width().toFloat() -
+                            with(density) { 8f.dp.toPx() }) / labels.size
                     // 画面侧证据：主层高亮格随胶囊变的那一刻记下来
                     // （取样层不记，免重复）。手势日志只有触发/落点
                     // 证明不了画面高亮动没动，这行是组合层实测。
@@ -1025,8 +1044,24 @@ private fun GlassSurface(
                             val iconCenterShiftDp = if (isSelected && label.isNotEmpty()
                                 && !noIcons) 8f * collapse else 0f
                             val lineIcon = displayIcons.getOrNull(index)
-                            val fillIcon = fills.getOrNull(index)
-                                ?: icons.getOrNull(index)
+                            // 选中图空墨兜底：fills 非空但整图没有
+                            // alpha>128 的墨迹（fillInks=0，学图学到
+                            // 空图）时，取样层在胶囊区间画的是空图，
+                            // 主层区间又已裁掉，胶囊内图标会缺（旧版
+                            // 有主层线框透过玻璃垫底）。这时把空图
+                            // 当没取到、退回未选中源图当选中套用：
+                            // 取样层区间内只露这一套，主层区间外
+                            // 未选中照常，不双层、不重影。文字取样
+                            // 层恒画选中色，不受影响。整层取样录制
+                            // 失败在代码层没有信号，不在这里猜。
+                            val rawFill = fills.getOrNull(index)
+                            val fillIcon = if (rawFill != null &&
+                                fillInks.getOrNull(index) == 0 &&
+                                (iconInks.getOrNull(index) ?: 0) != 0) {
+                                icons.getOrNull(index)
+                            } else {
+                                rawFill ?: icons.getOrNull(index)
+                            }
                             // 主层未选中、取样层选中态，全格同口径；
                             // 收起时胶囊淡没，选中格主层直接画实心
                             // （圆里只剩这一格）。动图：fills 是落定
@@ -1075,6 +1110,31 @@ private fun GlassSurface(
                                             translationY = with(density) {
                                                 iconCenterShiftDp.dp.toPx()
                                             }
+                                        }
+                                        .drawWithContent {
+                                            if (!sampled && collapse == 0f &&
+                                                cellWidthPx > 0f) {
+                                                // 图标框中心即格中心：
+                                                // 胶囊左缘在图标框坐标
+                                                // = 框半宽 + (胶囊格序
+                                                // - 本格) * 格宽 - 半格宽。
+                                                val capLeft = size.width / 2f +
+                                                    dragSign * (dragValue() - index) *
+                                                    cellWidthPx -
+                                                    cellWidthPx / 2f
+                                                clipRect(
+                                                    left = capLeft,
+                                                    top = 0f,
+                                                    right = capLeft +
+                                                        cellWidthPx,
+                                                    bottom = size.height,
+                                                    clipOp = ClipOp.Difference
+                                                ) { this@drawWithContent
+                                                    .drawContent() }
+                                            } else {
+                                                this@drawWithContent
+                                                    .drawContent()
+                                            }
                                         },
                                     // 固定框等比放：非方形图标不压不拉。
                                     contentScale = ContentScale.Fit,
@@ -1104,6 +1164,31 @@ private fun GlassSurface(
                                                 && noIcons) 1f
                                                 else (1f - collapse * 2f)
                                                     .coerceIn(0f, 1f)
+                                        }
+                                        .drawWithContent {
+                                            if (!sampled && collapse == 0f &&
+                                                cellWidthPx > 0f) {
+                                                // 文字宽即格宽：胶囊左缘
+                                                // 在文字坐标 = (胶囊格序
+                                                // - 本格) * 格宽。区间内
+                                                // 主层未选中色不画，只露
+                                                // 取样层选中色，不双字。
+                                                val capLeft =
+                                                    dragSign * (dragValue() - index) *
+                                                        cellWidthPx
+                                                clipRect(
+                                                    left = capLeft,
+                                                    top = 0f,
+                                                    right = capLeft +
+                                                        cellWidthPx,
+                                                    bottom = size.height,
+                                                    clipOp = ClipOp.Difference
+                                                ) { this@drawWithContent
+                                                    .drawContent() }
+                                            } else {
+                                                this@drawWithContent
+                                                    .drawContent()
+                                            }
                                         },
                                     fontSize = if (isSelected && noIcons)
                                         (LABEL_SP + 2f * collapse).sp
