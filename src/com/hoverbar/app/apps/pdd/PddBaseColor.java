@@ -22,7 +22,8 @@ import java.util.WeakHashMap;
  * alpha/前景/tint、重拉主内容高度，和宿主布局写回逐帧抢
  * 同一属性，画面就是一直闪。断环只在本家：同选中格复查
  * 进行中/刚结束不重启；同一层只写一次，宿主写回只记打架
- * 次数不逐帧抢回；真切格才清已写登记重新复查。底色已
+ * 次数不逐帧抢回，但本轮打架入复查判据（写回后那层就
+ * 还在画，不许报去净）；真切格才清已写登记重新复查。底色已
  * 去除的清法本身不动。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
@@ -32,6 +33,8 @@ public final class PddBaseColor {
         int generation; int cleared; String note="";
         int lastSelected = -1; boolean running; long lastFinishMs;
         int triggers; int skips; int fights;
+        /** 本轮复查开始时的累计打架数，本轮打架=fights-它。 */
+        int fightsAtRoundStart;
         final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
         final java.util.Set<View> stretched=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
         final java.util.Set<View> pressed=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
@@ -60,6 +63,9 @@ public final class PddBaseColor {
             }
             st.lastSelected = selected;
             st.running = true;
+            // 打架判据只认本轮：以前轮次的累计次数是陈旧值，
+            // 不入这一轮判据，免得打过一次以后永远报没去净。
+            st.fightsAtRoundStart = st.fights;
             st.cleared = 0; st.note = ""; st.seen.clear();
             recheck(bar, decor, selected, st, ++st.generation, 60);
         }
@@ -88,6 +94,7 @@ public final class PddBaseColor {
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
         String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+        int fightsThisRound = st.fights - st.fightsAtRoundStart;
         String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
@@ -95,13 +102,21 @@ public final class PddBaseColor {
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " 复查触发=" + st.triggers + "次 同格跳过=" + st.skips
-                + "次 宿主写回打架=" + st.fights + "次(只记不抢)"
+                + "次 宿主写回打架本轮=" + fightsThisRound
+                + "次 累计=" + st.fights + "次(只记不抢，本轮入判据)"
                 + " " + truth;
+        // 本轮宿主写回过（分隔线 alpha/背景或主内容高度被改回）
+        // 且本家不抢回，那层现在就在画，不许报去净；累计次数
+        // 里以前轮次的打架不算这一轮的。
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
+                && fightsThisRound == 0
                 && onlyFullscreenAncestorsDrawn(bar, truth)) {
             Glass.log("拼多多:底色复查 " + detail);
         } else {
-            Glass.warn("拼多多:底色复查没去净 " + detail);
+            Glass.warn("拼多多:底色复查没去净 " + detail
+                    + (fightsThisRound > 0
+                            ? " 原因=本轮宿主写回打架" + fightsThisRound
+                            + "次，写回的层还在画(逐层见打架警告行)" : ""));
         }
     }
 

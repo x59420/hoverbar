@@ -388,6 +388,10 @@ public final class UnifiedDock {
         boolean selectedNotifyPending;
         int lastSelectedNotifyIndex = -1;
         long lastSelectedNotifyMs;
+        // 下一帧合并/同格去重跳过的通知次数：下次真通知时一并落
+        // 详细日志，不许快速切格把中间格复查取消了还一行没有。
+        int selectedNotifySuppressed;
+        long lastSelectedNotifyWarnMs;
         String animSource = "通用轻帧";
         int optimisticSelected = -1;
         long optimisticUntilMs;
@@ -650,23 +654,80 @@ public final class UnifiedDock {
         }
     }
 
-    /** onSelectedChanged 统一入口：同格 500ms 内只通知一次。 */
+    /**
+     * onSelectedChanged 统一入口：同格 500ms 内只通知一次，通知真
+     * 落到本家 spec（底色复查）。旧版去重后递归调用自己，第二下
+     * 被去重挡回，本家复查一次都没跑过，日志还看不出来。
+     */
     private static void notifySelectedChanged(Holder h, int index) {
         if (spec == null || h == null || !h.live) return;
         long now = SystemClock.uptimeMillis();
         if (index == h.lastSelectedNotifyIndex
-                && now - h.lastSelectedNotifyMs < 500L) return;
+                && now - h.lastSelectedNotifyMs < 500L) {
+            h.selectedNotifySuppressed++;
+            return;
+        }
         h.lastSelectedNotifyIndex = index;
         h.lastSelectedNotifyMs = now;
-        notifySelectedChanged(h, index);
+        int suppressed = h.selectedNotifySuppressed;
+        h.selectedNotifySuppressed = 0;
+        try {
+            spec.onSelectedChanged(h.bar, h.decor, index);
+        } catch (Throwable t) {
+            // 本家复查抛异常不许带崩宿主切格，也不许去重缓存把
+            // 这次失败记成已通知：重置缓存等下次触发重试，警告
+            // 每 Holder 5 秒最多一行防快速切格刷屏。
+            h.lastSelectedNotifyIndex = -1;
+            h.lastSelectedNotifyMs = 0L;
+            if (now - h.lastSelectedNotifyWarnMs >= 5000L) {
+                h.lastSelectedNotifyWarnMs = now;
+                Glass.warn(spec.label() + ":切格底色复查回调抛异常 格=" + index
+                        + " 异常=" + t + " 本次复查没跑完，去重已重置，"
+                        + "下次触发同格会重试");
+            }
+            return;
+        }
+        if (suppressed > 0) {
+            Glass.log(spec.label() + ":切格复查通知 格=" + index
+                    + " 此前下一帧合并/同格500ms去重共跳过" + suppressed
+                    + "次重复通知（中间格复查随合并取消），本次只对当前格跑一次");
+        }
+    }
+
+    /** 去重缓存生命周期重置：拆除/重挂后不许拿旧上下文挡新复查。 */
+    private static void resetSelectedNotify(Holder h) {
+        h.selectedNotifyPending = false;
+        h.lastSelectedNotifyIndex = -1;
+        h.lastSelectedNotifyMs = 0L;
+        h.selectedNotifySuppressed = 0;
     }
 
     private static void scheduleSelectedNotify(Holder h) {
-        if (h == null || h.layer == null || h.selectedNotifyPending) return;
+        if (h == null || !h.live) return;
+        if (h.layer == null) {
+            long now = SystemClock.uptimeMillis();
+            if (spec != null && now - h.lastSelectedNotifyWarnMs >= 5000L) {
+                h.lastSelectedNotifyWarnMs = now;
+                Glass.warn(spec.label() + ":切格复查没排上，原因=Dock层为空"
+                        + " 选中格=" + h.selected + " 本次复查没跑");
+            }
+            return;
+        }
+        if (h.selectedNotifyPending) {
+            // 已排了下一帧：中间格随合并取消，次数记账，下次真
+            // 通知时一并落日志（见 notifySelectedChanged）。
+            h.selectedNotifySuppressed++;
+            return;
+        }
         h.selectedNotifyPending = true;
         h.layer.view().postOnAnimation(() -> {
             h.selectedNotifyPending = false;
-            if (h.live) notifySelectedChanged(h, h.selected);
+            if (h.live) {
+                notifySelectedChanged(h, h.selected);
+            } else if (spec != null) {
+                Glass.log(spec.label() + ":已排的切格复查到帧时 Dock 已拆除，"
+                        + "本次取消，重挂后对当前格重新复查");
+            }
         });
     }
 
@@ -896,6 +957,11 @@ public final class UnifiedDock {
         }
         Holder existing = HOLDERS.get(v);
         if (existing != null) {
+            // 同一 Holder 重挂回窗口：上下文已换，去重缓存重置，
+            // 下一次同格触发不许被重挂前的通知挡住。待跑的下一帧
+            // 不动，它到帧读的仍是届时最新选中格。
+            existing.lastSelectedNotifyIndex = -1;
+            existing.lastSelectedNotifyMs = 0L;
             syncVisibility(existing);
             refreshSoon(existing);
             return;
@@ -950,6 +1016,9 @@ public final class UnifiedDock {
         }
 
         final Holder h = new Holder();
+        // 重挂新 Holder：切格去重缓存从零开始，首帧复查不许被
+        // 上一任 Holder 的格号/时间戳挡住。
+        resetSelectedNotify(h);
         h.bar = bar;
         h.act = act;
         h.decor = (ViewGroup) decorView;
@@ -1156,6 +1225,7 @@ public final class UnifiedDock {
             synchronized (HIDDEN) { HIDDEN.add(h.bar); }
         }
         String before = describeLayer(h.bar);
+        String hideError = null;
         h.applying = true;
         try {
             if (!noBase) h.bar.setBackground(null);
@@ -1168,12 +1238,21 @@ public final class UnifiedDock {
                 h.bar.setLayoutParams(lp);
                 h.heightZeroed = true;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // 藏栏中途抛异常不许吞：后面几步没跑，判定不许照常
+            // 按背景已无报验真。同一失败 logBaseAction 去重。
+            hideError = String.valueOf(t);
         } finally {
             h.applying = false;
         }
+        String failNote = hideError == null ? null
+                : "藏原生栏抛异常(" + hideError + ")，后面的藏栏步骤本次没跑完，"
+                        + "实测alpha=" + h.bar.getAlpha() + " 背景="
+                        + drawableDesc(h.bar.getBackground());
         logBaseAction(h, h.bar, noBase ? "不去底色只藏原生栏" : "藏原生栏压透明",
-                before, describeLayer(h.bar));
+                before, describeLayer(h.bar)
+                        + (hideError == null ? "" : " 藏栏异常=" + hideError),
+                failNote);
     }
 
     /** 一层的当场实测：类名#id 位置尺寸 背景色 alpha 父链。 */
@@ -1216,11 +1295,24 @@ public final class UnifiedDock {
      */
     private static void logBaseAction(Holder h, View v, String action,
                                       String before, String after) {
+        logBaseAction(h, v, action, before, after, null);
+    }
+
+    /**
+     * @param failNote 清除过程的实测失败（抛异常/前景还在等）；非空
+     *                 时不许按背景已无报验真通过，一律警告。去重键
+     *                 带上它：同一层同一失败每帧复查只警告一次，
+     *                 失败内容变了才再记一行。
+     */
+    private static void logBaseAction(Holder h, View v, String action,
+                                      String before, String after,
+                                      String failNote) {
         if (spec == null || v == null) return;
         // 去重键只认动作+背景+alpha+可见性，不认几何：腾讯先锋长高
         // 每帧几何都变，旧键把同一层同一结果记了 205 行刷屏。
         String state = action + "|" + drawableDesc(v.getBackground())
-                + "|" + v.getAlpha() + "|" + v.getVisibility();
+                + "|" + v.getAlpha() + "|" + v.getVisibility()
+                + "|" + (failNote == null ? "" : failNote);
         synchronized (h.baseLogState) {
             if (state.equals(h.baseLogState.get(v))) return;
             h.baseLogState.put(v, state);
@@ -1234,8 +1326,11 @@ public final class UnifiedDock {
         // （腾讯先锋 42 行：页面色留着是对的却报没清净）。
         boolean bgAction = action.contains("清背景")
                 || action.contains("压透明") || action.contains("藏原生栏");
-        boolean still = bgAction && !bgGone && !bgInvisible;
-        String verdict = !bgAction
+        boolean still = (bgAction && !bgGone && !bgInvisible)
+                || (failNote != null && !failNote.isEmpty());
+        String verdict = failNote != null && !failNote.isEmpty()
+                ? " 没清净:" + failNote
+                : !bgAction
                 ? " 验真:本动作不清背景，动作后实测见清后，背景="
                         + drawableDesc(v.getBackground()) + " alpha=" + v.getAlpha()
                 : bgGone ? " 验真:背景已无"
@@ -1298,7 +1393,16 @@ public final class UnifiedDock {
                     clearBg(h, c);
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            // 清扫中途抛异常：后面的层本次没清，不许静默。同类
+            // 异常每进程只警告一次，防显隐反复触发刷屏。
+            if (spec != null) {
+                Glass.warnOnce("unified-clearbase-" + spec.pkg() + "-"
+                                + t.getClass().getName(),
+                        spec.label() + ":底色层清扫中途抛异常，后面的层本次没清"
+                                + " 异常=" + t + " 栏=" + describeLayer(h.bar));
+            }
+        }
     }
 
     /** 原生栏高：实测/测量/布局参数任一有就用，都没有按 56dp 兜底（attach 时常为 0）。 */
@@ -1320,23 +1424,60 @@ public final class UnifiedDock {
         // describe 两次再无条件写 null 失效重绘，60 帧复查全是
         // 白活，切 tab 卡的一半在这里。
         if (h.clearedBg.containsKey(v) && v.getBackground() == null) {
-            boolean fgEmpty = true;
-            boolean tintEmpty = true;
-            try { fgEmpty = v.getForeground() == null; } catch (Throwable ignored) {}
-            try { tintEmpty = v.getBackgroundTintList() == null; } catch (Throwable ignored) {}
+            // 探前景/tint 抛异常不许当已空跳过：旧版异常被吞、
+            // fgEmpty 停在 true 直接返回，前景还在画也判定照常。
+            boolean fgEmpty;
+            boolean tintEmpty;
+            try { fgEmpty = v.getForeground() == null; }
+            catch (Throwable t) { fgEmpty = false; }
+            try { tintEmpty = v.getBackgroundTintList() == null; }
+            catch (Throwable t) { tintEmpty = false; }
             if (fgEmpty && tintEmpty) return;
         }
         if (!h.clearedBg.containsKey(v)) h.clearedBg.put(v, v.getBackground());
         String before = describeLayer(v);
+        // 三件分开清分开记异常：一件抛了不许后面两件也不跑，
+        // 异常不许吞——每帧复查都跑这里，判定照常报背景已无
+        // 就是假话。同一层同一失败由 logBaseAction 去重只警告
+        // 一次，不刷屏。
+        StringBuilder errors = new StringBuilder();
         h.applying = true;
         try {
-            v.setBackground(null);
+            try { v.setBackground(null); }
+            catch (Throwable t) { errors.append("背景:").append(t); }
             // 旧版 SelfMask 同清前景和 tint；只清背景会留前景底色。
-            try { v.setForeground(null); } catch (Throwable ignored) {}
-            try { v.setBackgroundTintList(null); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {
+            try { v.setForeground(null); }
+            catch (Throwable t) {
+                if (errors.length() > 0) errors.append(';');
+                errors.append("前景:").append(t);
+            }
+            try { v.setBackgroundTintList(null); }
+            catch (Throwable t) {
+                if (errors.length() > 0) errors.append(';');
+                errors.append("tint:").append(t);
+            }
         } finally { h.applying = false; }
-        logBaseAction(h, v, "压透明清背景", before, describeLayer(v));
+        Drawable fg = null;
+        boolean fgUnknown = false;
+        try { fg = v.getForeground(); }
+        catch (Throwable t) { fgUnknown = true; }
+        String tintDesc;
+        try {
+            tintDesc = v.getBackgroundTintList() == null ? "无" : "还在";
+        } catch (Throwable t) { tintDesc = "量不到(" + t + ")"; }
+        String after = describeLayer(v)
+                + " 前景=" + (fgUnknown ? "量不到" : drawableDesc(fg))
+                + " tint=" + tintDesc
+                + (errors.length() == 0 ? "" : " 清除异常=" + errors);
+        String failNote = null;
+        if (errors.length() > 0) {
+            failNote = "清除抛异常(" + errors + ")，本次没清完，实测见清后";
+        } else if (fgUnknown || (fg != null && v.getAlpha() > 0.01f
+                && v.getVisibility() == View.VISIBLE)) {
+            failNote = "背景已清但前景" + (fgUnknown ? "量不到" : "还在="
+                    + drawableDesc(fg)) + "，前景底色可能还在画";
+        }
+        logBaseAction(h, v, "压透明清背景", before, after, failNote);
     }
 
     private static void zeroHeight(Holder h, View v) {
@@ -2404,6 +2545,16 @@ public final class UnifiedDock {
 
     private static void teardown(Holder h, boolean restoreBar) {
         h.live = false;
+        if ((h.selectedNotifyPending || h.selectedNotifySuppressed > 0)
+                && spec != null) {
+            Glass.log(spec.label() + ":拆除时取消未跑的切格复查 待跑下一帧="
+                    + h.selectedNotifyPending + " 合并/去重跳过="
+                    + h.selectedNotifySuppressed + "次，重挂后对当前格重新复查");
+        }
+        // 去重缓存随 Holder 一起作废：同一栏重挂不许被旧格号/旧
+        // 时间戳挡住首帧复查（新 Holder 本是默认值，这里写死防
+        // 将来 Holder 复用时陈旧上下文漏过去）。
+        resetSelectedNotify(h);
         h.autoCollapseArmed = false;
         h.autoCollapseGen++;
         try { if (spec != null) spec.onTeardown(h.bar); } catch (Throwable ignored) {}

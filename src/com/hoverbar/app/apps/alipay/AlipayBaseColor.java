@@ -54,6 +54,9 @@ public final class AlipayBaseColor {
             logTruth(bar, st.pendingSelected, st);
         }
         st.cleared = 0; st.note = ""; st.counted.clear();
+        // 铺底间隙是上一格的实测，不许带进这一格判通过：
+        // 这一格没量到（-1）就是没量到，复查不报去净。
+        st.paveGap = -1; st.paveNote = "";
         st.pendingSelected = selected; st.pendingLogged = false;
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -97,20 +100,30 @@ public final class AlipayBaseColor {
     }
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+        // 同一份实测判还在画的层，不再二次量。
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
         String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
-                + (st.paveNote.isEmpty()?"":" 铺底="+st.paveNote)
+                + (st.paveNote.isEmpty()?" 铺底=这一格没量到":" 铺底="+st.paveNote)
                 + (st.note.isEmpty()?"":" "+st.note)
-                + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
+                + " " + truth;
+        // paveGap=-1 是这一格没量到、MAX 是铺底失败/没认到层，
+        // 都不算通过；只有这一格实测间隙 0..2px 才入判据。
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
-                && st.paveGap <= 2
-                && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                && st.paveGap >= 0 && st.paveGap <= 2
+                && truth.endsWith("还在画的层=无")) {
             Glass.log("支付宝:底色复查 " + detail);
         } else {
-            Glass.warn("支付宝:底色复查没去净 " + detail);
+            Glass.warn("支付宝:底色复查没去净 " + detail
+                    + (st.paveGap < 0
+                            ? " 原因=铺底间隙这一格没量到，没量到不算通过" : "")
+                    + (st.paveGap > 2 && st.paveGap != Integer.MAX_VALUE
+                            ? " 原因=铺底后间隙还有" + st.paveGap + "px" : "")
+                    + (st.paveGap == Integer.MAX_VALUE
+                            ? " 原因=铺底没认到层或铺底失败，间隙没量到" : ""));
         }
     }
 
@@ -122,8 +135,9 @@ public final class AlipayBaseColor {
     private static boolean press(View bar, View v, State st){
         if(v==null||v==bar) return false;
         // 已登记且背景已空：写入钩子拦着宿主写回，不再重复 press。
+        // 这一格没真清它，不计入「本次清唯一层」，
+        // 免得上一格清过的层每一格重复计数注水。
         if(st.seen.contains(v) && v.getBackground()==null){
-            if(st.counted.add(v)) st.cleared++;
             return true;
         }
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
@@ -204,10 +218,18 @@ public final class AlipayBaseColor {
                                     int selected, State st) {
         try {
             Object p = bar.getParent();
-            if (!(p instanceof ViewGroup)) return;
+            if (!(p instanceof ViewGroup)) {
+                st.paveNote = "格" + selected + " 没认到栏父容器，铺底间隙没量到";
+                st.paveGap = -1;
+                return;
+            }
             ViewGroup container = (ViewGroup) p;
             Object gp = container.getParent();
-            if (!(gp instanceof ViewGroup)) return;
+            if (!(gp instanceof ViewGroup)) {
+                st.paveNote = "格" + selected + " 没认到tabHost，铺底间隙没量到";
+                st.paveGap = -1;
+                return;
+            }
             ViewGroup tabHost = (ViewGroup) gp;
             View content = null;
             for (int i = 0; i < tabHost.getChildCount(); i++) {
@@ -225,7 +247,14 @@ public final class AlipayBaseColor {
             }
             int decorH = decor.getHeight();
             int decorW = decor.getWidth();
-            if (decorH <= 0 || decorW <= 0) return;
+            if (decorH <= 0 || decorW <= 0) {
+                // 尺寸还没出来量不到间隙：如实记没量到，
+                // 不许留上一帧/上一格的旧值判通过。
+                st.paveNote = "格" + selected + " decor尺寸="
+                        + decorW + "x" + decorH + "，铺底间隙没量到";
+                st.paveGap = -1;
+                return;
+            }
             int[] dloc = new int[2];
             decor.getLocationInWindow(dloc);
             int[] bloc = new int[2];
@@ -259,11 +288,16 @@ public final class AlipayBaseColor {
                             && bottom <= barTop + bh + (int) (32f * density);
                     if (st.paved.containsKey(v)) {
                         found++;
+                        // 已铺不等于现在没间隙：宿主写回边距/高度后
+                        // 底边会缩回去，按这一帧实测间隙入判据，
+                        // 不许拿「铺过」当间隙为零。
+                        if (gap > 2) worstGap = Math.max(worstGap, gap);
                         if (detail.length() > 0) detail.append(' ');
                         detail.append(simple(v)).append('#').append(idName(v))
                                 .append(' ').append(v.getWidth()).append('x')
                                 .append(v.getHeight()).append("底=").append(bottom)
-                                .append('/').append(decorH).append("已铺");
+                                .append('/').append(decorH).append("已铺")
+                                .append(gap > 2 ? "但间隙还有" + gap + "px" : "");
                         continue;
                     }
                     if (!nearBar || gap <= 2 || gap > maxGap) {

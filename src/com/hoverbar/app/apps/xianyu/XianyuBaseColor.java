@@ -155,7 +155,9 @@ public final class XianyuBaseColor {
     }
 
     private static boolean imageCleared(ImageView iv) {
-        return iv == null || iv.getDrawable() == null || iv.getAlpha() <= 0.01f;
+        // 没找到不算清：null 是没认到，不是已摘图。
+        return iv != null
+                && (iv.getDrawable() == null || iv.getAlpha() <= 0.01f);
     }
 
     private static String imageDesc(String name, ImageView iv) {
@@ -168,14 +170,35 @@ public final class XianyuBaseColor {
 
     private static void logTruth(View bar, int selected, State st) {
         int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+        // 同一份实测判露出底条和还在画的层，不再二次量
+        // （ancestorWindowCleanExternal 会再量一遍，两次量之间
+        // 宿主写回会让日志自相矛盾）；露出底条量不到/>2px
+        // 都不算去净，不能只看父链没层在画就报干净。
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+        int gap = exposedGap(truth);
+        // 背景图/阴影层没找到不算清；旧一轮认到的层已脱离
+        // 当前外壳/home_indicator_root 是陈旧值，不入判据。
+        boolean bgFound = st.bgImage != null
+                && st.bgImage.isAttachedToWindow()
+                && "indicator_bg".equals(idName(st.bgImage));
         StringBuilder shadowDesc = new StringBuilder();
         boolean shadowsClean = true;
+        int currentShadows = 0;
         for (int i = 0; i < st.shadows.size(); i++) {
-            if (i > 0) shadowDesc.append(';');
-            shadowDesc.append(imageDesc("阴影层" + i, st.shadows.get(i)));
-            if (!imageCleared(st.shadows.get(i))) shadowsClean = false;
+            ImageView shadow = st.shadows.get(i);
+            if (shadow == null || !shadow.isAttachedToWindow()
+                    || shadow.getParent() != st.homeRoot) continue;
+            if (currentShadows > 0) shadowDesc.append(';');
+            shadowDesc.append(imageDesc("阴影层" + currentShadows, shadow));
+            currentShadows++;
+            if (!imageCleared(shadow)) shadowsClean = false;
         }
-        if (st.shadows.isEmpty()) shadowDesc.append("阴影层=没找到");
+        boolean shadowsFound = currentShadows > 0;
+        if (!shadowsFound) shadowDesc.append("阴影层=没找到");
+        boolean pagerFound = st.pager != null
+                && st.pager.isAttachedToWindow();
+        boolean shellFound = st.shell != null
+                && st.shell.isAttachedToWindow();
         String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                 + " 父链=" + chain(bar)
                 + " 外壳alpha=" + (st.shell == null ? "没找到" : st.shell.getAlpha())
@@ -190,16 +213,34 @@ public final class XianyuBaseColor {
                 + " 导航栏=" + (nav == 0 ? "透明" : "未透明(0x" + Integer.toHexString(nav) + ")")
                 + " " + st.pagerDesc
                 + (st.note.isEmpty() ? "" : " " + st.note)
-                + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
+                + " " + truth;
         if (bar.getBackground() == null && bar.getAlpha() <= 0.01f && nav == 0
-                && st.shell != null && st.shell.getAlpha() <= 0.01f
-                && imageCleared(st.bgImage) && shadowsClean
-                && st.pager != null
-                && UnifiedDock.ancestorWindowCleanExternal(bar)) {
+                && shellFound && st.shell.getAlpha() <= 0.01f
+                && bgFound && imageCleared(st.bgImage)
+                && shadowsFound && shadowsClean
+                && pagerFound
+                && gap >= 0 && gap <= 2
+                && truth.endsWith("还在画的层=无")) {
             Glass.log("闲鱼:底色复查 " + detail);
         } else {
-            Glass.warn("闲鱼:底色复查没去净 " + detail);
+            Glass.warn("闲鱼:底色复查没去净 " + detail
+                    + (!shellFound ? " 原因=外壳id_indicator没找到或已脱离" : "")
+                    + (!bgFound ? " 原因=indicator_bg背景图没找到"
+                            + "(或旧层已脱离)，没找到不算清" : "")
+                    + (!shadowsFound ? " 原因=bg_tabbar_shadow阴影层没找到"
+                            + "(或旧层已脱离home_indicator_root)，"
+                            + "没找到不算清" : "")
+                    + (!pagerFound ? " 原因=id_pager没找到或已脱离，"
+                            + "内容铺底没验到" : "")
+                    + (gap < 0 ? " 原因=露出底条量不到，没量到不算干净" : "")
+                    + (gap > 2 ? " 原因=内容底未到屏底露出" + gap + "px" : ""));
         }
+    }
+
+    private static int exposedGap(String truth) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("露出底条=(\\d+)px").matcher(truth);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
     }
 
     private static String idName(View v) {
@@ -217,9 +258,9 @@ public final class XianyuBaseColor {
         if (v == null || v == bar) return false;
         // 已登记且背景已空：写入钩子拦着宿主写回，不再重复
         // press（旧版每帧 setBackground(null)+describe 两次，
-        // 切 tab 动画被失效重绘压卡）。
+        // 切 tab 动画被失效重绘压卡）。这一格没真清它，
+        // 不计入「本次清唯一层」，免得跨格重复计数注水。
         if (st.seen.contains(v) && v.getBackground() == null) {
-            if (st.counted.add(v)) st.cleared++;
             return true;
         }
         boolean ok = UnifiedDock.pressTransparentExternal(bar, v);

@@ -1,5 +1,12 @@
 package com.hoverbar.app.apps.taobao;
 
+import android.content.res.ColorStateList;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableContainer;
+import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -21,7 +28,7 @@ import java.util.WeakHashMap;
  */
 public final class TaobaoBaseColor {
     private TaobaoBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder();
+    private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder();
         final Map<View,int[]> paveSaved=new WeakHashMap<View,int[]>(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
@@ -30,7 +37,7 @@ public final class TaobaoBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.seen.clear(); st.names.setLength(0);
+        st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear(); st.names.setLength(0);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -68,29 +75,129 @@ public final class TaobaoBaseColor {
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
-        try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
+        try { apply(bar, decor, selected, st, left); } catch (Throwable t) { if (st.errNote.isEmpty()) st.errNote = "复查动作异常=" + t; }
         if (left <= 1) { logTruth(bar, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
     private static void logTruth(View bar, int selected, State st) {
-        int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
-        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
-        int gap = exposedGap(truth);
-        String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层[" + st.names + "]"
-                + " 父链=" + chain(bar)
-                + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
-                + " 原生栏alpha=" + bar.getAlpha()
-                + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
-                + (st.note.isEmpty()?"":" "+st.note)
-                + " " + truth;
-        if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
-                && truth.endsWith("还在画的层=无") && gap>=0 && gap<=2) {
-            Glass.log("淘宝:底色复查 " + detail);
-        } else {
-            Glass.warn("淘宝:底色复查没去净 " + detail
-                    + (gap>2 ? " 原因=内容底未到屏底露出"+gap
-                            +"px，露出条为透明窗，铺底没铺上见铺底明细" : ""));
+        try {
+            int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+            String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+            int gap = exposedGap(truth);
+            // 视频格（格1）故意不铺底保控件原生位：露出底条不
+            // 算没去净。旧判定不分格，视频格每格假警告。其它
+            // 判据（栏背景会画/导航栏/父链还有层在画）视频格
+            // 照判，不拿故意不铺掩盖真底色。
+            boolean videoCell = selected == 1;
+            boolean barDrawn = bar.getAlpha() > 0.01f && !bgTransparent(bar);
+            boolean navClear = (nav >>> 24) == 0;
+            boolean drawnRemains = drawnRemains(truth, videoCell);
+            StringBuilder reasons = new StringBuilder();
+            if (barDrawn) reasons.append("原生栏背景会画;");
+            if (!navClear) reasons.append("导航栏未透明;");
+            if (drawnRemains) {
+                reasons.append("父链/窗口还有层在画(见还在画的层);");
+            }
+            if (!videoCell && gap < 0) {
+                reasons.append("露出底条量不到，内容底未查清;");
+            } else if (!videoCell && gap > 2) {
+                reasons.append("内容底未到屏底露出").append(gap)
+                        .append("px，露出条为透明窗，铺底没铺上见铺底明细;");
+            }
+            String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层[" + st.names + "]"
+                    + " 父链=" + chain(bar)
+                    + " 原生栏背景=" + (bar.getBackground() == null ? "已清"
+                            : bgTransparent(bar) ? "透明不画" : "还在会画")
+                    + " 原生栏alpha=" + bar.getAlpha()
+                    + " 导航栏=" + (navClear ? "透明"
+                            : "未透明(0x" + Integer.toHexString(nav) + ")")
+                    + (st.note.isEmpty() ? "" : " " + st.note)
+                    + (st.errNote.isEmpty() ? "" : " " + st.errNote)
+                    + " 露出底条=" + (gap >= 0 ? gap + "px" : "量不到")
+                    + (videoCell ? " 判定=视频格故意不铺底，露出不算没去净"
+                            : "")
+                    + " " + truth;
+            if (reasons.length() == 0) {
+                Glass.log("淘宝:底色复查 " + detail);
+            } else {
+                Glass.warn("淘宝:底色复查没去净 " + detail
+                        + " 原因=" + reasons);
+            }
+        } catch (Throwable t) {
+            Glass.warn("淘宝:底色复查判定异常 格=" + selected
+                    + " 异常=" + t + " 本次未判定，不报通过");
         }
+    }
+
+
+    // 本家透明背景复判（只淘宝）：原生栏背景透明不画时不报没去净。
+    // 背景真会不会画：空、纯色/drawable alpha=0、tint alpha=0、
+    // 透明 Gradient/StateList/Layer/Wrapper 内层都算不画；
+    // 认不出的 drawable 保守算会画，不拿未知冒充干净。
+    private static boolean bgTransparent(View v) {
+        if (v == null) return true;
+        Drawable d = v.getBackground();
+        if (d == null) return true;
+        try {
+            ColorStateList t = v.getBackgroundTintList();
+            if (t != null && (t.getDefaultColor() >>> 24) == 0) return true;
+        } catch (Throwable ignored) {}
+        return drawableTransparent(d, 0);
+    }
+    private static boolean drawableTransparent(Drawable d, int depth) {
+        if (d == null) return true;
+        if (depth > 4) return false;
+        try { if (d.getAlpha() == 0) return true; }
+        catch (Throwable ignored) {}
+        if (d instanceof ColorDrawable) {
+            return (((ColorDrawable) d).getColor() >>> 24) == 0;
+        }
+        if (d instanceof GradientDrawable) {
+            GradientDrawable g = (GradientDrawable) d;
+            int[] cols = g.getColors();
+            if (cols != null) {
+                if (cols.length == 0) return false;
+                for (int c : cols) if ((c >>> 24) != 0) return false;
+                return true;
+            }
+            ColorStateList c = g.getColor();
+            return c != null && (c.getDefaultColor() >>> 24) == 0;
+        }
+        if (d instanceof LayerDrawable) {
+            LayerDrawable l = (LayerDrawable) d;
+            int n = l.getNumberOfLayers();
+            if (n <= 0) return false;
+            for (int i = 0; i < n; i++) {
+                if (!drawableTransparent(l.getDrawable(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (d instanceof DrawableContainer) {
+            Drawable cur = ((DrawableContainer) d).getCurrent();
+            return cur != null && drawableTransparent(cur, depth + 1);
+        }
+        if (d instanceof DrawableWrapper) {
+            Drawable inner = ((DrawableWrapper) d).getDrawable();
+            return inner != null && drawableTransparent(inner, depth + 1);
+        }
+        return false;
+    }
+
+    // 还在画复判（只淘宝）：视频格故意不铺底，露出条由窗口/
+    // 全屏页背景层画不算没去净；栏带层（矮祖先色带）背景会画
+    // 和内容底量不到仍算。非视频格照共用实测全判。
+    private static boolean drawnRemains(String truth, boolean videoCell) {
+        int i = truth.lastIndexOf("还在画的层=");
+        if (i < 0) return true;
+        String drawn = truth.substring(i + "还在画的层=".length());
+        if ("无".equals(drawn)) return false;
+        if (!videoCell) return true;
+        for (String entry : drawn.split(";")) {
+            if (!entry.contains("露出")) return true;
+        }
+        return false;
     }
 
     private static String idName(View v) {

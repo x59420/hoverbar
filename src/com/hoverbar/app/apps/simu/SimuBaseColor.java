@@ -1,8 +1,12 @@
 package com.hoverbar.app.apps.simu;
 
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableContainer;
+import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -66,6 +70,8 @@ public final class SimuBaseColor {
     private static final class State {
         int generation;
         int frames;
+        int applyErrors;
+        String applyError = "";
     }
 
     private static final Map<View, State> STATES =
@@ -101,6 +107,8 @@ public final class SimuBaseColor {
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.frames = 0;
+        st.applyErrors = 0;
+        st.applyError = "";
         // 60 帧约半秒就停：其它页异步加载/重排在半秒后把边距
         // 内边距写回，底色回来；「我的」页静态所以只有它去净
         // （2026-12-27 山口真机）。延长到 300 帧盖住异步落定，
@@ -224,7 +232,11 @@ public final class SimuBaseColor {
                 restoreCardMarginExcept(null);
                 restoreBtnTyExcept(null);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            // 判定/动作抛错不许无日志：记次数与末次异常，复查行带出。
+            st.applyErrors++;
+            st.applyError = "复查动作异常=" + t;
+        }
     }
 
     /**
@@ -637,7 +649,8 @@ public final class SimuBaseColor {
                     && bottom >= screenH - 2
                     && top >= screenH - barH * 2.5f
                     && c.getBackground() instanceof ColorDrawable
-                    && ((ColorDrawable) c.getBackground()).getColor() != 0
+                    && ((((ColorDrawable) c.getBackground()).getColor()
+                            >>> 24) != 0)
                     && !hasVisibleText(c, 0);
             if (twinStrip) {
                 UnifiedDock.pressTransparentExternal(bar, c);
@@ -708,7 +721,9 @@ public final class SimuBaseColor {
                     && bottomInDecor(v, decor) >= screenH - 2
                     && bottomInDecor(v, decor) - v.getHeight()
                             <= screenH - barH
-                    && (isScrollable(v) || drawableColor(v) != 0)) {
+                    && (isScrollable(v) || (v.getBackground() != null
+                            && !bgTransparent(v)
+                            && v.getAlpha() > 0.01f))) {
                 return v;
             }
             if (v instanceof ViewGroup && !isTrueScroller(v)) {
@@ -855,8 +870,10 @@ public final class SimuBaseColor {
             int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
             boolean paved = containerBottom >= screenH - 2 && pageBottom >= screenH - 2;
             boolean padOk = Math.abs(pad - (int) (55 * density)) <= 2;
-            int containerBg = drawableColor(container);
-            boolean fillPainted = containerBg == 0;
+            // container 背景透明 drawable/透明纯色不画，不报没去净；
+            // 旧判据只认 drawableColor==0，透明背景也假警告。
+            boolean fillPainted = container != null
+                    && bgTransparent(container);
             // 真层复查（23:58 假通过根因）：页根底到屏底不算
             // 去净，页根 55dp 下内边距区没层画就是窗口背景
             // 0xff100e1c 整条。实测条带覆盖层：滚动层或带
@@ -864,13 +881,11 @@ public final class SimuBaseColor {
             int barH = (int) (55 * density);
             View cover = container == null ? null
                     : stripCoverLayer(container, pageRoot, decor, barH);
-            int coverBg = drawableColor(cover);
             String coverDesc = cover == null
                     ? "无(条带由DecorView/窗口背景画)"
                     : nameOf(cover) + " 底=" + bottomInDecor(cover, decor)
                             + "/" + screenH
-                            + " 背景=" + (coverBg == 0 ? "无"
-                                    : "0x" + Integer.toHexString(coverBg))
+                            + " 背景=" + bgDesc(cover)
                             + " 下内边距=" + cover.getPaddingBottom() + "px"
                             + " 滚动=" + isScrollable(cover);
             String label = cellLabel(bar, selected);
@@ -883,11 +898,13 @@ public final class SimuBaseColor {
                     + " 页根下内边距=" + Math.round(pad / density) + "dp(补55保卡片原生)"
                     + " container下内边距=" + (container == null ? -1
                             : Math.round(container.getPaddingBottom() / density)) + "dp"
-                    + " container背景实测=" + (containerBg == 0 ? "无"
-                            : "0x" + Integer.toHexString(containerBg))
+                    + " container背景实测=" + bgDesc(container)
                     + " container背景透明=" + fillPainted
-                    + " 导航栏=" + (nav == Color.TRANSPARENT ? "透明" : "未透明")
+                    + " 导航栏=" + ((nav >>> 24) == 0 ? "透明" : "未透明")
                     + " 复查帧=" + st.frames
+                    + (st.applyErrors == 0 ? ""
+                            : " 复查动作异常=" + st.applyErrors + "次末次="
+                                    + st.applyError)
                     + " 条带覆盖层=" + coverDesc
                     + (selected == 0
                             ? " 首页卡片=" + lastHomeCardDiag : "")
@@ -896,12 +913,83 @@ public final class SimuBaseColor {
                     + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
             if (paved && exposed <= 2 && padOk && margin == 0 && fillPainted
                     && cover != null
-                    && nav == Color.TRANSPARENT) {
+                    && (nav >>> 24) == 0) {
                 Glass.log("丝目:底色复查实测(老铺底) " + detail);
             } else {
                 Glass.warn("丝目:底色复查没去净(老铺底) " + detail);
             }
+        } catch (Throwable t) {
+            Glass.warn("丝目:底色复查判定异常 格=" + selected
+                    + " 异常=" + t + " 本次未判定，不报通过");
+        }
+    }
+
+    // 本家透明背景复判（只丝目）：container 背景透明不画时不报没去净，条带覆盖层背景透明不算覆盖。
+    // 背景真会不会画：空、纯色/drawable alpha=0、tint alpha=0、
+    // 透明 Gradient/StateList/Layer/Wrapper 内层都算不画；
+    // 认不出的 drawable 保守算会画，不拿未知冒充干净。
+    private static boolean bgTransparent(View v) {
+        if (v == null) return true;
+        Drawable d = v.getBackground();
+        if (d == null) return true;
+        try {
+            ColorStateList t = v.getBackgroundTintList();
+            if (t != null && (t.getDefaultColor() >>> 24) == 0) return true;
         } catch (Throwable ignored) {}
+        return drawableTransparent(d, 0);
+    }
+    private static boolean drawableTransparent(Drawable d, int depth) {
+        if (d == null) return true;
+        if (depth > 4) return false;
+        try { if (d.getAlpha() == 0) return true; }
+        catch (Throwable ignored) {}
+        if (d instanceof ColorDrawable) {
+            return (((ColorDrawable) d).getColor() >>> 24) == 0;
+        }
+        if (d instanceof GradientDrawable) {
+            GradientDrawable g = (GradientDrawable) d;
+            int[] cols = g.getColors();
+            if (cols != null) {
+                if (cols.length == 0) return false;
+                for (int c : cols) if ((c >>> 24) != 0) return false;
+                return true;
+            }
+            ColorStateList c = g.getColor();
+            return c != null && (c.getDefaultColor() >>> 24) == 0;
+        }
+        if (d instanceof LayerDrawable) {
+            LayerDrawable l = (LayerDrawable) d;
+            int n = l.getNumberOfLayers();
+            if (n <= 0) return false;
+            for (int i = 0; i < n; i++) {
+                if (!drawableTransparent(l.getDrawable(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (d instanceof DrawableContainer) {
+            Drawable cur = ((DrawableContainer) d).getCurrent();
+            return cur != null && drawableTransparent(cur, depth + 1);
+        }
+        if (d instanceof DrawableWrapper) {
+            Drawable inner = ((DrawableWrapper) d).getDrawable();
+            return inner != null && drawableTransparent(inner, depth + 1);
+        }
+        return false;
+    }
+    private static String bgDesc(View v) {
+        if (v == null) return "无层";
+        Drawable d = v.getBackground();
+        if (d == null) return "无";
+        if (bgTransparent(v)) {
+            return "透明不画(" + d.getClass().getSimpleName() + ")";
+        }
+        if (d instanceof ColorDrawable) {
+            return "0x" + Integer.toHexString(
+                    ((ColorDrawable) d).getColor());
+        }
+        return d.getClass().getName();
     }
 
     /** container 直接子层逐层实测：类名/尺寸/底边/背景色/可见性。 */

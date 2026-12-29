@@ -1,6 +1,13 @@
 package com.hoverbar.app.apps.momo;
 
 import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableContainer;
+import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -50,6 +57,7 @@ public final class MomoBaseColor {
                 Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
         final StringBuilder names = new StringBuilder();
         String paveNote = "";
+        String applyError = "";
         final Map<View, int[]> paveSaved = new WeakHashMap<>();
     }
 
@@ -85,6 +93,7 @@ public final class MomoBaseColor {
         final int gen = ++state.generation;
         state.cleared = 0; state.actualClears = 0; state.stableFrames = 0;
         state.seen.clear(); state.names.setLength(0);
+        state.applyError = "";
         recheck(bar, decor, selected, state, gen, 60);
     }
 
@@ -151,7 +160,8 @@ public final class MomoBaseColor {
                         countCleared(state, wrapper);
                     }
                 }
-                if (wrapper.getBackground() != null) clean = false;
+                if (wrapper.getBackground() != null
+                        && !bgTransparent(wrapper)) clean = false;
                 if (wrapper instanceof ViewGroup) {
                     ViewGroup wg = (ViewGroup) wrapper;
                     for (int i = 0; i < wg.getChildCount(); i++) {
@@ -163,7 +173,8 @@ public final class MomoBaseColor {
                             if (UnifiedDock.pressTransparentExternal(bar, c)) {
                                 countCleared(state, c);
                             }
-                            if (c.getBackground() != null) clean = false;
+                            if (c.getBackground() != null
+                                    && !bgTransparent(c)) clean = false;
                         }
                     }
                 }
@@ -177,19 +188,22 @@ public final class MomoBaseColor {
                     countCleared(state, decor);
                 }
             }
-            if (decor != null && decor.getBackground() != null) {
+            if (decor != null && decor.getBackground() != null
+                    && !bgTransparent(decor)) {
                 clean = false;
             }
             if (!paveContent(bar, decor, state)) clean = false;
             // 导航栏非透明才重压（宿主切页写回白 0xffffffff 实测），
             // 已透明不逐帧碰窗口标志/系统 UI 可见性。
             int nav = navColor(bar);
-            if (nav != Color.TRANSPARENT) {
+            if ((nav >>> 24) != 0) {
                 state.actualClears++;
                 nav = UnifiedDock.reapplyTransparentNavExternal(bar);
             }
-            if (nav != Color.TRANSPARENT) clean = false;
-        } catch (Throwable ignored) {
+            if ((nav >>> 24) != 0) clean = false;
+        } catch (Throwable t) {
+            // 判定/动作抛错不许无日志：记下末次异常，复查行带出。
+            state.applyError = "复查动作异常=" + t;
             clean = false;
         }
         return clean;
@@ -373,6 +387,62 @@ public final class MomoBaseColor {
         return Color.TRANSPARENT;
     }
 
+
+    // 本家透明背景复判（只陌陌）：包装层 maintab_bottom_container/分隔线/decor 背景透明不画时不报没去净。
+    // 背景真会不会画：空、纯色/drawable alpha=0、tint alpha=0、
+    // 透明 Gradient/StateList/Layer/Wrapper 内层都算不画；
+    // 认不出的 drawable 保守算会画，不拿未知冒充干净。
+    private static boolean bgTransparent(View v) {
+        if (v == null) return true;
+        Drawable d = v.getBackground();
+        if (d == null) return true;
+        try {
+            ColorStateList t = v.getBackgroundTintList();
+            if (t != null && (t.getDefaultColor() >>> 24) == 0) return true;
+        } catch (Throwable ignored) {}
+        return drawableTransparent(d, 0);
+    }
+    private static boolean drawableTransparent(Drawable d, int depth) {
+        if (d == null) return true;
+        if (depth > 4) return false;
+        try { if (d.getAlpha() == 0) return true; }
+        catch (Throwable ignored) {}
+        if (d instanceof ColorDrawable) {
+            return (((ColorDrawable) d).getColor() >>> 24) == 0;
+        }
+        if (d instanceof GradientDrawable) {
+            GradientDrawable g = (GradientDrawable) d;
+            int[] cols = g.getColors();
+            if (cols != null) {
+                if (cols.length == 0) return false;
+                for (int c : cols) if ((c >>> 24) != 0) return false;
+                return true;
+            }
+            ColorStateList c = g.getColor();
+            return c != null && (c.getDefaultColor() >>> 24) == 0;
+        }
+        if (d instanceof LayerDrawable) {
+            LayerDrawable l = (LayerDrawable) d;
+            int n = l.getNumberOfLayers();
+            if (n <= 0) return false;
+            for (int i = 0; i < n; i++) {
+                if (!drawableTransparent(l.getDrawable(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (d instanceof DrawableContainer) {
+            Drawable cur = ((DrawableContainer) d).getCurrent();
+            return cur != null && drawableTransparent(cur, depth + 1);
+        }
+        if (d instanceof DrawableWrapper) {
+            Drawable inner = ((DrawableWrapper) d).getDrawable();
+            return inner != null && drawableTransparent(inner, depth + 1);
+        }
+        return false;
+    }
+
     private static int exposedGap(String truth) {
         java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("露出底条=(\\d+)px").matcher(truth);
@@ -384,22 +454,26 @@ public final class MomoBaseColor {
         try {
             Object po = bar.getParent();
             View wrapper = po instanceof View ? (View) po : null;
-            boolean wrapperClear = wrapper == null || wrapper.getBackground() == null;
+            boolean wrapperClear = wrapper == null || bgTransparent(wrapper);
             int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
-            boolean navClear = nav == Color.TRANSPARENT;
+            boolean navClear = (nav >>> 24) == 0;
             String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
             int gap = exposedGap(truth);
             String detail = "格=" + selected
                     + " 包装层=" + (wrapper == null ? "无" : layerName(wrapper))
-                    + " 包装背景=" + (wrapperClear ? "已清" : "还在")
+                    + " 包装背景=" + (wrapper == null
+                            || wrapper.getBackground() == null ? "已清"
+                            : bgTransparent(wrapper) ? "透明不画" : "还在会画")
                     + " 原生栏alpha=" + bar.getAlpha()
                     + " 导航栏=" + (navClear ? "透明"
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
                     + " 本次实际清=" + state.actualClears + "次"
                     + " 稳定帧=" + state.stableFrames
                     + " 本次清唯一层=" + state.cleared + "层["
-                    + state.names + "] " + state.paveNote + " "
-                    + truth;
+                    + state.names + "] " + state.paveNote
+                    + (state.applyError.isEmpty() ? ""
+                            : " " + state.applyError)
+                    + " " + truth;
             if (wrapperClear && navClear && bar.getAlpha() <= 0.01f
                     && truth.endsWith("还在画的层=无")
                     && gap >= 0 && gap <= 2) {
@@ -408,8 +482,13 @@ public final class MomoBaseColor {
                 Glass.warn("陌陌:底色复查没去净 " + detail
                         + (gap > 2 ? " 原因=真层已清但内容底未到屏底露出"
                                 + gap + "px，露出条为透明窗，"
-                                + "铺底明细见上" : ""));
+                                + "铺底明细见上"
+                                : gap < 0 ? " 原因=露出底条量不到，"
+                                        + "内容底未查清" : ""));
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Glass.warn("陌陌:底色复查判定异常 格=" + selected
+                    + " 异常=" + t + " 本次未判定，不报通过");
+        }
     }
 }

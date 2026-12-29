@@ -48,27 +48,49 @@ public final class BgWriteHook {
         if (pred != null) blocked = pred;
         if (installed) return;
         installed = true;
+        String[] names = {"setBackground", "setBackgroundDrawable",
+                "setBackgroundColor", "setBackgroundResource", "setForeground"};
+        Class<?>[] args = {Drawable.class, Drawable.class,
+                int.class, int.class, Drawable.class};
         int n = 0;
-        n += hook("setBackground", Drawable.class, 0) ? 1 : 0;
-        n += hook("setBackgroundDrawable", Drawable.class, 0) ? 1 : 0;
-        n += hook("setBackgroundColor", int.class, 0) ? 1 : 0;
-        n += hook("setBackgroundResource", int.class, 0) ? 1 : 0;
-        n += hook("setForeground", Drawable.class, 0) ? 1 : 0;
+        StringBuilder failed = new StringBuilder();
+        for (int i = 0; i < names.length; i++) {
+            String error = hook(names[i], args[i], 0);
+            if (error == null) {
+                n++;
+            } else {
+                if (failed.length() > 0) failed.append(';');
+                failed.append(names[i]).append(':').append(error);
+            }
+        }
         // setAlpha 不钩：显隐/透明度跟随原生，模块不压 alpha。
         hooked = n;
-        Glass.log("背景写入钩子 挂上 " + n + "/5（宿主写回的底色直接吞掉，alpha 不钩不吞）");
+        if (n < names.length) {
+            // 部分挂载失败不许只进详细日志：详细关着时整段静默，
+            // 没挂上的写入宿主写回底色拦不住，看着像复查没清净。
+            // install 每进程只跑一次，警告不会刷屏；失败的方法
+            // 本进程不重试（防已挂上的重复挂），靠各家复查逐帧清。
+            Glass.warn("背景写入钩子只挂上 " + n + "/" + names.length
+                    + "，没挂上：" + failed
+                    + "；没挂上的写入宿主写回底色拦不住，本进程不重试，"
+                    + "靠各家切格复查逐帧清");
+        } else {
+            Glass.log("背景写入钩子 挂上 " + n + "/" + names.length
+                    + "（宿主写回的底色直接吞掉，alpha 不钩不吞）");
+        }
     }
 
     /**
      * @param kind 0 = 背景/前景写入，一律吞；1 = setAlpha，只有把已压成 0 的层往上抬才吞
+     * @return null = 挂上；否则失败原因（进警告日志，不许静默丢）
      */
-    private static boolean hook(String name, Class<?> arg, int kind) {
+    private static String hook(String name, Class<?> arg, int kind) {
         Method m;
         try {
             m = View.class.getDeclaredMethod(name, arg);
             m.setAccessible(true);
         } catch (Throwable t) {
-            return false;
+            return String.valueOf(t);
         }
         try {
             Hooks.hook(m).intercept(chain -> {
@@ -91,13 +113,21 @@ public final class BgWriteHook {
                             }
                         }
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    // 判定抛异常就放行写入：底色可能被宿主写回，
+                    // 不许静默。同方法同类异常每进程只警告一次，
+                    // 防宿主每帧写背景把日志刷爆。
+                    Glass.warnOnce("bgwrite-pred-" + name + "-"
+                                    + t.getClass().getName(),
+                            "背景写入钩子判定抛异常，本次写入放行"
+                                    + "（底色可能被宿主写回，靠各家复查清）"
+                                    + " 方法=" + name + " 异常=" + t);
                 }
                 return chain.proceed(chain.getArgs().toArray());
             });
-            return true;
+            return null;
         } catch (Throwable t) {
-            return false;
+            return String.valueOf(t);
         }
     }
 }

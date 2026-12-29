@@ -221,6 +221,7 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         // （宿主显形方式变了也不丢帧）；都没有才退静态图。
         java.util.List<View> lotties = new java.util.ArrayList<>();
         findLotties(cell, 0, lotties);
+        boolean lottiePlaying = false;
         View lottie = null;
         for (View c : lotties) {
             if (c.getVisibility() == View.VISIBLE
@@ -239,6 +240,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             }
         }
         if (lottie != null) {
+            lottiePlaying = isAnimating(lottie)
+                    || lottie.getVisibility() == View.VISIBLE;
             Bitmap frame = drawView(lottie);
             if (frame != null && hasInk(frame)) {
                 // 动画时图标有背景（山口 2026-12-28 真机）：官方包
@@ -262,8 +265,26 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                                 + " vis=" + lottie.getVisibility()
                                 + " 播放中=" + isAnimating(lottie)
                                 + "（tab_icon 只是选中静态图）");
+                extendAnimFollow(index, cell, true);
                 return stripped.bmp;
             }
+        }
+        if (!lottiePlaying) {
+            // Lottie 还没显形/没认到时也先续两轮等它起来，
+            // 认不到如实记候选，不静默退静态图冒充没动画。
+            StringBuilder cand = new StringBuilder();
+            for (View c : lotties) {
+                cand.append(c.getClass().getSimpleName()).append('#')
+                        .append(idName(c)).append("/vis=")
+                        .append(c.getVisibility()).append("/播=")
+                        .append(isAnimating(c)).append(' ');
+            }
+            Glass.logOnce("xianyu-lottie-miss-" + index + "-"
+                            + lotties.size(),
+                    "闲鱼:格" + index + "动画帧没认到可见/播放中 Lottie"
+                            + " 候选=" + lotties.size() + " [" + cand
+                            + "] 退 tab_icon 静态图");
+            extendAnimFollow(index, cell, false);
         }
         ImageView iv = findTabIcon(cell, 0);
         if (iv == null) return null;
@@ -272,6 +293,58 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         // 不破同图缓存身份快路）。
         return settled == null ? null
                 : stripBorderBackground(settled).bmp;
+    }
+
+    // 闲鱼动画跟随续命（山口 2026-12-29 真机 0.2.208：闲鱼
+    // 怎么没有动画）：共用跟随 0.2.207 加了连续 12 帧图标
+    // 没变早停，闲鱼 Lottie 弹跳逐帧变化小，19:33 日志跟随
+    // 110 帧图标只判变 4 帧，12 帧不变先到、跟随被掐，
+    // 动画还没播到看得见的变化就停在静态图。只闲鱼分类
+    // 续：动画在播（或 Lottie 还没显形的前 24 帧）时每 8 帧
+    // 经本家选中通知入口重开一轮跟随，重置早停计数；动画
+    // 落定不再续，早停照旧收尾全量刷。续命上限 20 次防
+    // Lottie 假播常驻，换格/间隔超 2.5 秒重置会话。
+    private static int animSessionIndex = -1;
+    private static int animSessionCalls;
+    private static int animSessionRestarts;
+    private static long animSessionLastMs;
+    private static boolean animSessionSawPlaying;
+
+    private static synchronized void extendAnimFollow(
+            int index, View cell, boolean playing) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (index != animSessionIndex
+                || now - animSessionLastMs > 2500L) {
+            animSessionIndex = index;
+            animSessionCalls = 0;
+            animSessionRestarts = 0;
+            animSessionSawPlaying = false;
+        }
+        animSessionLastMs = now;
+        animSessionCalls++;
+        if (playing) animSessionSawPlaying = true;
+        boolean needExtend = playing
+                || (!animSessionSawPlaying && animSessionCalls <= 24);
+        if (!needExtend || animSessionCalls % 8 != 0
+                || animSessionRestarts >= 20 || cell == null) {
+            return;
+        }
+        View bar = cell;
+        while (bar != null && !"indicator_itmes".equals(idName(bar))) {
+            android.view.ViewParent parent = bar.getParent();
+            bar = parent instanceof View ? (View) parent : null;
+        }
+        if (bar == null) return;
+        animSessionRestarts++;
+        final View targetBar = bar;
+        Glass.logOnce("xianyu-anim-extend-" + index + "-"
+                        + animSessionRestarts,
+                "闲鱼:格" + index + "动画跟随续命 第"
+                        + animSessionRestarts + "次 calls="
+                        + animSessionCalls + " 播放中=" + playing
+                        + "（12帧早停会掐掉小变化弹跳）");
+        cell.postOnAnimation(() ->
+                UnifiedDock.selectedChangedExternal(targetBar, index));
     }
 
     private static String backgroundDesc(View v) {

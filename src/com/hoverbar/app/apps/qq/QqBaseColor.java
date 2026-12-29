@@ -22,7 +22,8 @@ import java.util.WeakHashMap;
  * 日志报干净画面实色带还在（山口 2026-12-28 01:40
  * 真机截图：底色未去除）。本家按老办法认兄弟模糊底
  * alpha 归零，复查把它的位置/尺寸/alpha 写进日志，
- * alpha 没归零不报去净。祖先链/整宽裸兄弟色带照旧清。
+ * alpha 没归零不报去净，模糊底没认到（或旧层已脱离当前
+ * 父容器）同样不算干净、警告说清。祖先链/整宽裸兄弟色带照旧清。
  * 认栏锚点 QQTabLayout 不动，只补去底色。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
@@ -73,15 +74,26 @@ public final class QqBaseColor {
                 + " " + truth;
         // 同一份实测判：父链/窗口还在画的层为空且内容铺到屏底才算去净，
         // 不再二次量（两次量之间宿主写回会让日志自相矛盾）。
-        boolean blurClean = st.blur == null || st.blur.getAlpha() <= 0.01f;
+        // 模糊底没认到不算干净：认不到可能是类名/层级变了，真层还在
+        // 画也验不出来，只能警告说清没认到，不许拿 null 当已清。
+        // 旧一轮认到的层已脱离当前父容器同样是陈旧值，不入判据。
+        boolean blurFound = st.blur != null
+                && st.blur.isAttachedToWindow()
+                && st.blur.getParent() == bar.getParent();
+        boolean blurClean = blurFound && st.blur.getAlpha() <= 0.01f;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
                 && blurClean
                 && truth.endsWith("还在画的层=无") && gap>=0 && gap<=2) {
             Glass.log("QQ:底色复查 " + detail);
         } else {
             Glass.warn("QQ:底色复查没去净 " + detail
-                    + (!blurClean ? " 原因=QQBlurViewWrapper模糊底alpha="
+                    + (!blurFound ? " 原因=QQBlurViewWrapper模糊底没认到"
+                            + "(父容器兄弟里无此类名层或旧层已脱离)，"
+                            + "没认到不算干净" : "")
+                    + (blurFound && !blurClean
+                            ? " 原因=QQBlurViewWrapper模糊底alpha="
                             + st.blur.getAlpha() + "还在画" : "")
+                    + (gap<0 ? " 原因=露出底条量不到，没量到不算干净" : "")
                     + (gap>2 ? " 原因=内容底未到屏底露出"+gap+"px" : ""));
         }
     }

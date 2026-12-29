@@ -1,9 +1,13 @@
 package com.hoverbar.app.apps.tencentpioneer;
 
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableContainer;
+import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -65,6 +69,11 @@ public final class TxfBaseColor {
         // 长高前原 lp.height，顶走顶部时还原，不留位移。
         final Map<View, Integer> origLpHeight =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+        // 本格长高顶走层数：切格重置。topBad 是历史停长标记，
+        // 不重置会让后面每格永久报没去净（假警告），判定只认本格。
+        int displacedThisRound;
+        int applyErrors;
+        String applyError = "";
         // 已记过的内容让开量（滚动层->让开px），防每帧刷屏。
         final Map<View, Integer> clearanceLogged =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
@@ -78,6 +87,9 @@ public final class TxfBaseColor {
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.frames = 0;
+        st.displacedThisRound = 0;
+        st.applyErrors = 0;
+        st.applyError = "";
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
 
@@ -126,7 +138,10 @@ public final class TxfBaseColor {
             }
             clearBarTwin(bar, decor, barH);
             growContentToBottom(bar, decor, barH, st);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // 判定/动作抛错不许无日志：记次数与末次异常，复查行带出。
+            st.applyErrors++;
+            st.applyError = "复查动作异常=" + t;
         } finally {
             st.applying = false;
         }
@@ -314,11 +329,15 @@ public final class TxfBaseColor {
                     }
                     if (UnifiedDock.growHeightToScreenExternal(bar, v, screenH)) {
                         final View grown = v;
+                        final int genAtGrow = st.generation;
                         final int baseTop = base == null ? topBefore : base;
                         decor.postDelayed(() -> {
                             int topAfter = topInDecor(grown, decor);
                             if (Math.abs(topAfter - baseTop) > 4) {
                                 st.topBad.put(grown, 1);
+                                if (genAtGrow == st.generation) {
+                                    st.displacedThisRound++;
+                                }
                                 // 还原长高前高度，内容回原生位置，
                                 // 不许顶走后还留着长高。
                                 Integer orig = st.origLpHeight.get(grown);
@@ -416,7 +435,8 @@ public final class TxfBaseColor {
             View curPage = pager instanceof ViewGroup
                     ? currentPage((ViewGroup) pager, decor) : null;
             int pageBottom = bottomInDecor(curPage, decor);
-            int exposed = Math.max(0, screenH - pageBottom);
+            int exposed = curPage == null ? -1
+                    : Math.max(0, screenH - pageBottom);
             int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
             View root = bar.getParent() instanceof View
                     ? (View) bar.getParent() : null;
@@ -428,39 +448,111 @@ public final class TxfBaseColor {
             String detail = "格=" + selected + " 办法=老让位+孪生层+长高"
                     + " 栏=" + nameOf(bar) + " topMargin=" + topMargin
                     + " 根=" + nameOf(root)
-                    + " 根背景=" + (root == null || root.getBackground() == null
-                            ? "无" : root.getBackground().getClass().getName())
+                    + " 根背景=" + (root == null
+                            || root.getBackground() == null ? "无"
+                            : bgTransparent(root) ? "透明不画("
+                                    + root.getBackground().getClass()
+                                            .getSimpleName() + ")"
+                            : root.getBackground().getClass().getName())
                     + " Pager=" + nameOf(pager)
                     + " Pager底=" + pagerBottom + "/" + screenH
                     + " 页=" + nameOf(curPage)
                     + " 页底=" + pageBottom + "/" + screenH
-                    + " 露出底条=" + exposed + "px"
+                    + " 露出底条=" + (exposed >= 0 ? exposed + "px"
+                            : "量不到(页没认到)")
                     + " 页下内边距=" + (curPage == null ? -1
                             : curPage.getPaddingBottom()) + "px"
                     + " Pager背景=" + (pagerBg == 0 ? "无"
                             : "0x" + Integer.toHexString(pagerBg))
-                    + " 导航栏=" + (nav == Color.TRANSPARENT
+                    + " 导航栏=" + ((nav >>> 24) == 0
                             ? "透明" : "未透明0x" + Integer.toHexString(nav))
                     + UnifiedDock.ancestorWindowTruthExternal(bar);
-            int displaced = 0;
+            int displaced = st.displacedThisRound;
+            int displacedHistory = 0;
             synchronized (st.topBad) {
                 for (Integer n : st.topBad.values())
-                    if (n != null && n > 0) displaced++;
+                    if (n != null && n > 0) displacedHistory++;
             }
-            detail += " 长高顶走层数=" + displaced;
+            detail += " 长高顶走层数=本格" + displaced
+                    + "(历史累计" + displacedHistory
+                    + "层已停长，不计入本格判定)"
+                    + (st.applyErrors == 0 ? ""
+                            : " 复查动作异常=" + st.applyErrors + "次末次="
+                                    + st.applyError);
             // 露出1px也曾报实测通过，但9层顶被顶走 -188：有顶走层
             // 就明说没去净，不拿露出小冒充内容位置正常。
-            if (exposed <= 2 && nav == Color.TRANSPARENT && displaced == 0
-                    && (root == null || root.getBackground() == null)) {
+            if (exposed >= 0 && exposed <= 2 && (nav >>> 24) == 0
+                    && displaced == 0
+                    && (root == null || bgTransparent(root))) {
                 Glass.log("腾讯先锋:底色复查实测 " + detail);
             } else {
                 Glass.warn("腾讯先锋:底色复查没去净 " + detail
-                        + " 卡在哪:露出底条=" + exposed + "px"
-                        + " 长高顶走层数=" + displaced
+                        + " 卡在哪:露出底条=" + (exposed >= 0
+                                ? exposed + "px" : "量不到(页没认到)")
+                        + " 长高顶走层数=本格" + displaced
                         + "（逐层名见底色动作行）");
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Glass.warn("腾讯先锋:底色复查判定异常 格=" + selected
+                    + " 异常=" + t + " 本次未判定，不报通过");
+        }
     }
+
+    // 本家透明背景复判（只腾讯先锋）：根层（栏父层）背景透明不画时不报没去净。
+    // 背景真会不会画：空、纯色/drawable alpha=0、tint alpha=0、
+    // 透明 Gradient/StateList/Layer/Wrapper 内层都算不画；
+    // 认不出的 drawable 保守算会画，不拿未知冒充干净。
+    private static boolean bgTransparent(View v) {
+        if (v == null) return true;
+        Drawable d = v.getBackground();
+        if (d == null) return true;
+        try {
+            ColorStateList t = v.getBackgroundTintList();
+            if (t != null && (t.getDefaultColor() >>> 24) == 0) return true;
+        } catch (Throwable ignored) {}
+        return drawableTransparent(d, 0);
+    }
+    private static boolean drawableTransparent(Drawable d, int depth) {
+        if (d == null) return true;
+        if (depth > 4) return false;
+        try { if (d.getAlpha() == 0) return true; }
+        catch (Throwable ignored) {}
+        if (d instanceof ColorDrawable) {
+            return (((ColorDrawable) d).getColor() >>> 24) == 0;
+        }
+        if (d instanceof GradientDrawable) {
+            GradientDrawable g = (GradientDrawable) d;
+            int[] cols = g.getColors();
+            if (cols != null) {
+                if (cols.length == 0) return false;
+                for (int c : cols) if ((c >>> 24) != 0) return false;
+                return true;
+            }
+            ColorStateList c = g.getColor();
+            return c != null && (c.getDefaultColor() >>> 24) == 0;
+        }
+        if (d instanceof LayerDrawable) {
+            LayerDrawable l = (LayerDrawable) d;
+            int n = l.getNumberOfLayers();
+            if (n <= 0) return false;
+            for (int i = 0; i < n; i++) {
+                if (!drawableTransparent(l.getDrawable(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (d instanceof DrawableContainer) {
+            Drawable cur = ((DrawableContainer) d).getCurrent();
+            return cur != null && drawableTransparent(cur, depth + 1);
+        }
+        if (d instanceof DrawableWrapper) {
+            Drawable inner = ((DrawableWrapper) d).getDrawable();
+            return inner != null && drawableTransparent(inner, depth + 1);
+        }
+        return false;
+    }
+
 
     private static int drawableColor(View v) {
         if (v == null) return 0;
