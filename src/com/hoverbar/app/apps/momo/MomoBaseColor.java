@@ -93,6 +93,19 @@ import java.util.WeakHashMap;
  * 滚动层时伸近底 Lua 页容器（不伸 tabcontent）；
  * 边距被宿主反复重置满 2 次进定高不打转；导航栏
  * 压后回读实测，不信返回 0 假报压回。
+ *
+ * 首页/更多大块底色+小宇宙导航栏底色不及时+右下
+ * 悬浮被盖（2026-12-31 山口主屏截图，虚拟屏层级
+ * 实测）：首页外层 LuaRecyclerView 已到屏底、真列表
+ * 内层 MLSRecyclerView 停 2587，旧认法把整页量级
+ * 内层当卡片列表丢掉只铺外层，条目裁在原生栏上沿，
+ * Dock 两边/下面白底。改法：整页量级内层不丢、铺
+ * 内层；祖先 clip/clipBounds 写回守卫当帧绘制前重开。
+ * 悬浮目标底和末项让开量旧版只扣 76dp 没扣主屏
+ * 导航区（虚拟屏没导航区看着对），主屏悬浮抬了还
+ * 在 Dock 里，改扣导航区内边距。小宇宙导航栏色
+ * 压不掉旧版退避 60 帧，栏回来后还停约半秒，
+ * 改每帧绘制前试压。
  */
 public final class MomoBaseColor {
 
@@ -127,7 +140,6 @@ public final class MomoBaseColor {
         int selectFrame;
         int lastApplyFrame = -1000;
         int guardRepress;
-        int navRetryFrame;
         int sigRetries;
         String pageSignature = "";
         // 上轮 apply 是否量到干净；没干净守卫 20 帧后重试，
@@ -288,16 +300,16 @@ public final class MomoBaseColor {
                         || !barNow.isAttachedToWindow()) return true;
                 state.guardFrames++;
                 if ((navColor(barNow) >>> 24) != 0
-                        && state.guardFrames >= state.navRetryFrame) {
+                        ) {
                     UnifiedDock.reapplyTransparentNavExternal(barNow);
                     // 回读实测：共用层栏藏着时直接返回 0 不压，
                     // 信返回值会假报压回成功、画面色还在。
                     int after = navColor(barNow);
-                    if ((after >>> 24) != 0) {
-                        // 压不掉（栏隐藏等）退避 60 帧再试，
-                        // 不每帧重试。
-                        state.navRetryFrame = state.guardFrames + 60;
-                    }
+                    // 不退避：切格过渡期栏短暂隐藏压不掉，
+                    // 旧版退避 60 帧，栏回来后导航栏底色
+                    // 还停约半秒，就是小宇宙去除不及时。
+                    // 每帧绘制前试压，压成透明就停，
+                    // 二级页栏藏着共用层直接返回、开销小。
                     // 验真再计数：原生栏隐藏时共用层不压，
                     // 不许每帧计数刷日志冒充压回成功。
                     if ((after >>> 24) == 0) {
@@ -336,6 +348,18 @@ public final class MomoBaseColor {
                 // 已铺目标失效（Lua 换层/重置 clip 内边距/
                 // 底边回退）立刻重铺，不靠页根签名和稀疏窗。
                 boolean regressed = pavedRegressed(state, decorNow);
+                if (regressed) {
+                    // 祖先 clip 被宿主布局写回时当帧绘制前
+                    // 重开，不等 postOnAnimation 的 apply，
+                    // 不然这一帧条目又被裁在原生栏上沿。
+                    for (WeakReference<View> ref
+                            : state.pavedTargets) {
+                        View t = ref.get();
+                        if (t != null && t.isAttachedToWindow()) {
+                            openClips(state, t, decorNow);
+                        }
+                    }
+                }
                 // 没去净重试隔 60 帧扫一次防切格卡顿，签名变/
                 // 目标失效隔 20 帧立刻补。
                 // 右下悬浮运营层异步出现、页根签名不变：
@@ -575,7 +599,12 @@ public final class MomoBaseColor {
         // 大页滚动层里面的内层卡片列表不认：认法放宽后
         // 首页/小宇宙卡片里嵌的竖向列表也会入选，只留
         // 最深层会把真列表漏掉、卡片列表被拉伸。祖先候选
-        // 是整页量级（高≥半屏宽≥85%）时内层全丢，铺外层。
+        // 是整页量级（高≥半屏宽≥85%）时丢内层卡片列表，
+        // 但内层本身也是整页量级（首页 LuaRecyclerView
+        // 外层已到屏底、内层 MLSRecyclerView 停原生栏
+        // 上沿 2587，虚拟屏层级实测）时真列表是内层，
+        // 旧版全丢只铺外层，条目被内层裁在栏上沿，
+        // Dock 两边和下面一大块白底就是这么来的。
         List<View> filtered = new ArrayList<>();
         for (View v : scrolls) {
             boolean innerOfPage = false;
@@ -584,7 +613,11 @@ public final class MomoBaseColor {
                         && other.getHeight()
                                 >= decor.getHeight() * 0.5f
                         && other.getWidth()
-                                >= decor.getWidth() * 0.85f) {
+                                >= decor.getWidth() * 0.85f
+                        && (v.getHeight()
+                                < decor.getHeight() * 0.5f
+                            || v.getWidth()
+                                < decor.getWidth() * 0.85f)) {
                     innerOfPage = true;
                     break;
                 }
@@ -651,15 +684,14 @@ public final class MomoBaseColor {
             if (names.length() > 0) names.append(';');
             names.append(layerName(target)).append('@').append(bottom)
                     .append('#').append(System.identityHashCode(target));
-            // 更多格末项让开量：下内边距补量至少 76dp
-            // （Dock 高 64+离底 8+间隔 4），只补原生栏高
-            // 约 55dp 时末项停 Dock 顶边下方约 17dp，
-            // 就是更多底部有一点被 Dock 挡住。其它格照旧
-            // 只补露出条，没点名不动。
-            int dockClear = state.selectedCell == 4
-                    ? Math.round(76f * target.getResources()
-                            .getDisplayMetrics().density)
-                    : 0;
+            // 末项让开量至少 76dp+导航区（Dock 高 64+
+            // 离底 8+间隔 4，Dock 坐在导航区上方）：
+            // 只补原生栏高约 57dp 时末项停 Dock 顶边
+            // 下方，更多底部被挡就是这么来的；主屏有
+            // 导航区、虚拟屏没有，让开量必须带导航区
+            // 内边距，不然主屏少算一截。
+            int dockClear = Math.round(76f * target.getResources()
+                    .getDisplayMetrics().density) + navInset(decor);
             if (gap <= 2) {
                 // 底边到屏底不等于内容画进露出条：clipToPadding
                 // 开着或祖先 clip 裁着，内容停原生栏上沿、露出
@@ -668,7 +700,8 @@ public final class MomoBaseColor {
                 // Lua 重建/重置下一轮自愈。内边距至少栏高保
                 // 末项原生位，更多格至少 Dock 让开量。
                 ensurePadding(state, target,
-                        Math.max(barH, dockClear));
+                        Math.max(barH + navInset(decor),
+                                dockClear));
                 if (target instanceof ViewGroup
                         && ((ViewGroup) target).getClipToPadding()) {
                     ((ViewGroup) target).setClipToPadding(false);
@@ -733,7 +766,7 @@ public final class MomoBaseColor {
                     names.append(" 列表定高+").append(gap);
                 }
             }
-            writePadding(state, target, Math.max(gap, dockClear));
+            writePadding(state, target, gap, dockClear);
             if (target instanceof ViewGroup) {
                 ((ViewGroup) target).setClipToPadding(false);
             }
@@ -782,7 +815,11 @@ public final class MomoBaseColor {
             int[] dloc = new int[2];
             decor.getLocationInWindow(dloc);
             int decorBottom = dloc[1] + decor.getHeight();
-            int targetBottom = decorBottom
+            // Dock 坐在导航区上方，目标底要扣导航区：
+            // 旧版只扣 76dp，虚拟屏没导航区看着对，
+            // 主屏目标底落在 Dock 里面，悬浮条抬了
+            // 还被 Dock 盖一截。
+            int targetBottom = decorBottom - navInset(decor)
                     - Math.round(76f * density);
             List<View> floats = new ArrayList<>();
             collectFloats(host, wrapper, decor, dloc, density,
@@ -835,7 +872,7 @@ public final class MomoBaseColor {
             int decorBottom = dloc[1] + decor.getHeight();
             if (right >= decor.getWidth() * 0.85f
                     && loc[0] >= decor.getWidth() * 0.30f
-                    && bottom > decorBottom
+                    && bottom > decorBottom - navInset(decor)
                             - Math.round(76f * density)
                     && bottom <= decorBottom + 2
                     && (v.isClickable() || hasClickableOrImage(v, 0))) {
@@ -970,6 +1007,24 @@ public final class MomoBaseColor {
             if (rec != null && t.getPaddingBottom() != rec[3]) {
                 return true;
             }
+            // 祖先 clip 写回：底边短于屏底的祖先又开
+            // clipChildren/clipBounds，条目裁回栏上沿。
+            Object p = t.getParent();
+            for (int i = 0; i < 16 && p instanceof ViewGroup; i++) {
+                ViewGroup parent = (ViewGroup) p;
+                int[] ploc = new int[2];
+                parent.getLocationInWindow(ploc);
+                android.graphics.Rect cb = parent.getClipBounds();
+                if (decorBottom
+                        - (ploc[1] + parent.getHeight()) > 2
+                        && (parent.getClipChildren()
+                            || (cb != null && decorBottom
+                                - (ploc[1] + cb.bottom) > 2))) {
+                    return true;
+                }
+                if (parent == decor) break;
+                p = parent.getParent();
+            }
         }
         return false;
     }
@@ -1041,8 +1096,10 @@ public final class MomoBaseColor {
         return true;
     }
 
-    /** 下内边距补 gap 保末项原生位；写只写差值。 */
-    private static void writePadding(State state, View v, int gap) {
+    /** 下内边距补 gap 保末项原生位、至少 minPad 让开
+     *  Dock；写只写差值。 */
+    private static void writePadding(State state, View v, int gap,
+                                     int minPad) {
         if (!(v.getLayoutParams()
                 instanceof ViewGroup.MarginLayoutParams)) {
             return;
@@ -1052,7 +1109,7 @@ public final class MomoBaseColor {
         if (v.getPaddingBottom() != rec[3]) {
             rec[2] = v.getPaddingBottom();
         }
-        int wantPad = rec[2] + gap;
+        int wantPad = Math.max(rec[2] + gap, minPad);
         if (v.getPaddingBottom() != wantPad) {
             v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
                     v.getPaddingRight(), wantPad);
@@ -1301,6 +1358,11 @@ public final class MomoBaseColor {
             if (parent.getClipToPadding()) {
                 parent.setClipToPadding(false);
             }
+            // Lua/ViewPager 容器可能用 clipBounds 裁底，
+            // clipChildren 关了也照样裁，清掉。
+            if (parent.getClipBounds() != null) {
+                parent.setClipBounds(null);
+            }
             if (parent == decor) break;
             cur = parent;
         }
@@ -1422,6 +1484,23 @@ public final class MomoBaseColor {
                     : v.getResources().getResourceEntryName(v.getId());
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** 主屏导航区高度：虚拟屏为 0，主屏手势条一截。
+     *  Dock 坐在导航区上方，悬浮目标/末项让开量都要扣。 */
+    private static int navInset(View decor) {
+        try {
+            android.view.WindowInsets wi =
+                    decor.getRootWindowInsets();
+            if (wi == null) return 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return wi.getInsets(android.view.WindowInsets
+                        .Type.navigationBars()).bottom;
+            }
+            return wi.getSystemWindowInsetBottom();
+        } catch (Throwable t) {
+            return 0;
         }
     }
 

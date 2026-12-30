@@ -9,8 +9,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.ImageView;
 import android.widget.TextView;
 
+import com.hoverbar.app.DockPrefs;
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
@@ -34,7 +37,17 @@ public final class TiebaBaseColor {
         // 铺底记账：层→已补缺口/原下边距/原下内边距，拆除还原。
         final Map<View,int[]> paved=new WeakHashMap<View,int[]>();
         final java.util.Set<View> clipOff=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
-        String paveNote=""; }
+        String paveNote="";
+        int selected=-1;
+        // 消息页左下「管理」按钮抬高记账：层/原translationY/
+        // 抬后translationY，离开消息页/拆除还原。
+        View manageView; float manageOrigTy; float manageWantTy;
+        boolean manageLogged; String manageNote="";
+        int manageSearchCooldown;
+        ViewTreeObserver.OnPreDrawListener manageGuard;
+        ViewGroup manageGuardDecor;
+        // 进吧已认到的铺底滚动层缓存：复查窗内不逐帧全树重找。
+        View jinbaTarget; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -52,11 +65,21 @@ public final class TiebaBaseColor {
         }
         st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear();
         st.paveNote = "";
+        st.selected = selected;
+        st.manageLogged = false; st.manageNote = "";
+        st.manageSearchCooldown = 0;
+        if (selected != 3) restoreManage(st);
+        installManageGuard(bar, decor, st);
         st.pendingSelected = selected; st.pendingLogged = false;
         // 消息页内容晚建（山口 2026-12-30 消息底色没去除、
         // 日志铺底没认到整宽内容层），复查窗放宽到 240 帧。
+        // 进吧页是 WebView 异步建页（山口 2026-12-31 进吧
+        // 底色慢一拍，虚拟屏逐帧实测：点进吧后条带暗灰约
+        // 0.33 秒才填内容，60 帧窗在 120Hz 屏只有 0.5 秒、
+        // 页顶内容刚出来窗就过期，铺底没赶上），同放宽
+        // 240 帧等页就绪，认到的层缓存不逐帧重找。
         recheck(bar, decor, selected, st, ++st.generation,
-                selected == 3 ? 240 : 60);
+                selected == 3 || selected == 1 ? 240 : 60);
     }
     public static void onTeardown(View bar) {
         // 发布覆盖层 alpha 还原（TiebaIcons 藏的中间蓝按钮）。
@@ -64,6 +87,15 @@ public final class TiebaBaseColor {
         State st = STATES.remove(bar);
         if (st != null) {
             st.generation++;
+            restoreManage(st);
+            if (st.manageGuard != null && st.manageGuardDecor != null) {
+                try {
+                    st.manageGuardDecor.getViewTreeObserver()
+                            .removeOnPreDrawListener(st.manageGuard);
+                } catch (Throwable ignored) {}
+                st.manageGuard = null;
+                st.manageGuardDecor = null;
+            }
             // 铺底还原：下边距/下内边距/clip 回原值。
             for (Map.Entry<View,int[]> e : st.paved.entrySet()) {
                 View v = e.getKey();
@@ -126,6 +158,12 @@ public final class TiebaBaseColor {
             if (selected == 3 && st.paveNote.startsWith("没认到")) {
                 reasons.append("消息页铺底没认到内容层，底色未查清;");
             }
+            if (selected == 1 && st.paveNote.startsWith("没认到")) {
+                reasons.append("进吧页铺底没认到滚动层，底色未查清;");
+            }
+            if (selected == 3 && st.manageView == null) {
+                reasons.append("消息页管理按钮没认到，未抬高;");
+            }
             String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                     + " 父链=" + chain(bar)
                     + " 原生栏背景=" + (bar.getBackground() == null ? "已清"
@@ -134,6 +172,8 @@ public final class TiebaBaseColor {
                     + " 导航栏=" + (navClear ? "透明"
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
                     + (st.paveNote.isEmpty() ? "" : " 铺底=" + st.paveNote)
+                    + (st.manageNote.isEmpty() ? ""
+                            : " 管理按钮=" + st.manageNote)
                     + (st.note.isEmpty() ? "" : " " + st.note)
                     + (st.errNote.isEmpty() ? "" : " " + st.errNote)
                     + " 露出底条=" + (gap >= 0 ? gap + "px" : "量不到")
@@ -340,8 +380,179 @@ public final class TiebaBaseColor {
         TiebaIcons.hidePublishOverlay(bar);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
-        pave(bar, decor, st);
+        pave(bar, decor, st, selected);
+        if (selected == 3) raiseManage(bar, decor, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+
+    /**
+     * 消息页左下「管理」按钮抬高（山口 2026-12-31：管理
+     * 被 Dock 挡住，抬高到 Dock 上方 4dp）。
+     * 层实测（虚拟屏 uiautomator 层级，1280x2772）：左侧栏
+     * RelativeLayout[0,152][197,2772] 里可点 LinearLayout
+     * [0,2428][197,2620]，子层 ImageView「＋」[53,2456]
+     * [143,2546] + TextView「管理」[39,2546][158,2591]；
+     * Dock 上沿 2538，「管理」整行在 Dock 带里被盖。
+     * 认法按实测结构：文字恰「管理」的 TextView，父层可点、
+     * 贴左缘、宽≤80dp、高 40~80dp、带 ImageView 子层、
+     * 原底边压进 Dock 带。整块 translationY 抬到块底停
+     * Dock 上沿上方 4dp，触摸跟随，不动原生布局；离开
+     * 消息页/拆除还原原 translationY。
+     */
+    private static void raiseManage(View bar, ViewGroup decor,
+                                    State st) {
+        try {
+            int[] decorLoc = new int[2];
+            decor.getLocationInWindow(decorLoc);
+            int screenBottom = decorLoc[1] + decor.getHeight();
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int dockTop = screenBottom - (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP) * density);
+            int targetBottom = dockTop - (int) (4 * density);
+            View v = st.manageView;
+            if (v == null || !v.isAttachedToWindow()
+                    || v.getVisibility() != View.VISIBLE) {
+                if (st.manageSearchCooldown > 0) {
+                    st.manageSearchCooldown--;
+                    return;
+                }
+                st.manageSearchCooldown = 15;
+                v = findManage(decor, dockTop, screenBottom, density,
+                        new int[] {3000});
+                if (v == null) {
+                    st.manageView = null;
+                    st.manageNote = "没认到";
+                    return;
+                }
+                st.manageView = v;
+                st.manageOrigTy = v.getTranslationY();
+                st.manageWantTy = st.manageOrigTy;
+            }
+            int[] loc = new int[2];
+            v.getLocationInWindow(loc);
+            // 未抬底边 = 实测底边折回我们抬的量，宿主改过
+            // translationY 时以原值差折算，不叠加。
+            int layoutBottom = loc[1] + v.getHeight()
+                    - Math.round(v.getTranslationY()
+                            - st.manageOrigTy);
+            int lift = layoutBottom - targetBottom;
+            if (lift < (int) (4 * density)) {
+                st.manageNote = simple(v) + "底" + layoutBottom
+                        + "已在Dock上方不抬";
+                return;
+            }
+            float want = st.manageOrigTy - lift;
+            if (Math.abs(v.getTranslationY() - want) > 1f) {
+                v.setTranslationY(want);
+            }
+            st.manageWantTy = want;
+            st.manageNote = simple(v) + "底" + layoutBottom
+                    + "→" + targetBottom + "抬" + lift + "px";
+            if (!st.manageLogged) {
+                st.manageLogged = true;
+                Glass.log("百度贴吧:消息页管理按钮抬高 "
+                        + st.manageNote + " dockTop=" + dockTop);
+            }
+        } catch (Throwable t) {
+            if (st.errNote.isEmpty()) {
+                st.errNote = "管理按钮抬高异常=" + t;
+            }
+        }
+    }
+
+    /** 按实测结构认管理按钮整块，认不到返回 null 不猜。 */
+    private static View findManage(View root, int dockTop,
+            int screenBottom, float density, int[] budget) {
+        if (root == null || budget[0]-- <= 0) return null;
+        if (root instanceof TextView
+                && root.getVisibility() == View.VISIBLE) {
+            CharSequence text = ((TextView) root).getText();
+            if (text != null && "管理".equals(text.toString().trim())) {
+                Object po = root.getParent();
+                if (po instanceof ViewGroup) {
+                    ViewGroup parent = (ViewGroup) po;
+                    int[] loc = new int[2];
+                    parent.getLocationInWindow(loc);
+                    int bottom = loc[1] + parent.getHeight()
+                            - Math.round(parent.getTranslationY());
+                    boolean hasImage = false;
+                    for (int i = 0; i < parent.getChildCount(); i++) {
+                        if (parent.getChildAt(i) instanceof ImageView) {
+                            hasImage = true;
+                            break;
+                        }
+                    }
+                    if (parent.isClickable() && hasImage
+                            && loc[0] <= 20 * density
+                            && parent.getWidth() <= 80 * density
+                            && parent.getHeight() >= 40 * density
+                            && parent.getHeight() <= 80 * density
+                            && bottom > dockTop + 4 * density
+                            && bottom <= screenBottom) {
+                        return parent;
+                    }
+                }
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findManage(g.getChildAt(i), dockTop,
+                        screenBottom, density, budget);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void restoreManage(State st) {
+        View v = st.manageView;
+        st.manageView = null;
+        if (v == null) return;
+        try {
+            // 只还原我们写的值，宿主后来改过的不抢。
+            if (Math.abs(v.getTranslationY()
+                    - st.manageWantTy) <= 1f) {
+                v.setTranslationY(st.manageOrigTy);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 管理按钮绘制前守卫：复查窗过期后宿主重建左栏/改
+     * translationY，按钮会沉回 Dock 带。只在消息页跑，
+     * 已抬且底边对位时只读量一次不写；不对位才重抬，
+     * 绘制前改 translationY 当帧生效不闪。拆除时摘掉。
+     */
+    private static void installManageGuard(final View bar,
+            final ViewGroup decor, final State st) {
+        if (st.manageGuard != null
+                && st.manageGuardDecor == decor) {
+            return;
+        }
+        if (st.manageGuard != null && st.manageGuardDecor != null) {
+            try {
+                st.manageGuardDecor.getViewTreeObserver()
+                        .removeOnPreDrawListener(st.manageGuard);
+            } catch (Throwable ignored) {}
+        }
+        st.manageGuardDecor = decor;
+        st.manageGuard = new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (st.selected == 3 && bar.isAttachedToWindow()) {
+                    raiseManage(bar, decor, st);
+                }
+                return true;
+            }
+        };
+        try {
+            decor.getViewTreeObserver()
+                    .addOnPreDrawListener(st.manageGuard);
+        } catch (Throwable ignored) {
+            st.manageGuard = null;
+            st.manageGuardDecor = null;
+        }
     }
 
     /**
@@ -355,7 +566,8 @@ public final class TiebaBaseColor {
      * 直接不动。找不到滚动层伸整宽内容容器本身。补量封顶
      * 栏高+导航+48dp，记账拆除还原，日志记铺了哪层/补多少。
      */
-    private static void pave(View bar, ViewGroup decor, State st) {
+    private static void pave(View bar, ViewGroup decor, State st,
+                             int selected) {
         try {
             int[] decorLoc = new int[2];
             decor.getLocationInWindow(decorLoc);
@@ -371,8 +583,18 @@ public final class TiebaBaseColor {
             int maxGap = bh + (int) (96 * density);
             View target = null;
             View container = null;
+            // 进吧复查窗 240 帧逐帧全树找滚动层太重，认到的
+            // 层缓存复用：还挂着、还显示、还整宽就直接用，
+            // 页重建换层后缓存失效自动重找。
+            if (selected == 1 && st.jinbaTarget != null
+                    && st.jinbaTarget.isAttachedToWindow()
+                    && st.jinbaTarget.getVisibility() == View.VISIBLE
+                    && st.jinbaTarget.getWidth() >= screenW * 0.8f) {
+                target = st.jinbaTarget;
+            }
             View cur = bar;
-            for (int level = 0; level < 6 && cur != null; level++) {
+            for (int level = 0; target == null && level < 6
+                    && cur != null; level++) {
                 Object po = cur.getParent();
                 if (!(po instanceof ViewGroup)) break;
                 ViewGroup parent = (ViewGroup) po;
@@ -410,6 +632,9 @@ public final class TiebaBaseColor {
                 if (target != null) break;
                 cur = parent;
                 if (parent == decor) break;
+            }
+            if (selected == 1 && target != null) {
+                st.jinbaTarget = target;
             }
             if (target == null) target = container;
             if (target == null) {

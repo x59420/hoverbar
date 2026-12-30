@@ -249,11 +249,39 @@ public final class UnifiedDock {
         default void onSelectedChanged(View bar, ViewGroup decor, int selected) {}
         /** Dock 拆除前回调（还原本家改过的层）；默认什么都不做。 */
         default void onTeardown(View bar) {}
+        /**
+         * 本家 Dock 挂载父层（小红书 2026-12-31 山口批准真层级：
+         * 菜单抽屉在内容树里，Dock 挂 decor 顶层必然压菜单；
+         * 挂进抽屉的内容子层，菜单滑动自然盖住 Dock、未盖部分
+         * 照常在）。null=挂 decor（其它家不变）。返回的父层须是
+         * 原生栏祖先链上的整屏内容层，Dock 几何按该层尺寸算。
+         */
+        default ViewGroup dockParent(View bar, ViewGroup decor) { return null; }
+        /**
+         * 本家 Dock 玻璃深浅（联通 2026-12-31 山口批准改：系统
+         * 深色生效时联通五页仍是浅色页、原生栏浅色，玻璃按
+         * 系统深色走容器色 0xFF121212 alpha0.4 压在浅色采样
+         * 上混成深灰，未选中灰字黑图标压上去看不清；采样本身
+         * 没采错，错在容器深浅跟页面不一致）。0=跟随系统
+         * （默认，其它家不变），1=浅色，2=深色。只定本家
+         * 玻璃深浅，Dock 几何/拖动/采样口径全家统一不变。
+         */
+        default int dockAppearance() { return 0; }
         default String category() { return "工具"; }
         default String shortName() { return "?"; }
         default String desc() { return ""; }
         default String sortKey() { return label(); }
         default int accent() { return 0; }
+    }
+
+    /** 玻璃深浅实效：本家 dockAppearance 定了就按本家，没定跟随系统 uiMode。 */
+    private static boolean effectiveDark(Holder h) {
+        int appearance = spec != null ? spec.dockAppearance() : 0;
+        if (appearance == 1) return false;
+        if (appearance == 2) return true;
+        return (h.act.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
 
     private static volatile Spec spec;
@@ -283,6 +311,7 @@ public final class UnifiedDock {
         View bar;
         Activity act;
         ViewGroup decor;
+        ViewGroup dockParent;
         DockLayer layer;
         View shield;
         boolean live = true;
@@ -1083,20 +1112,37 @@ public final class UnifiedDock {
             return;
         }
         h.layer = layer;
+        // 本家真层级挂载父层（小红书菜单抽屉）：认不到退回 decor，
+        // 日志如实记挂在哪层，菜单层级对不对一眼能判。
+        h.dockParent = h.decor;
+        try {
+            ViewGroup want = spec == null ? null : spec.dockParent(bar, h.decor);
+            if (want != null && want != h.decor) {
+                h.dockParent = want;
+                Glass.log(spec.label() + ":Dock真层级挂载 父层="
+                        + viewName(want) + " 尺寸=" + want.getWidth()
+                        + "x" + want.getHeight());
+            }
+        } catch (Throwable t) {
+            Glass.warn(spec.label() + ":Dock挂载父层认取异常，退回decor " + t);
+            h.dockParent = h.decor;
+        }
         // 挡板：盖住原生栏那一条吃触摸，防点中看不见的原生格子；Dock 在它上面。
         try {
             View shield = new View(act);
             shield.setBackgroundColor(android.graphics.Color.TRANSPARENT);
             shield.setClickable(true);
-            h.decor.addView(shield, new FrameLayout.LayoutParams(0, 0));
+            h.dockParent.addView(shield,
+                    new ViewGroup.MarginLayoutParams(0, 0));
             h.shield = shield;
         } catch (Throwable ignored) {}
 
         try {
             layer.view().setAlpha(0f); // 几何就绪前不显形，防首帧在顶部
-            h.decor.addView(layer.view(), new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
+            h.dockParent.addView(layer.view(),
+                    new ViewGroup.MarginLayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
             // 与 Muse 控制器一致：玻璃层明确在挡板之上。只在挂载时
             // 置顶一次，不在显隐/刷新时反复置顶盖住宿主弹层。
             layer.view().bringToFront();
@@ -3225,9 +3271,7 @@ public final class UnifiedDock {
             Bitmap[] icons = new Bitmap[cells.size()];
             Bitmap[] fills = new Bitmap[cells.size()];
             // 两态缓存按格数建；深浅切换后旧图颜色不对，整表重学。
-            boolean darkNow = (h.act.getResources().getConfiguration().uiMode
-                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            boolean darkNow = effectiveDark(h);
             if (h.lineIconCache == null
                     || h.lineIconCache.length != cells.size()
                     || h.iconCacheDark != (darkNow ? 1 : 0)) {
@@ -3609,9 +3653,7 @@ public final class UnifiedDock {
             }
         }
         if (iconsChanged || fillsChanged) h.animIconChangedFrames++;
-        boolean dark = (h.act.getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = effectiveDark(h);
         int darkValue = dark ? 1 : 0;
         boolean dataChanged = !h.layer.hasDrawn() || iconsChanged || fillsChanged
                 || !java.util.Arrays.equals(labels, h.lastLabels)
@@ -5149,8 +5191,8 @@ public final class UnifiedDock {
             }
 
             if (h.shield != null) {
-                FrameLayout.LayoutParams lp =
-                        (FrameLayout.LayoutParams) h.shield.getLayoutParams();
+                ViewGroup.MarginLayoutParams lp =
+                        (ViewGroup.MarginLayoutParams) h.shield.getLayoutParams();
                 int shTop = Math.max(0, top - gap);
                 int shHeight = Math.min(overlayH - shTop, pill + gap * 2);
                 if (lp.width != overlayW || lp.height != shHeight
@@ -5206,7 +5248,26 @@ public final class UnifiedDock {
 
     private static void paintHost(Holder h, Canvas canvas) {
         if (!h.live) return;
-        paintHost(h.decor, h.layer == null ? null : h.layer.view(), h.shield, canvas);
+        // Dock 挂进内容树（小红书真层级）时采样画 decor 会把
+        // Dock 自己画进去递归：采样前把 Dock 层和挡板藏起、
+        // 画完原样恢复，只在离屏采样画布上生效。
+        View dock = h.layer == null ? null : h.layer.view();
+        boolean nested = dock != null && dock.getParent() != h.decor;
+        int dockVis = dock == null ? View.VISIBLE : dock.getVisibility();
+        int shieldVis = h.shield == null ? View.VISIBLE
+                : h.shield.getVisibility();
+        try {
+            if (nested) {
+                dock.setVisibility(View.INVISIBLE);
+                if (h.shield != null) h.shield.setVisibility(View.INVISIBLE);
+            }
+            paintHost(h.decor, dock, h.shield, canvas);
+        } finally {
+            if (nested) {
+                dock.setVisibility(dockVis);
+                if (h.shield != null) h.shield.setVisibility(shieldVis);
+            }
+        }
     }
 
 
@@ -5334,7 +5395,7 @@ public final class UnifiedDock {
     /** null = 验真通过；否则是失败原因（给日志看的人话）。 */
     private static String mountFailReason(Holder h) {
         View v = h.layer.view();
-        if (v.getParent() != h.decor) return "玻璃层不在窗口里";
+        if (v.getParent() != h.dockParent) return "玻璃层不在挂载父层里";
         if (!v.isAttachedToWindow()) return "玻璃层没挂到窗口";
         if (h.cells.size() < 2) {
             return h.mountFailReason.isEmpty() ? "格子不足2个" : h.mountFailReason;

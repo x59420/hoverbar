@@ -25,6 +25,14 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "com.sinovatech.unicom.basic.ui.view.MainTabView"; }
     @Override public String anchorId() { return "main_tab_layout"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 玻璃深灰看不清（山口 2026-12-31 批准两处改）：系统
+    // 深色生效（虚拟屏实测 mComputedNightMode=true）时
+    // 联通五页仍浅色、原生栏浅色，玻璃容器按系统深色
+    // 0xFF121212 alpha0.4 压浅色采样混成深灰，未选中
+    // 灰字黑图标压上去看不清。采样没采错，是容器深浅
+    // 跟页面不一致。本家页面恒浅色，玻璃定浅色跟页面；
+    // 其它家默认跟随系统不变。
+    @Override public int dockAppearance() { return 1; }
     @Override public boolean collapseOnHide() { return false; }
     // 选中图编号版 main_tab_*_1->_2（首页 _1->_select）：
     // 上一轮只开这个开关，但初始图是布局 src 灌的、资源 id

@@ -2,7 +2,9 @@ package com.hoverbar.app.apps.unicom;
 
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 
+import com.hoverbar.app.DockPrefs;
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
@@ -34,13 +36,24 @@ import java.util.WeakHashMap;
  * 当轮不写边距，等下一帧布局后量真 gap（空垫
  * 归零 weight 容器自己填到屏底，gap 应归零），
  * 还差一截才负边距伸+下内边距补同量。
+ * 首页底部黑色定位条（#main_bottom_city_view）被 Dock
+ * 盖中间（山口 2026-12-31 批准抬高）：虚拟屏层级实测
+ * LinearLayout[32,2648][1248,2772]，子层定位文字
+ * #home_city_text+切换 #home_switcity_text+关闭
+ * #home_cancel_text，整条底贴屏底压进 Dock 带。
+ * 按 id+子层认它，translationY 抬到条底停 Dock 上沿
+ * 上方 4dp，触摸跟随不动布局；只在首页守，离开
+ * 首页/拆除还原，认不到只记日志不猜（用户点关闭后
+ * 本来就没有，不报假警告）。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class UnicomBaseColor {
     private UnicomBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,Integer> spacerSaved=new WeakHashMap<>(); final Map<View,int[]> paveSaved=new WeakHashMap<>(); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,Integer> spacerSaved=new WeakHashMap<>(); final Map<View,int[]> paveSaved=new WeakHashMap<>();
+        int selected; View cityView; float cityOrigTy; float cityWantTy; boolean cityLogged; String cityNote=""; int citySearchCooldown;
+        ViewTreeObserver.OnPreDrawListener cityGuard; ViewGroup cityGuardDecor; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -49,12 +62,24 @@ public final class UnicomBaseColor {
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.cleared = 0; st.note = ""; st.paveNote=""; st.paveGap=-1; st.seen.clear();
+        st.selected = selected;
+        if (selected != 0) restoreCity(st);
+        installCityGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
         if (st != null) {
             st.generation++;
+            if (st.cityGuard != null && st.cityGuardDecor != null) {
+                try {
+                    st.cityGuardDecor.getViewTreeObserver()
+                            .removeOnPreDrawListener(st.cityGuard);
+                } catch (Throwable ignored) {}
+                st.cityGuard = null;
+                st.cityGuardDecor = null;
+            }
+            restoreCity(st);
             for (Map.Entry<View,int[]> e : st.paveSaved.entrySet()) {
                 View v = e.getKey(); int[] orig = e.getValue();
                 try {
@@ -101,6 +126,8 @@ public final class UnicomBaseColor {
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " " + st.paveNote
+                + (selected == 0 && !st.cityNote.isEmpty()
+                        ? " 定位条=" + st.cityNote : "")
                 + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
                 && st.paveGap >= 0 && st.paveGap <= 2) {
@@ -157,6 +184,162 @@ public final class UnicomBaseColor {
         }
         UnifiedDock.reapplyTransparentNavExternal(bar);
         paveContent(bar, decor, st);
+        if (selected == 0) raiseCity(bar, decor, st);
+    }
+
+    /**
+     * 首页黑色定位条抬高：按 id #main_bottom_city_view
+     * +子层定位文字/关闭认层（虚拟屏层级实测
+     * [32,2648][1248,2772]），整条 translationY 抬到
+     * 条底停 Dock 上沿上方 4dp。宿主改过 translationY
+     * 时以原值差折算不叠加；已对位只读不写。
+     */
+    private static void raiseCity(View bar, ViewGroup decor,
+            State st) {
+        try {
+            int[] decorLoc = new int[2];
+            decor.getLocationInWindow(decorLoc);
+            int screenBottom = decorLoc[1] + decor.getHeight();
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int dockTop = screenBottom - (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP) * density);
+            int targetBottom = dockTop - (int) (4 * density);
+            View v = st.cityView;
+            if (v == null || !v.isAttachedToWindow()
+                    || v.getVisibility() != View.VISIBLE) {
+                if (st.citySearchCooldown > 0) {
+                    st.citySearchCooldown--;
+                    return;
+                }
+                st.citySearchCooldown = 30;
+                v = findCity(decor, dockTop, screenBottom,
+                        density, new int[] {4000});
+                if (v == null) {
+                    st.cityView = null;
+                    st.cityNote = "没认到(可能已关闭)";
+                    return;
+                }
+                st.cityView = v;
+                st.cityOrigTy = v.getTranslationY();
+                st.cityWantTy = st.cityOrigTy;
+            }
+            int[] loc = new int[2];
+            v.getLocationInWindow(loc);
+            int layoutBottom = loc[1] + v.getHeight()
+                    - Math.round(v.getTranslationY()
+                            - st.cityOrigTy);
+            int lift = layoutBottom - targetBottom;
+            if (lift < (int) (4 * density)) {
+                st.cityNote = simple(v) + "底" + layoutBottom
+                        + "已在Dock上方不抬";
+                return;
+            }
+            float want = st.cityOrigTy - lift;
+            if (Math.abs(v.getTranslationY() - want) > 1f) {
+                v.setTranslationY(want);
+            }
+            st.cityWantTy = want;
+            st.cityNote = simple(v) + "#main_bottom_city_view底"
+                    + layoutBottom + "→" + targetBottom
+                    + "抬" + lift + "px";
+            if (!st.cityLogged) {
+                st.cityLogged = true;
+                Glass.log("中国联通:首页定位条抬高 "
+                        + st.cityNote + " dockTop=" + dockTop);
+            }
+        } catch (Throwable t) {
+            st.cityNote = "抬高异常=" + t;
+        }
+    }
+
+    /** 按实测 id+子层认定位条，认不到返回 null 不猜。 */
+    private static View findCity(View root, int dockTop,
+            int screenBottom, float density, int[] budget) {
+        if (root == null || budget[0]-- <= 0) return null;
+        if (root instanceof ViewGroup
+                && root.getVisibility() == View.VISIBLE
+                && "main_bottom_city_view".equals(idName(root))) {
+            ViewGroup g = (ViewGroup) root;
+            boolean hasCityText = false;
+            boolean hasCancel = false;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                String cid = idName(g.getChildAt(i));
+                if ("home_city_text".equals(cid)) hasCityText = true;
+                if ("home_cancel_text".equals(cid)) hasCancel = true;
+            }
+            int[] loc = new int[2];
+            g.getLocationInWindow(loc);
+            int bottom = loc[1] + g.getHeight()
+                    - Math.round(g.getTranslationY());
+            if (hasCityText && hasCancel
+                    && g.getWidth() >= root.getResources()
+                            .getDisplayMetrics().widthPixels * 0.8f
+                    && g.getHeight() >= 24 * density
+                    && g.getHeight() <= 64 * density
+                    && bottom > dockTop + 4 * density
+                    && bottom <= screenBottom + 2) {
+                return g;
+            }
+            return null;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findCity(g.getChildAt(i), dockTop,
+                        screenBottom, density, budget);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void restoreCity(State st) {
+        View v = st.cityView;
+        st.cityView = null;
+        st.cityLogged = false;
+        if (v == null) return;
+        try {
+            if (Math.abs(v.getTranslationY()
+                    - st.cityWantTy) <= 1f) {
+                v.setTranslationY(st.cityOrigTy);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 定位条绘制前守卫：复查窗过期后定位条异步出现/
+     * 宿主重建，条会沉回 Dock 带。只在首页跑，已抬
+     * 对位只读量一次不写，绘制前改当帧生效不闪。
+     */
+    private static void installCityGuard(final View bar,
+            final ViewGroup decor, final State st) {
+        if (st.cityGuard != null
+                && st.cityGuardDecor == decor) {
+            return;
+        }
+        if (st.cityGuard != null && st.cityGuardDecor != null) {
+            try {
+                st.cityGuardDecor.getViewTreeObserver()
+                        .removeOnPreDrawListener(st.cityGuard);
+            } catch (Throwable ignored) {}
+        }
+        st.cityGuardDecor = decor;
+        st.cityGuard = new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (st.selected == 0 && bar.isAttachedToWindow()) {
+                    raiseCity(bar, decor, st);
+                }
+                return true;
+            }
+        };
+        try {
+            decor.getViewTreeObserver()
+                    .addOnPreDrawListener(st.cityGuard);
+        } catch (Throwable ignored) {
+            st.cityGuard = null;
+            st.cityGuardDecor = null;
+        }
     }
 
     /** 内容铺屏底：认 realtabcontent 伸到屏底，量底差记判定。 */

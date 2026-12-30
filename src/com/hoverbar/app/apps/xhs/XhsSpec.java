@@ -30,6 +30,33 @@ public final class XhsSpec implements UnifiedDock.Spec {
     @Override public void onTeardown(View bar) {
         XhsBaseColor.onTeardown(bar);
     }
+    // 真层级（山口 2026-12-31 批准）：菜单 HomeNavigationView 是
+    // IndexView(DrawerLayout) 抽屉子层，Dock 挂 decor 顶层整条
+    // 压菜单（虚拟屏实测旧裁剪守卫没生效）。Dock 改挂抽屉的
+    // 内容子层（原生栏所在那一支），菜单滑动自然盖住 Dock、
+    // 未盖住的右边照常在、变暗是原生 scrim，不再自己裁剪压暗。
+    @Override public ViewGroup dockParent(View bar, ViewGroup decor) {
+        View child = bar;
+        View cur = bar;
+        while (cur.getParent() instanceof View) {
+            View parent = (View) cur.getParent();
+            String n = parent.getClass().getName();
+            if (n.contains("IndexView") || hasSuper(parent, "DrawerLayout")) {
+                return child instanceof ViewGroup ? (ViewGroup) child : null;
+            }
+            child = parent;
+            cur = parent;
+        }
+        return null;
+    }
+    private static boolean hasSuper(View v, String name) {
+        Class<?> c = v.getClass();
+        while (c != null) {
+            if (c.getSimpleName().contains(name)) return true;
+            c = c.getSuperclass();
+        }
+        return false;
+    }
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动小红书）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public boolean popupSlot(int index) { return index == 2; }
