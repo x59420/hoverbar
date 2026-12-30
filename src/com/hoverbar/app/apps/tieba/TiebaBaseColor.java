@@ -53,7 +53,10 @@ public final class TiebaBaseColor {
         st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear();
         st.paveNote = "";
         st.pendingSelected = selected; st.pendingLogged = false;
-        recheck(bar, decor, selected, st, ++st.generation, 60);
+        // 消息页内容晚建（山口 2026-12-30 消息底色没去除、
+        // 日志铺底没认到整宽内容层），复查窗放宽到 240 帧。
+        recheck(bar, decor, selected, st, ++st.generation,
+                selected == 3 ? 240 : 60);
     }
     public static void onTeardown(View bar) {
         // 发布覆盖层 alpha 还原（TiebaIcons 藏的中间蓝按钮）。
@@ -117,6 +120,12 @@ public final class TiebaBaseColor {
                         .append("px透明窗;");
             }
             if (stripReason != null) reasons.append(stripReason).append(';');
+            // 消息页铺底没认到内容层时露出0px是祖先满屏量的，
+            // 不是内容铺满，报未查清不报干净（山口真机消息
+            // 底色还在、日志却报干净，是假话）。
+            if (selected == 3 && st.paveNote.startsWith("没认到")) {
+                reasons.append("消息页铺底没认到内容层，底色未查清;");
+            }
             String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
                     + " 父链=" + chain(bar)
                     + " 原生栏背景=" + (bar.getBackground() == null ? "已清"
@@ -395,7 +404,7 @@ public final class TiebaBaseColor {
                     }
                     View scroll = findScroll(c, screenW,
                             decor.getHeight(), barTop, bh, 0,
-                            new int[] {300});
+                            new int[] {2000});
                     if (scroll != null) { target = scroll; break; }
                 }
                 if (target != null) break;
@@ -405,7 +414,8 @@ public final class TiebaBaseColor {
             if (target == null) target = container;
             if (target == null) {
                 if (st.paveNote.isEmpty()) {
-                    st.paveNote = "没认到整宽内容层";
+                    st.paveNote = "没认到整宽内容层 候选="
+                            + candidateNote(decor, screenW, barTop);
                 }
                 return;
             }
@@ -417,8 +427,32 @@ public final class TiebaBaseColor {
                     + (idName(target) == null ? ""
                             : "#" + idName(target));
             if (gap <= 2) {
+                // 层底到屏底但下内边距留位+clipToPadding 时
+                // 条目仍切在栏上沿，条带露层背景纯色（消息页
+                // 就是这路）。关 clip 让条目填进条带，下内边距
+                // 不动保末项原生停位。
+                boolean clipWas = target instanceof ViewGroup
+                        && (((ViewGroup) target).getClipToPadding()
+                        || ((ViewGroup) target).getClipChildren());
+                View a = target;
+                while (a != null && a != decor) {
+                    if (a instanceof ViewGroup) {
+                        ViewGroup g = (ViewGroup) a;
+                        if (g.getClipChildren()
+                                || g.getClipToPadding()) {
+                            g.setClipChildren(false);
+                            g.setClipToPadding(false);
+                            st.clipOff.add(g);
+                        }
+                    }
+                    Object po = a.getParent();
+                    a = po instanceof View ? (View) po : null;
+                }
                 st.paveNote = name + "底已到屏底(" + bottom + "/"
-                        + screenBottom + ")不动";
+                        + screenBottom + ")下内边距="
+                        + target.getPaddingBottom()
+                        + " clip原=" + (clipWas ? "开已关" : "关")
+                        + "条目进条带";
                 return;
             }
             int[] rec = st.paved.get(target);
@@ -470,11 +504,53 @@ public final class TiebaBaseColor {
         }
     }
 
+    /** 铺底没认到时记整宽高候选层名/底边，下次日志定案。 */
+    private static String candidateNote(View decor, int screenW,
+                                        int barTop) {
+        StringBuilder sb = new StringBuilder();
+        collectCandidates(decor, screenW, barTop, 0,
+                new int[] {600}, sb);
+        return sb.length() == 0 ? "无" : sb.toString();
+    }
+
+    private static void collectCandidates(View v, int screenW,
+            int barTop, int depth, int[] budget,
+            StringBuilder sb) {
+        if (v == null || depth > 8 || budget[0]-- <= 0
+                || sb.length() > 500) {
+            return;
+        }
+        if (depth > 0 && v.getVisibility() == View.VISIBLE
+                && v.getWidth() >= screenW * 0.8f
+                && v.getHeight() > 0) {
+            int[] loc = new int[2];
+            v.getLocationInWindow(loc);
+            int bottom = loc[1] + v.getHeight();
+            if (loc[1] < barTop && bottom >= barTop - 300) {
+                if (sb.length() > 0) sb.append(';');
+                sb.append(simple(v));
+                String id = idName(v);
+                if (id != null) sb.append('#').append(id);
+                sb.append('@').append(bottom)
+                        .append('/').append(v.getWidth())
+                        .append('x').append(v.getHeight())
+                        .append("/padB=").append(v.getPaddingBottom());
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectCandidates(g.getChildAt(i), screenW,
+                        barTop, depth + 1, budget, sb);
+            }
+        }
+    }
+
     /** 当前页真滚动层：整宽高、底贴栏上沿附近、最深优先。 */
     private static View findScroll(View root, int screenW,
             int screenH, int barTop, int bh, int depth,
             int[] budget) {
-        if (root == null || depth > 6 || budget[0]-- <= 0) {
+        if (root == null || depth > 10 || budget[0]-- <= 0) {
             return null;
         }
         View best = null;
@@ -501,18 +577,19 @@ public final class TiebaBaseColor {
         boolean scrollable = cn.contains("RecyclerView")
                 || cn.contains("ScrollView")
                 || cn.contains("ListView")
-                || cn.contains("WebView");
+                || cn.contains("WebView")
+                || cn.contains("NestedScroll");
         if (!scrollable || root.getVisibility() != View.VISIBLE) {
             return null;
         }
-        if (root.getWidth() < screenW * 0.85f
-                || root.getHeight() < screenH * 0.3f) {
+        if (root.getWidth() < screenW * 0.8f
+                || root.getHeight() < screenH * 0.25f) {
             return null;
         }
         int[] loc = new int[2];
         root.getLocationInWindow(loc);
         int bottom = loc[1] + root.getHeight();
-        if (bottom < barTop - bh || loc[1] >= barTop) return null;
+        if (bottom < barTop - 2 * bh || loc[1] >= barTop) return null;
         return root;
     }
 }

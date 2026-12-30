@@ -360,6 +360,17 @@ public final class XianyuSpec implements UnifiedDock.Spec {
             float d = cell.getResources()
                     .getDisplayMetrics().density;
             int px = Math.max(1, (int) (48 * d));
+            // 2026-12-30 山口报动画会扩大,根因:宿主 LottieDrawable
+            // 没设 scale 时 draw 不看 bounds,按 scale=1 把 84 单位
+            // 画布 1:1 画进 48dp 位图,密度越高墨迹占比越小
+            // (density 3.5 时动画帧墨迹约 10dp、落定图约 20dp),
+            // 动画播完退落定图瞬间扩大近一倍。画前 setScale 到
+            // 铺满位图,墨迹占比与落定图同口径(官方包实测两边
+            // 画布都是 84、墨迹占比 0.79-0.88,原生同 28dp 框)。
+            float scale = px / (float) Math.max(1,
+                    Math.max((Integer) entry[2], (Integer) entry[3]));
+            drawable.getClass().getMethod("setScale", float.class)
+                    .invoke(drawable, scale);
             drawable.getClass().getMethod("setBounds",
                     int.class, int.class, int.class, int.class)
                     .invoke(drawable, 0, 0, px, px);
@@ -377,7 +388,8 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                             + cell.getResources()
                                     .getResourceEntryName(resId)
                             + " 时长=" + durationMs + "ms 取图="
-                            + px + "x" + px
+                            + px + "x" + px + " scale=" + scale
+                            + " 墨迹=" + inkDesc(bmp)
                             + "(不抓藏层,宿主层显形不可靠)");
             return stripBorderBackground(bmp).bmp;
         } catch (Throwable t) {
@@ -413,7 +425,22 @@ public final class XianyuSpec implements UnifiedDock.Spec {
                 .newInstance();
         drawableCls.getMethod("setComposition",
                 composition.getClass()).invoke(drawable, composition);
-        Object[] entry = new Object[]{drawable, durationMs};
+        // composition 画布宽高(官方 84x84),给 setScale 归一用。
+        int compW = 84;
+        int compH = 84;
+        try {
+            android.graphics.Rect bounds = (android.graphics.Rect)
+                    composition.getClass().getMethod("getBounds")
+                            .invoke(composition);
+            if (bounds != null && bounds.width() > 0
+                    && bounds.height() > 0) {
+                compW = bounds.width();
+                compH = bounds.height();
+            }
+        } catch (Throwable ignored) {
+        }
+        Object[] entry = new Object[]{drawable, durationMs,
+                compW, compH};
         LOTTIE_CACHE.put(resId, entry);
         return entry;
     }

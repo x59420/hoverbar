@@ -56,10 +56,28 @@ public final class PddIcons {
     private PddIcons() {}
 
     private static final String[] LAST_SIG = new String[8];
+    // 本家缓存（2026-12-30 领券闪残余口）：直取命中返回同一
+    // 位图对象 3 秒内不重扫反射，miss 退避 2 秒再问，断逐帧
+    // 全字段反射+解码叠在刷新环上的主线程重活。皮肤/活动图
+    // 换了最多晚 3 秒跟上，切格刷新照常问共用层缓存。
+    private static final Bitmap[] HIT_CACHE = new Bitmap[8];
+    private static final long[] HIT_MS = new long[8];
+    private static final long[] MISS_MS = new long[8];
     private static final String[] SELECTED_FIELDS = {
             "bizSetImageSelected", "image_selected"};
 
     public static Bitmap fillIcon(int index, View cell) {
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (index >= 0 && index < HIT_CACHE.length) {
+            Bitmap cached = HIT_CACHE[index];
+            if (cached != null && !cached.isRecycled()
+                    && nowMs - HIT_MS[index] < 3000L) {
+                return cached;
+            }
+            if (nowMs - MISS_MS[index] < 2000L && MISS_MS[index] != 0L) {
+                return null;
+            }
+        }
         StringBuilder tried = new StringBuilder();
         try {
             View bar = findBar(cell, index);
@@ -97,6 +115,11 @@ public final class PddIcons {
                             + " 来源=" + hit.route
                             + " " + hit.bitmap.getWidth() + "x"
                             + hit.bitmap.getHeight());
+                    if (index >= 0 && index < HIT_CACHE.length) {
+                        HIT_CACHE[index] = hit.bitmap;
+                        HIT_MS[index] = android.os.SystemClock.uptimeMillis();
+                        MISS_MS[index] = 0L;
+                    }
                     return hit.bitmap;
                 }
                 if (tried.length() > 0) tried.append(' ');
@@ -106,6 +129,9 @@ public final class PddIcons {
             }
             logSig(index, "格" + index + " 选中图未载入缓存 试过=["
                     + tried + "] 缓存条目=" + cacheSizes(bar));
+            if (index >= 0 && index < MISS_MS.length) {
+                MISS_MS[index] = android.os.SystemClock.uptimeMillis();
+            }
             return null;
         } catch (Throwable t) {
             logSig(index, "格" + index + " 实心直取失败 " + t

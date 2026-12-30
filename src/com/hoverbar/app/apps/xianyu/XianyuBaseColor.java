@@ -87,6 +87,17 @@ public final class XianyuBaseColor {
         String pagerDesc = "id_pager=没找到";
         final Map<View, Integer> savedMargin = new WeakHashMap<>();
         final Map<View, Integer> savedPadding = new WeakHashMap<>();
+        // 常驻绘制前守卫(2026-12-30 山口报导航栏底色时有时无):
+        // 复查窗(其它格60帧/消息格720帧)过期后,外壳alpha、
+        // 两图层src、pager占位、导航栏分隔线/对比度被宿主
+        // 异步写回无人压,底色带就间歇回来。守卫挂 decor 的
+        // preDraw,只在窗口真绘制时跑、只读比对、差值才写;
+        // 原生栏藏着(二级页)直接放行,不碰宿主导航栏。
+        android.view.ViewTreeObserver.OnPreDrawListener guard;
+        View guardDecor;
+        android.view.Window guardWindow;
+        int guardFrames;
+        int guardCorrections;
     }
 
     private static final Map<View, State> STATES =
@@ -113,6 +124,7 @@ public final class XianyuBaseColor {
         // 导航栏底色就留着(山口 2026-12-30 真机)。消息格
         // 复查延长到 720 帧,廉价守卫每帧压导航栏色,全量
         // 每 60 帧补放占位;其它格照旧 60 帧。
+        installGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation,
                 selected == 3 ? 720 : 60);
     }
@@ -121,6 +133,7 @@ public final class XianyuBaseColor {
         State st = STATES.remove(bar);
         if (st == null) return;
         st.generation++;
+        removeGuard(st);
         // 还原摘掉的 src 和压掉的 alpha，拆除后原生栏原样回来。
         for (Map.Entry<ImageView, Drawable> e : st.savedSrc.entrySet()) {
             try { e.getKey().setImageDrawable(e.getValue()); }
@@ -154,6 +167,112 @@ public final class XianyuBaseColor {
         st.savedPadding.clear();
     }
 
+    /** 从 view 的 context 解出 Activity 窗口,解不出返回 null。 */
+    private static android.view.Window windowOf(View v) {
+        android.content.Context c = v == null ? null : v.getContext();
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                return ((android.app.Activity) c).getWindow();
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private static void installGuard(View bar, ViewGroup decor, State st) {
+        if (st.guard != null && st.guardDecor == decor) return;
+        removeGuard(st);
+        st.guardDecor = decor;
+        st.guardWindow = windowOf(decor);
+        st.guard = () -> {
+            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            return true;
+        };
+        try {
+            decor.getViewTreeObserver().addOnPreDrawListener(st.guard);
+        } catch (Throwable ignored) {
+            st.guard = null;
+            st.guardDecor = null;
+        }
+    }
+
+    private static void removeGuard(State st) {
+        if (st.guard != null && st.guardDecor != null) {
+            try {
+                st.guardDecor.getViewTreeObserver()
+                        .removeOnPreDrawListener(st.guard);
+            } catch (Throwable ignored) {}
+        }
+        st.guard = null;
+        st.guardDecor = null;
+        st.guardWindow = null;
+    }
+
+    /**
+     * 绘制前守卫:原生栏可见(Dock 正显示)才守,栏藏着是二级页
+     * 直接放行。只读比对,无差零写入;有差当帧纠正(绘制遍历前,
+     * 还没上屏,不闪)并计数记日志(首次+每20次,防刷屏)。
+     * 每 180 个绘制帧补一次全量 apply,宿主异步重建页面写回的
+     * pager 占位/新层靠它重新放/清。
+     */
+    private static void guardTick(View bar, ViewGroup decor, State st) {
+        if (STATES.get(bar) != st || !bar.isAttachedToWindow()) return;
+        if (bar.getVisibility() != View.VISIBLE) return;
+        if (st.shell != null && !st.shell.isShown()) return;
+        StringBuilder fix = null;
+        if (st.shell != null && st.shell.getAlpha() > 0.01f) {
+            fix = appendFix(fix, "外壳alpha=" + st.shell.getAlpha());
+            st.shell.setAlpha(0f);
+        }
+        if (st.bgImage != null && !imageCleared(st.bgImage)) {
+            fix = appendFix(fix, "indicator_bg图回来");
+            clearImage(st.bgImage, st);
+        }
+        for (ImageView shadow : st.shadows) {
+            if (!imageCleared(shadow)) {
+                fix = appendFix(fix, "阴影层图回来");
+                clearImage(shadow, st);
+            }
+        }
+        android.view.Window w = st.guardWindow;
+        if (w == null) { w = windowOf(decor); st.guardWindow = w; }
+        if (w != null) {
+            int nav = w.getNavigationBarColor();
+            int divider = android.os.Build.VERSION.SDK_INT >= 28
+                    ? w.getNavigationBarDividerColor() : 0;
+            boolean contrast = android.os.Build.VERSION.SDK_INT >= 29
+                    && w.isNavigationBarContrastEnforced();
+            if (nav != 0 || divider != 0 || contrast) {
+                fix = appendFix(fix, "导航栏色=0x"
+                        + Integer.toHexString(nav) + " 分隔线=0x"
+                        + Integer.toHexString(divider)
+                        + " 对比度保护=" + contrast);
+                UnifiedDock.reapplyTransparentNavExternal(bar);
+            }
+        }
+        if (++st.guardFrames >= 180) {
+            st.guardFrames = 0;
+            apply(bar, decor, st.pendingSelected, st, 1);
+            if (st.released > 0) {
+                fix = appendFix(fix, "全量补放占位" + st.released + "层");
+            }
+        }
+        if (fix != null) {
+            st.guardCorrections++;
+            if (st.guardCorrections == 1
+                    || st.guardCorrections % 20 == 0) {
+                Glass.log("闲鱼:底色守卫纠正第" + st.guardCorrections
+                        + "次 格=" + st.pendingSelected + " " + fix);
+            }
+        }
+    }
+
+    private static StringBuilder appendFix(StringBuilder sb, String s) {
+        if (sb == null) sb = new StringBuilder();
+        if (sb.length() > 0) sb.append(' ');
+        return sb.append(s);
+    }
+
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
@@ -177,7 +296,21 @@ public final class XianyuBaseColor {
     }
 
     private static void logTruth(View bar, int selected, State st) {
-        int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+        // 先只读量清前导航栏色再压再量清后:旧版先压完拿压后值
+        // 报透明,复查期间色带露过也报去净;且压透明在栏藏着/
+        // Holder 不活时返回 0,旧版把 0 一律当透明,没量到也报
+        // 透明(2026-12-30 审计)。量不到就报量不到、判定不通过。
+        android.view.Window win = windowOf(bar);
+        Integer navBefore = win == null ? null
+                : win.getNavigationBarColor();
+        UnifiedDock.reapplyTransparentNavExternal(bar);
+        Integer navAfter = win == null ? null
+                : win.getNavigationBarColor();
+        int nav = navAfter == null ? -1 : navAfter;
+        String navDesc = win == null ? "量不到(窗口解不出)"
+                : "清前0x" + Integer.toHexString(navBefore)
+                        + "→清后" + (nav == 0 ? "透明"
+                                : "0x" + Integer.toHexString(nav));
         // 同一份实测判露出底条和还在画的层，不再二次量
         // （ancestorWindowCleanExternal 会再量一遍，两次量之间
         // 宿主写回会让日志自相矛盾）；露出底条量不到/>2px
@@ -218,7 +351,7 @@ public final class XianyuBaseColor {
                                 + " vis=" + st.postWrapper.getVisibility())
                 + " 原生栏背景=" + (bar.getBackground() == null ? "已清" : "还在")
                 + " 原生栏alpha=" + bar.getAlpha()
-                + " 导航栏=" + (nav == 0 ? "透明" : "未透明(0x" + Integer.toHexString(nav) + ")")
+                + " 导航栏=" + navDesc
                 + " " + st.pagerDesc
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " " + truth;
@@ -240,6 +373,9 @@ public final class XianyuBaseColor {
                             + "没找到不算清" : "")
                     + (!pagerFound ? " 原因=id_pager没找到或已脱离，"
                             + "内容铺底没验到" : "")
+                    + (win == null ? " 原因=导航栏色量不到，没量到不算透明" : "")
+                    + (win != null && nav != 0
+                            ? " 原因=导航栏清后仍未透明" : "")
                     + (gap < 0 ? " 原因=露出底条量不到，没量到不算干净" : "")
                     + (gap > 2 ? " 原因=内容底未到屏底露出" + gap + "px" : ""));
         }

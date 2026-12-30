@@ -1,10 +1,19 @@
 package com.hoverbar.app.apps.pdd;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.Window;
 
 import com.hoverbar.app.Glass;
+import com.hoverbar.app.Hooks;
 import com.hoverbar.app.UnifiedDock;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 
 import java.util.Collections;
 import java.util.Map;
@@ -26,6 +35,32 @@ import java.util.WeakHashMap;
  * 还在画，不许报去净）；真切格才清已写登记重新复查。底色已
  * 去除的清法本身不动。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
+ *
+ * 首页上滑导航栏底色一直出现（山口 2026-12-30 20:17 真机
+ * 0.2.212，日志 hoverbar-log-1230-2018_7_3a43 实证）：上滑
+ * 宿主藏原生栏、首页格0不是收圆格，共用层 fullHideDock 后
+ * restoreNavOnly 无条件把保存的深色导航栏色写回去，且不看
+ * keepNavTransparentWhenBarHidden；共用层导航栏写回拦截钩的
+ * 是 Window 抽象方法、框架不让钩、异常被吞，从来没挂上
+ * （Muse 分类真机日志已实证 Cannot hook abstract methods）。
+ * 日志 20:18:13 首页导航栏色由 0xff1a1a1a 被重压透明，证明
+ * 深色确实在首页期间回来了。只改拼多多分类：本家照 Muse
+ * 已验证路子钩具体类 PhoneWindow 的导航栏色/分隔线色写入，
+ * 只拦登记的主窗口（decor 同一个）、栏还挂着、栏显示中或
+ * 选中格0 时的非透明写入，改透明并记住原色；门控关闭
+ * （栏藏着且选中格不是0）或拆除时把记住的原色写回一次，
+ * 补偿共用层记账被拦截污染（origNavColor 会存成透明）。
+ * 二级页是新 Activity 就是新窗口自动排除；同窗口从首页开、
+ * 栏藏着选中格仍0的二级页会被误拦，真机要验这一格。
+ * 钩子挂不上明说，退到 decor 预绘制守卫逐帧查色重压。
+ *
+ * 领券一直闪（山口同日 20:17，日志同上）：日志领券格2只
+ * 跑一轮复查、打架0次、停留约5秒无触发无写入，本家复查
+ * 逐帧抢写环在日志里不成立。还剩的逐帧环在共用层（玻璃
+ * 采样每16ms重画宿主条带、刷新探针、显隐同步无状态守卫），
+ * 拼多多分类内关不掉，要动共用层等山口点头。本家先断残余
+ * 口：同格停留复查总轮次封顶3轮、导航栏重压只首末帧、
+ * 实心图直取本家缓存+miss退避（PddIcons）。
  */
 public final class PddBaseColor {
     private PddBaseColor() {}
@@ -33,6 +68,8 @@ public final class PddBaseColor {
         int generation; int cleared; String note="";
         int lastSelected = -1; boolean running; long lastFinishMs;
         int triggers; int skips; int fights;
+        int roundsThisStay; long lastCapWarnMs;
+        final StringBuilder selectedSeq = new StringBuilder();
         /** 本轮复查开始时的累计打架数，本轮打架=fights-它。 */
         int fightsAtRoundStart;
         final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
@@ -43,24 +80,187 @@ public final class PddBaseColor {
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
+    // ---- 本家导航栏守卫（只拼多多，见类注释）----
+    private static WeakReference<View> guardBar;
+    private static WeakReference<ViewGroup> guardDecor;
+    private static WeakReference<Window> guardWindow;
+    private static volatile int guardSelected = -1;
+    private static volatile int rememberedNav;
+    private static volatile int rememberedDivider;
+    private static volatile boolean pendingRestore;
+    private static volatile int interceptCount;
+    private static volatile long lastInterceptLogMs;
+    private static volatile boolean navHookInstalled;
+    private static ViewTreeObserver.OnPreDrawListener preDrawGuard;
+    private static WeakReference<ViewGroup> preDrawDecor;
+
+    /** PddEntry.install 先调：钩具体类 PhoneWindow，挂不上明说。 */
+    public static void installNavGuard() {
+        if (navHookInstalled) return;
+        navHookInstalled = true;
+        hookPhoneWindow("setNavigationBarColor", true);
+        hookPhoneWindow("setNavigationBarDividerColor", false);
+    }
+
+    private static void hookPhoneWindow(String name, boolean isNav) {
+        try {
+            Class<?> phoneWindow = Class.forName(
+                    "com.android.internal.policy.PhoneWindow");
+            Method target = phoneWindow.getDeclaredMethod(name, int.class);
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                Object self = chain.getThisObject();
+                if (args.length > 0 && args[0] instanceof Integer
+                        && ((Integer) args[0]).intValue() != 0
+                        && self instanceof Window
+                        && guardOpen((Window) self)) {
+                    int color = ((Integer) args[0]).intValue();
+                    if (isNav) rememberedNav = color;
+                    else rememberedDivider = color;
+                    pendingRestore = true;
+                    guardWindow = new WeakReference<>((Window) self);
+                    int n = ++interceptCount;
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (n == 1 || now - lastInterceptLogMs > 5000L) {
+                        lastInterceptLogMs = now;
+                        View bar = guardBar == null ? null : guardBar.get();
+                        Glass.log("拼多多:导航栏守卫拦下写回 "
+                                + (isNav ? "导航栏色" : "分隔线色")
+                                + "=0x" + Integer.toHexString(color)
+                                + " 改透明 累计拦=" + n + "次 选中格="
+                                + guardSelected + " 原生栏="
+                                + (bar == null ? "无"
+                                        : bar.getVisibility() == View.VISIBLE
+                                                ? "显示" : "藏"));
+                    }
+                    args[0] = Integer.valueOf(0);
+                }
+                return chain.proceed(args);
+            });
+            Glass.log("拼多多:导航栏守卫已挂 PhoneWindow." + name);
+        } catch (Throwable t) {
+            Glass.warnOnce("pdd-nav-hook-" + name,
+                    "拼多多:导航栏守卫挂不上 PhoneWindow." + name + " " + t
+                            + " 改靠预绘制守卫逐帧查色重压");
+        }
+    }
+
+    /** 门控：登记主窗口、栏还挂着、栏显示中或选中格0（首页上滑藏栏）。 */
+    private static boolean guardOpen(Window w) {
+        ViewGroup decor = guardDecor == null ? null : guardDecor.get();
+        View bar = guardBar == null ? null : guardBar.get();
+        if (decor == null || bar == null || w == null) return false;
+        try {
+            if (w.getDecorView() != decor) return false;
+        } catch (Throwable t) {
+            return false;
+        }
+        if (!bar.isAttachedToWindow()) return false;
+        return bar.isShown() || guardSelected == 0;
+    }
+
+    private static Window windowOf(ViewGroup decor) {
+        Window w = guardWindow == null ? null : guardWindow.get();
+        if (w != null) return w;
+        Context ctx = decor == null ? null : decor.getContext();
+        while (ctx instanceof ContextWrapper && !(ctx instanceof Activity)) {
+            ctx = ((ContextWrapper) ctx).getBaseContext();
+        }
+        if (ctx instanceof Activity) {
+            w = ((Activity) ctx).getWindow();
+            if (w != null) guardWindow = new WeakReference<>(w);
+        }
+        return w;
+    }
+
+    /**
+     * 预绘制守卫：门控开着导航栏色还非透明（钩子没挂上/漏拦）
+     * 就重压；门控关了且有记住的原色待还、当前透明，就写回
+     * 一次补偿记账污染。只查色、只在有差时写，不逐帧抢。
+     */
+    private static void installPreDrawGuard(ViewGroup decor) {
+        ViewGroup old = preDrawDecor == null ? null : preDrawDecor.get();
+        if (old == decor && preDrawGuard != null) return;
+        if (old != null && preDrawGuard != null) {
+            try {
+                old.getViewTreeObserver()
+                        .removeOnPreDrawListener(preDrawGuard);
+            } catch (Throwable ignored) {}
+        }
+        preDrawGuard = () -> {
+            try {
+                Window w = windowOf(decor);
+                View bar = guardBar == null ? null : guardBar.get();
+                if (w == null || bar == null) return true;
+                if (guardOpen(w)) {
+                    if (w.getNavigationBarColor() != 0) {
+                        UnifiedDock.reapplyTransparentNavExternal(bar);
+                    }
+                } else if (pendingRestore
+                        && w.getNavigationBarColor() == 0
+                        && rememberedNav != 0) {
+                    w.setNavigationBarColor(rememberedNav);
+                    if (android.os.Build.VERSION.SDK_INT >= 28
+                            && rememberedDivider != 0) {
+                        w.setNavigationBarDividerColor(rememberedDivider);
+                    }
+                    pendingRestore = false;
+                    Glass.log("拼多多:导航栏守卫门控关闭 写回记住的原色=0x"
+                            + Integer.toHexString(rememberedNav)
+                            + " 选中格=" + guardSelected);
+                }
+            } catch (Throwable ignored) {}
+            return true;
+        };
+        preDrawDecor = new WeakReference<>(decor);
+        try {
+            decor.getViewTreeObserver().addOnPreDrawListener(preDrawGuard);
+        } catch (Throwable t) {
+            Glass.warnOnce("pdd-nav-predraw",
+                    "拼多多:导航栏预绘制守卫装不上 " + t);
+        }
+    }
+
     public static void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         if (bar == null || decor == null) return;
+        guardBar = new WeakReference<>(bar);
+        guardDecor = new WeakReference<>(decor);
+        guardSelected = selected;
+        installPreDrawGuard(decor);
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         synchronized (st) {
             st.triggers++;
+            if (st.selectedSeq.length() < 120) {
+                if (st.selectedSeq.length() > 0) st.selectedSeq.append('>');
+                st.selectedSeq.append(selected);
+            }
             boolean sameSelected = selected == st.lastSelected;
             long now = android.os.SystemClock.uptimeMillis();
             // 同选中格连环触发（领券页 setSelected 刷屏）不重启
-            // 60 帧复查：进行中让它跑完，刚结束 3 秒内直接跳过。
-            if (sameSelected && (st.running || now - st.lastFinishMs < 3000L)) {
+            // 60 帧复查：进行中让它跑完，刚结束 3 秒内直接跳过；
+            // 同格停留总轮次封顶 3 轮，选中格振荡/反复触发也
+            // 断环，超了跳过并警告带格号序列，下次日志能判。
+            if (sameSelected && (st.running || now - st.lastFinishMs < 3000L
+                    || st.roundsThisStay >= 3)) {
                 st.skips++;
+                if (st.roundsThisStay >= 3
+                        && now - st.lastCapWarnMs > 10000L) {
+                    st.lastCapWarnMs = now;
+                    Glass.warn("拼多多:底色复查同格轮次封顶 格=" + selected
+                            + " 本停留已跑=" + st.roundsThisStay
+                            + "轮 跳过累计=" + st.skips
+                            + "次 格号序列=" + st.selectedSeq);
+                }
                 return;
             }
             if (!sameSelected) {
                 // 真切格才清已写登记，新页的层重新清/拉一遍。
                 st.stretched.clear(); st.pressed.clear(); st.fightLogged.clear();
+                st.roundsThisStay = 0;
             }
+            st.roundsThisStay++;
             st.lastSelected = selected;
             st.running = true;
             // 打架判据只认本轮：以前轮次的累计次数是陈旧值，
@@ -73,6 +273,42 @@ public final class PddBaseColor {
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
         if (st != null) st.generation++;
+        // 先清守卫登记，共用层拆除还原的写入不被自己拦；记住的
+        // 原色在共用层还原之后写回（post 排队），补偿记账污染。
+        View registered = guardBar == null ? null : guardBar.get();
+        if (registered == bar) {
+            guardBar = null;
+            guardSelected = -1;
+            ViewGroup decor = guardDecor == null ? null : guardDecor.get();
+            if (decor != null && preDrawGuard != null) {
+                try {
+                    decor.getViewTreeObserver()
+                            .removeOnPreDrawListener(preDrawGuard);
+                } catch (Throwable ignored) {}
+            }
+            preDrawGuard = null;
+            preDrawDecor = null;
+            guardDecor = null;
+            if (pendingRestore && rememberedNav != 0) {
+                Window w = windowOf(decor);
+                int nav = rememberedNav;
+                int divider = rememberedDivider;
+                pendingRestore = false;
+                if (w != null && decor != null) {
+                    decor.post(() -> {
+                        try {
+                            w.setNavigationBarColor(nav);
+                            if (android.os.Build.VERSION.SDK_INT >= 28
+                                    && divider != 0) {
+                                w.setNavigationBarDividerColor(divider);
+                            }
+                            Glass.log("拼多多:导航栏守卫拆除 写回记住的原色=0x"
+                                    + Integer.toHexString(nav));
+                        } catch (Throwable ignored) {}
+                    });
+                }
+            }
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -102,7 +338,10 @@ public final class PddBaseColor {
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " 复查触发=" + st.triggers + "次 同格跳过=" + st.skips
-                + "次 宿主写回打架本轮=" + fightsThisRound
+                + " 本停留轮次=" + st.roundsThisStay
+                + " 格号序列=" + st.selectedSeq
+                + " 导航栏守卫累计拦=" + interceptCount + "次"
+                + " 宿主写回打架本轮=" + fightsThisRound
                 + "次 累计=" + st.fights + "次(只记不抢，本轮入判据)"
                 + " " + truth;
         // 本轮宿主写回过（分隔线 alpha/背景或主内容高度被改回）
@@ -226,6 +465,10 @@ public final class PddBaseColor {
                 }
             }
         }
-        UnifiedDock.reapplyTransparentNavExternal(bar);
+        // 导航栏重压只首末帧：逐帧重压和宿主写回抢同一属性
+        // 是领券闪的残余口；中间帧靠本家 PhoneWindow 守卫拦。
+        if (left >= 60 || left <= 1) {
+            UnifiedDock.reapplyTransparentNavExternal(bar);
+        }
     }
 }

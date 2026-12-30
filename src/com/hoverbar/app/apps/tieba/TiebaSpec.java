@@ -54,6 +54,11 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public Bitmap lineIconOverride(int index, int count, View cell) {
         return index == 2 ? null : TiebaIcons.normalIcon(index, cell);
     }
+    // 角标本家读法：MessageRedDotView 被藏+0尺寸，通用读法
+    // 读不到，读宿主 getTip().view.getRedNum() 真值。
+    @Override public Integer cellBadge(int index, View cell) {
+        return TiebaIcons.badge(index, cell);
+    }
     // 选中动图当帧直画动态 WebP/Lottie 层（山口 2026-12-29
     // 纠正贴吧也有动图）：点格播、拖动露落定末帧，统一口径。
     @Override public Bitmap animIcon(int index, View cell) {

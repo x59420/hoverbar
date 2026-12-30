@@ -57,9 +57,22 @@ public final class XhsSpec implements UnifiedDock.Spec {
         return XhsIcons.fillIcon(index, count, cell);
     }
     @Override public Bitmap animIcon(int index, View cell) {
-        int count = cell != null
-                && cell.getParent() instanceof ViewGroup
-                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
+        // TabBarView 直接子层 6 个含整宽背景 ImageView（官方包
+        // r/lts.xml），数格要排除整宽背景层，不然存图 5 格对
+        // 不上退通用取图（2026-12-30 日志警告实证）。
+        int count = -1;
+        if (cell != null && cell.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) cell.getParent();
+            count = 0;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View c = parent.getChildAt(i);
+                if (c == null || c.getVisibility() == View.GONE) continue;
+                if (parent.getWidth() > 0
+                        && c.getWidth() >= parent.getWidth() * 0.8f) continue;
+                count++;
+            }
+            if (count == 0) count = 5;
+        }
         return XhsIcons.fillIcon(index, count, cell);
     }
     @Override public String category() { return "视频"; }

@@ -24,7 +24,8 @@ import java.util.List;
  * 不手绘、不描摹改形。存图黑/currentColor 是旧渲染层着色
  * 口径，新 Dock 位图原色不动，所以线框按宿主深浅烘焙内容色
  * （深 0xFFEDEDED/浅 0xFF161616，同 IsoOverlay contentColor），
- * 选中品牌色原样烘焙，文字色跟图标主色走。显示框恒 24dp，
+ * 选中品牌色原样烘焙，文字色跟图标主色走。显示框普通格
+ * 24dp、中间发布格 40dp（见 DouyinSpec.iconDisplayDp），
  * 栅格 48dp 像素（显示 2 倍，同其它家取图口径）。格数对不上
  * 存图套数时返回空走通用取图并记警告，不拿错格图冒充。
  * 朋友格头像覆盖不在本文件，见 DouyinFriendAvatar。

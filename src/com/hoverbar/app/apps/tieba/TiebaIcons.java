@@ -497,6 +497,21 @@ public final class TiebaIcons {
                             + " 帧图=" + frame.getWidth() + "x"
                             + frame.getHeight()
                             + " 主色=" + hex(dominantInk(frame)));
+            // 弹跳幅度证据：scale/alpha/墨迹框记下来，证明
+            // 0.8 起点真抓到了、帧图与落定图同画布。原生
+            // 平时只有 0.8→1 弹跳（WebP 只在动态时段），
+            // 不放大、不冒充动图。
+            float sx = layer.getScaleX();
+            if (sx < 0.97f) {
+                Glass.logOnce("tieba-anim-scale-" + index + "-"
+                                + Math.round(sx * 20),
+                        "百度贴吧:动画弹跳帧 格" + index
+                                + " scale=" + sx
+                                + " alpha=" + layer.getAlpha()
+                                + " 墨迹框=" + inkBox(frame)
+                                + " 帧图=" + frame.getWidth()
+                                + "x" + frame.getHeight());
+            }
             return frame;
         } catch (Throwable t) {
             Glass.warnOnce("tieba-anim-err-" + index,
@@ -579,6 +594,103 @@ public final class TiebaIcons {
             layer.draw(canvas);
         }
         return bmp;
+    }
+
+    /**
+     * 角标本家读法（山口 2026-12-30 真机：消息格没识别到
+     * 角标）。日志实证：消息格具名角标层 MessageRedDotView
+     * 0x0、vis=4（INVISIBLE），通用读法只认可见层+尺寸>0，
+     * 数字不在 TextView 里、红点层又被藏，必然读无。官方包
+     * 23.0.1.0 反编译：角标 tip 挂格子字段 t 的 HashMap，
+     * 宿主自己读 getTip("msg").view.getRedNum() 拿数字，
+     * view 显隐/尺寸是宿主布局的事、不是数字真值。改法只
+     * 贴吧：反射字段 t 全部 tip，认 MessageRedDotView 调
+     * getRedNum，>0 喂数字；数字为空但层可见喂红点；认到
+     * 层但数字 0/层藏喂 0（不让通用读法误报）；字段读不到
+     * 退扫格内同名层；都没有返回 null 用通用读法。日志记
+     * tip 名/redNum/vis/尺寸，下次能坐实原生到底有没有数。
+     */
+    public static Integer badge(int index, View cell) {
+        if (cell == null || index == 2) return null;
+        try {
+            Object t = objectField(cell, "t");
+            if (t instanceof Map) {
+                Integer best = null;
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) t).entrySet()) {
+                    Object tip = e.getValue();
+                    if (tip == null) continue;
+                    Object v = objectFieldOf(tip, "view");
+                    if (!(v instanceof View)) continue;
+                    Integer r = redDotValue(index,
+                            String.valueOf(e.getKey()), (View) v);
+                    if (r != null && (best == null || r > best)) {
+                        best = r;
+                    }
+                }
+                if (best != null) return best;
+            }
+            // 字段 t 读不到/为空：扫格内同名层兜底。
+            View found = findRedDot(cell, 0);
+            if (found != null) {
+                return redDotValue(index, "格内扫层", found);
+            }
+        } catch (Throwable th) {
+            Glass.warnOnce("tieba-badge-err-" + index,
+                    "百度贴吧:角标本家读法 格" + index + " 异常 " + th);
+        }
+        return null;
+    }
+
+    private static Integer redDotValue(int index, String tipName,
+                                       View v) {
+        if (!v.getClass().getName().endsWith("MessageRedDotView")) {
+            return null;
+        }
+        String redNum = null;
+        try {
+            Object r = v.getClass().getMethod("getRedNum")
+                    .invoke(v);
+            redNum = r == null ? null : String.valueOf(r).trim();
+        } catch (Throwable ignored) {}
+        int num = 0;
+        if (redNum != null && !redNum.isEmpty()) {
+            try {
+                num = Integer.parseInt(
+                        redNum.replace("+", ""));
+                // 宿主 >99 显示 99+，喂 100 让 Dock 显示 99+。
+                if (redNum.contains("+") && num >= 99) num = 100;
+            } catch (Throwable ignored) {}
+        }
+        // 宿主藏着（vis!=0）就是原生没显示，redNum 非空也
+        // 不报，只记日志；可见时数字>红点（redNum 空或
+        // "..." 是纯红点形态）。
+        int result = v.getVisibility() != View.VISIBLE ? 0
+                : num > 0 ? num : -1;
+        Glass.logOnce("tieba-badge-" + index + "-" + tipName
+                        + "-" + redNum + "-" + v.getVisibility(),
+                "百度贴吧:角标本家读法 格" + index
+                        + " tip=" + tipName
+                        + " redNum=" + redNum
+                        + " vis=" + v.getVisibility()
+                        + " 尺寸=" + v.getWidth() + "x"
+                        + v.getHeight()
+                        + " 喂Dock=" + result);
+        return result;
+    }
+
+    private static View findRedDot(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v.getClass().getName().endsWith("MessageRedDotView")) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = findRedDot(g.getChildAt(i), depth + 1);
+                if (f != null) return f;
+            }
+        }
+        return null;
     }
 
     public static Bitmap selectedIcon(int index, View cell) {
@@ -685,6 +797,30 @@ public final class TiebaIcons {
             return out;
         } catch (Throwable t) {
             return src;
+        }
+    }
+
+    private static String inkBox(Bitmap bmp) {
+        if (bmp == null) return "无";
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    if (Color.alpha(px[y * w + x]) <= 32) continue;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            return maxX < 0 ? "空"
+                    : "[" + minX + "," + minY + "-" + maxX
+                    + "," + maxY + "]" + w + "x" + h;
+        } catch (Throwable t) {
+            return "量不到";
         }
     }
 

@@ -9,6 +9,8 @@ public final class PddEntry {
     private PddEntry() {}
 
     public static void install(String pkg, ClassLoader cl) {
+        // 本家导航栏守卫先装（首页上滑深色写回拦截，只拼多多）。
+        PddBaseColor.installNavGuard();
         UnifiedDock.install(pkg, cl, PddSpec.INSTANCE);
     }
 

@@ -27,46 +27,18 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * 丝目底色恢复老办法（山口 2026-12-26：压透明不行，用以前老办法）。
- *
- * 老办法证据：0.2.158 恢复记录——导航 inset/祖先链拉满到 decor、
- * container 下边距归零伸物理屏底、下内边距补原生栏高 55dp 保
- * 页面/首页卡片原生位置、背景只认实测来源延伸到 Dock 后面；
- * 再往前旧扫描时期 SimuChrome/SimuWindowChain 也是窗口链拉伸 +
- * container 铺底，背景只同步宿主整页纯色、取不到不刷猜测色
- * （0.2.40 日志：涂窗口底色 0xff100e1c 就是那条底色，不再涂）。
- * 0.2.165-0.2.171 压透明整套删除：不再压祖先链/decor/窗口背景，
- * 不再装窗口背景写回钩子。
- * 首页卡片原生位置靠下内边距补 55dp 保持，不单独抬卡片；
- * 不刷色冒充。其它宿主不动。
- *
- * 2026-12-27 23:58 日志+真机：格0首页 container底=页根底=
- * 2772、露出0px、页根下内边距55dp、container背景无、导航
- * 透明，复查报通过，山口真机底色未去除。真层：页根补的
- * 55dp 下内边距区（2593-2772）页根/container/祖先背景全无，
- * 只剩 DecorView/窗口背景 0xff100e1c 在画，内容停在原生栏
- * 上沿、Dock 后面是整条窗口色。旧 paveInner 拉伸页内层也
- * 到不了条带：父层下内边距 55dp 把子层布局底压在 2593。
- * 改法：页根内边距不动（布局/底贴控件原生位置不变，如
- * 直播页 Banner 贴底），只让页内最深滚动层负下边距伸进
- * 条带到屏底，下内边距补回原生栏高+原值、clip 打开，
- * 列表真像素从 Dock 后面过、滚动末端原生位置不变。
- * 复查判据改实测条带覆盖层，没层盖住条带就警告并写明
- * 条带由窗口背景画，不再拿页根底到屏底冒充去净。
- *
- * 2026-12-28 01:38 山口真机 0.2.200：底色已去除（生效
- * 代码就是上面这套：祖先链拉满 decor、container 伸屏底
- * 下内边距归零背景压透明、页根拉满下内边距补 55dp、页内
- * 最深整宽滚动层负下边距穿条带到屏底下内边距补原生栏高、
- * 导航栏压透明、底栏子树预登记压透明），但首页卡片位置
- * 不够高。旧扫描版实测（2026-12-19）：卡片底约 2490、
- * Dock 上沿 2473、目标 Dock 上方 4dp 约 2460，原生操作
- * 按钮露在 Dock 下方；旧办法卡片层下边距整层抬高（卡片
- * +锚底按钮一起上移、背景层不动铺满屏底）+卡片外按钮行
- * translationY 上移。现行铺底只保卡片原生位置、没抬，
- * 卡片底压进 Dock 带。本批只首页恢复这一件：实测闭环
- * 补卡片层底超出 Dock 上方 4dp 目标的那截下边距，搜索页
- * 不抬，切格/拆除还原，底色铺底口径不动。
+ * 丝目底色/采样（只本家，山口 2026-12-30 真机 0.2.212
+ * 确认「丝目也可以了」整家画勾，生效代码不要动坏）。
+ * 生效机制：底栏子树预登记压透明、导航栏压透明、祖先链
+ * 拉满 decor、container 伸屏底背景压透明、页根下内边距
+ * 补 55dp（我的页页根滚动层补 Dock 让开量 76dp）；页内
+ * 整条链逐层长到屏底让内容进 Dock 条带（父层忽略负边距
+ * 改定高、weight/bias 清理保顶边、贴底控件跳壳、首页
+ * 卡片层跳过），无滚动层页背景层/窗口背景作条带衬底；
+ * 非我的页只裁顶边防透顶栏/状态栏（横幅区 AppBar/
+ * Collapsing 不认浮顶栏），我的页顶栏原生不管；首页卡片
+ * 抬到 Dock 上沿上方 4dp。原值全记账，拆除全还原。
+ * 复查只在没去净/判定异常时警告，干净不记成功日志。
  */
 public final class SimuBaseColor {
     private SimuBaseColor() {}
@@ -88,7 +60,7 @@ public final class SimuBaseColor {
     private static final Map<View, int[]> PAD_SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
     // 滚动层祖先 clipChildren 原值：不关祖先 clip，伸进条带
-    // 的部分会被父层边界裁掉。值：[原clipChildren]。
+    // 的部分会被父层边界裁掉。值：[原clipChildren, 原clipToPadding]。
     private static final Map<View, int[]> CLIP_SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
     // 已让位滚动层的目标下边距：每帧只查差值，边距没被宿主
@@ -107,7 +79,7 @@ public final class SimuBaseColor {
     // 让位链长高记账：负边距推不动的层（父层忽略负边距，
     // 如 SwipeRefreshLayout 布局不看子层边距、顶锚定 wrap
     // 壳），lp.height 改实测高+短缺量一次定死，不逐帧重算
-    // 振荡。值：[原lp.height, 目标高]，拆除还原原值。
+    // 振荡。值：[原lp.height, 目标高, 定高时屏高]，拆除还原。
     private static final Map<View, int[]> HEIGHT_SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
     // 让位链负边距原值记账（本家直写，不走统一层 yield，
@@ -143,8 +115,8 @@ public final class SimuBaseColor {
     // 滚动层顶边裁剪原 clipBounds 记账（值可为 null=原无裁剪，
     // containsKey 区分没记过）：clipChildren/clipToPadding 全关
     // 是为让内容进 Dock 条带，但上下一起放行，滚动内容越过
-    // 滚动层顶边透到顶栏/状态栏（2026-12-30 山口真机）。改
-    // clipBounds 只裁顶边、底边放行一栏高，条带照进、顶不透。
+    // 滚动层顶边透到顶栏/状态栏。clipBounds 只裁顶边、
+    // 底边放行一栏高，条带照进、顶不透。
     private static final Map<View, Rect> CLIP_BOUNDS_SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, Rect>());
 
@@ -155,18 +127,16 @@ public final class SimuBaseColor {
         st.frames = 0;
         st.applyErrors = 0;
         st.applyError = "";
-        // 60 帧约半秒就停：其它页异步加载/重排在半秒后把边距
-        // 内边距写回，底色回来；「我的」页静态所以只有它去净
-        // （2026-12-27 山口真机）。延长到 300 帧盖住异步落定，
-        // apply 每帧只做差值检查、无变化不写不记日志。
+        // 复查 300 帧盖住异步加载/重排写回；apply 每帧只做
+        // 差值检查、无变化不写。
         recheck(bar, decor, selected, st, ++st.generation, 300);
     }
 
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
         if (st != null) st.generation++;
-        // 还原滚动层下内边距/clip 与祖先 clip（负下边距由
-        // 统一层 marginSaved 还原）。
+        // 还原滚动层下内边距/clip、祖先 clip 与本家记账的
+        // 负下边距/高/weight/bias/背景/clipBounds。
         synchronized (PAD_SAVED) {
             for (Map.Entry<View, int[]> e
                     : new ArrayList<>(PAD_SAVED.entrySet())) {
@@ -388,16 +358,10 @@ public final class SimuBaseColor {
                     continue;
                 }
                 // AppBarLayout/CollapsingToolbarLayout 是可折叠
-                // 内容区（直播页横幅区），不是浮顶栏：上下滑动
-                // 时它折叠/展开、顶边上移穿过状态栏底，旧版
-                // 把它误认成顶栏，内容顶界被抬到它底边，祖先
-                // 裁剪线跟着下移，顶栏下面就带出一大块深色
-                // 空区（2026-12-30 山口真机直播页截图+纠正：
-                // 横幅没问题，是偶发、上下滑动时带出来一块，
-                // 空区约 44dp）。横幅本身不动，只是不许它
-                // 抬高裁剪界。
-                // 沿超类链认，宿主自定义子类也排除，不只认
-                // 原类名后缀。
+                // 内容区（直播页横幅区），不是浮顶栏：滑动折叠
+                // 时顶边上移穿过状态栏底，误认会把内容顶界抬
+                // 到它底边、顶栏下带出一块空区。横幅本身不动，
+                // 只不许它抬高裁剪界；沿超类链认，子类也排除。
                 boolean collapsible = false;
                 for (Class<?> c = sib.getClass(); c != null;
                         c = c.getSuperclass()) {
@@ -468,18 +432,11 @@ public final class SimuBaseColor {
                                 - bottomInDecor(cur, decor)));
                 clipped++;
             } else {
-                // 祖先顶边已在内容顶界以下（直播页 Coordinator
-                // 顶边正贴排行榜顶栏底边就是这档）：也要裁回
-                // 自身顶边。unclipAncestors 为让内容进 Dock
-                // 条带把祖先 clipChildren 关了，只关不裁的话
-                // 上下滑动折叠横幅区时，横幅/列表会越过壳层
-                // 顶边画到顶栏上；旧版这档只在早先套过裁剪
-                // 时才更新，顶界瞬时抬高套上的裁剪在顶界
-                // 回落后永久留着、顶栏下面那块不自愈（同上
-                // 截图，复查窗 300 帧后更没人更新）。原
-                // clipChildren 开着的层裁回自身顶边（原生
-                // 效果，底边放行不变）；原本就关的还原原
-                // clipBounds 保原生探出，不新加裁剪。
+                // 祖先顶边已在内容顶界以下也要裁回自身顶边：
+                // unclipAncestors 关了祖先 clipChildren，只关
+                // 不裁滑动时内容会越壳顶画到顶栏上，顶界回落
+                // 旧裁剪也不自愈。原 clipChildren 开着的裁回
+                // 自身顶边，原本就关的还原原 clipBounds。
                 int[] clipOrig = CLIP_SAVED.get(cur);
                 if (clipOrig == null || clipOrig[0] != 0) {
                     clipTopOnly(cur, 0,
@@ -560,8 +517,7 @@ public final class SimuBaseColor {
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
         apply(bar, decor, selected, st);
-        // 60 帧先记一遍复查：23:58 日志快速切完五格只有首页
-        // 等到 300 帧复查，其它页没证据。300 帧再记终判。
+        // 60 帧先判一遍，300 帧终判；没去净才警告。
         if (st.frames == 60) logTruth(bar, decor, selected, st);
         if (left <= 1) { logTruth(bar, decor, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
@@ -571,13 +527,11 @@ public final class SimuBaseColor {
         st.frames++;
         try {
             // 预登记整棵底栏子树：切格后宿主才写上的底色同帧吞。
-            // 旧版写在 logTruth 里 frames==1 才登记，但 logTruth
-            // 是 60 帧后才调、frames 早不是 1，登记从没发生过。
             if (st.frames == 1) registerBarTree(bar, bar, new int[]{200});
             if (st.frames == 1 || st.frames % 30 == 0) {
                 UnifiedDock.reapplyTransparentNavExternal(bar);
             }
-            // 旧窗口链：祖先（含 rootView）拉满到 decor。
+            // 祖先链（含 rootView）拉满到 decor。
             Object cur = bar.getParent();
             int hops = 0;
             while (cur instanceof View && hops++ < 8) {
@@ -590,12 +544,9 @@ public final class SimuBaseColor {
             if (container != null) {
                 float density = bar.getResources().getDisplayMetrics().density;
                 int barH = (int) (55 * density);
-                // 截图纠正（23:44 直播页）：container 伸屏底+刷主题色
-                // 只是把 2594 以下整条刷成 #303030，条还在，复查假话。
-                // 真层是页根底 2594/2772 露出 178px。改内容本身铺屏底：
-                // container 下内边距归零，页根拉满 container，下内边距
-                // 补 55dp 只保页内滚动末端/卡片原生位置，内容从 Dock
-                // 后面过去；container 背景压透明，不再刷猜测/主题色。
+                // 内容本身铺屏底，不刷色冒充：container 下内边距
+                // 归零、背景压透明，页根下内边距补 55dp 保页内
+                // 滚动末端/卡片原生位置，内容从 Dock 后面过去。
                 UnifiedDock.stretchToParentBottomExternal(bar, container);
                 UnifiedDock.paveContentWithPaddingExternal(bar, container, 0, 0);
                 if (container.getBackground() != null) {
@@ -618,13 +569,9 @@ public final class SimuBaseColor {
                                 < bottomInDecor(container, decor) - 2) {
                             UnifiedDock.stretchToParentBottomExternal(bar, page);
                         }
-                        // 我的页页根就是 ScrollView：下内边距只补
-                        // 原生栏高 55dp 时滚动末端内容底停屏底
-                        // 上方 55dp，Dock 高 64+离底 8=72dp，
-                        // 最下面一截被 Dock 挡住（2026-12-30
-                        // 山口真机）。页根滚动层补 Dock 让开量
-                        // 76dp（72+间隔 4），末项停 Dock 上方；
-                        // 其它页页根内边距只保布局原生照补 55。
+                        // 我的页页根滚动层补 Dock 让开量 76dp
+                        // （Dock 64+离底 8+间隔 4），末项停 Dock
+                        // 上方；其它页页根内边距补原生栏高 55dp。
                         if (isPageScroller(page)
                                 && page instanceof ViewGroup
                                 && !CLIP_SAVED.containsKey(page)) {
@@ -637,23 +584,15 @@ public final class SimuBaseColor {
                         int pagePad = isPageScroller(page)
                                 ? (int) (76 * density) : barH;
                         UnifiedDock.paveContentWithPaddingExternal(bar, page, pagePad, 0);
-                        // 页根下内边距 55dp 保布局原生，但条带
-                        // （2593-2772）没人画、露窗口色 0xff100e1c
-                        // （23:58 真机底色未去除真层）。页根是滚动
-                        // 层本身（我的 ScrollView）时 clipToPadding
-                        // 已关、内容能进条带；否则让页内最深滚动
-                        // 层负下边距伸到屏底。贴底孪生纯色带压
-                        // 透明；卡片矮/不整宽不碰。
+                        // 页根下内边距保布局原生，条带靠页内滚动层
+                        // 整条链长到屏底填真内容（页根是滚动层走
+                        // yieldPageScroller）；贴底孪生纯色带压透明。
                         if (page != visiblePage(container)) {
                             // 预加载/转场旧页只铺底不让位，诊断
                             // 不被旧页覆盖。
                         } else if (!isScrollable(page)) {
-                            // 所有界面顶栏都会透过状态栏
-                            // （2026-12-30 山口补充），我的界面
-                            // 顶栏原生不用管：非我的页页根也
-                            // 只裁顶边，首页卡片页没有滚动层
-                            // 时内容溢出页顶同样裁住；底边
-                            // 放行一栏高照进 Dock 条带。
+                            // 非我的页页根只裁顶边防透顶栏/状态栏，
+                            // 我的页顶栏原生不管；底边放行照进条带。
                             if (selected != 4) {
                                 clipTopOnly(page, 0, barH);
                             }
@@ -661,15 +600,13 @@ public final class SimuBaseColor {
                             yieldInnerScrollable(bar, decor, container,
                                     page, barH, st.frames);
                         } else {
-                            // 页根就是滚动层（我的 ScrollView）：旧版
-                            // 直接跳过让位，内容子层底不到屏底或
-                            // clipToPadding 被宿主写回时条带没内容。
+                            // 页根就是滚动层（我的 ScrollView）也要让位。
                             yieldPageScroller(decor, page, barH, selected);
                         }
                     }
                 }
             }
-            // 首页卡片位置不够高（01:38）：只首页抬卡片层，
+            // 只首页抬卡片层，
             // 其它格还原卡片/按钮记账，底色铺底不动。
             if (selected == 0 && container != null) {
                 liftHomeCard(bar, decor, container);
@@ -689,7 +626,7 @@ public final class SimuBaseColor {
      * 带、带可见文字的最小层（背景层无字不认、真滚动层内
      * 列表项不认），下边距实测闭环补到卡片底停 Dock 上沿
      * 上方 4dp；卡片外底部按钮行 translationY 同步上移。
-     * 搜索页（顶部输入框）不抬。认不到只记日志不猜。
+     * 搜索页（顶部输入框）不抬。认不到不猜。
      */
     private static void liftHomeCard(View bar, ViewGroup decor,
             View container) {
@@ -927,7 +864,7 @@ public final class SimuBaseColor {
         }
     }
 
-    /** 卡片外底部按钮行上移到目标底（旧办法，translationY）。 */
+    /** 卡片外底部按钮行 translationY 上移到目标底。 */
     private static String liftBottomButtons(View page, View card,
             ViewGroup decor, int target, float density) {
         List<View> rows = new ArrayList<>();
@@ -1000,24 +937,11 @@ public final class SimuBaseColor {
      * 栏高+原值），页内贴底控件不被顶走。祖先 clipChildren
      * 关掉防裁剪，原值记账拆除还原。贴底整宽矮纯色无字层是
      * 底色孪生带，压透明（collectScrollable 内）。
-     *
-     * 2026-12-30 山口真机 0.2.210：四界面采样还是不行、只有
-     * 直播正常。上一批放宽认法没用，根因不在认不到：旧版只
-     * 让最深滚动层负下边距、祖先只关 clip。父层是
-     * SwipeRefreshLayout 时布局根本不看子层边距（动态
-     * RelativeLayout>SwipeRefresh wrap>Recycler wrap、直播
-     * Coordinator>SwipeRefresh>Recycler 都是这套，官方包布局
-     * 实测），负边距写上层底纹丝不动；lp.height 是
-     * match_parent/wrap 的层旧版只记警告不补高。直播看着
-     * 正常是封面图彩色、内容底压到 Dock 上半截加模糊，
-     * 不是条带真有内容。首页没有滚动层（卡片页）、我的
-     * 页根就是 ScrollView，旧版两处都没人让位。
-     * 改法：整条链每层先负边距试一帧，底还短就 lp.height
-     * 改实测高+短缺量定死（match_parent/wrap/固定高都补，
-     * weight 清零、Constraint bias 归零保顶边不动），
-     * 外层先长、内层 match_parent 随外层长，不双补。
-     * 没有滚动层的页找整页背景层（整宽、近整高、无字、
-     * 带背景/图片）同法长到屏底，卡片层本身不长。
+     * 整条链每层先负边距试一帧，底还短（父层忽略边距，
+     * 如 SwipeRefreshLayout）就 lp.height 改实测高+短缺量
+     * 定死，weight 清零、Constraint bias 归零保顶边，
+     * 外层先长、内层 match_parent 随外层长不双补。没有
+     * 滚动层的页找整页背景层同法长到屏底，卡片层不长。
      */
     private static void yieldInnerScrollable(View bar, ViewGroup decor,
             View container, View page, int barH, int frames) {
@@ -1041,9 +965,7 @@ public final class SimuBaseColor {
                 lastYieldDiag = "无滚动层无背景层 页=" + nameOf(page)
                         + " 页背景=" + bgDesc(page);
             }
-            // 首页这类无滚动层页也要顶裁：上一版只裁滚动层，
-            // 卡片/背景直属层越顶没人管（山口 02:11 补充所有
-            // 界面顶栏都透状态栏）。
+            // 无滚动层页也要顶裁，卡片/背景直属层不越顶。
             clipPageContentTop(decor, page, barH);
             return;
         }
@@ -1078,7 +1000,7 @@ public final class SimuBaseColor {
             // 顶栏/状态栏。只裁滚动层自身顶边不够：动态页
             // 列表整高顶边就在状态栏区、顶栏浮在列表上，壳层
             // 子层也能越顶。整条链裁到状态栏/顶栏底边，底边
-            // 放行照进 Dock 条带（山口 02:11 所有界面都透）。
+            // 放行照进 Dock 条带。
             clipChainTop(decor, page, v, barH, true);
             growChain(decor, page, v, barH, true);
         }
@@ -1421,10 +1343,8 @@ public final class SimuBaseColor {
             if (g.getClipToPadding()) g.setClipToPadding(false);
             if (g.getClipChildren()) g.setClipChildren(false);
             if (selected == 4) {
-                // 我的界面顶栏不用管、原生就行（2026-12-30 山口
-                // 补充）：不套顶裁，本进程早先套过的还原原
-                // clipBounds。底边放行照进条带、下内边距补
-                // Dock 让开量 76dp 不变。
+                // 我的页顶栏原生不管：不套顶裁，早先套过的
+                // 还原原 clipBounds；底边放行、让开量不变。
                 restoreClipBounds(page);
                 lastTopDiag = "我的页顶栏原生不管 格=4";
             } else {
@@ -1558,16 +1478,8 @@ public final class SimuBaseColor {
             if (c == null || c.getVisibility() != View.VISIBLE) continue;
             int bottom = bottomInDecor(c, decor);
             int top = bottom - c.getHeight();
-            // 滚动层候选：近整宽、够高、底边贴条带上沿（页根
-            // 内边距区上沿），顶在多高不论，大页眉的页也认得到。
-            // 旧判据宽要 95%、高要屏高 35%，且非整页层不往里
-            // 递归：页眉占掉上半、列表只剩三成高，或外层壳带
-            // 边距不到 95% 宽的页，滚动层认不到、没人让位，
-            // 内容停在原生栏上沿，Dock 条带只剩窗口纯色，
-            // 玻璃采样采到的就是整条纯色（直播页内容天生铺满
-            // 屏底，所以只有直播 tab 采样正常）。
-            // 结构认法：SwipeRefreshLayout 的真滚动子层不看
-            // 几何门，边距大/高度矮的列表也认得到。
+            // 滚动层候选：近整宽、够高、底边贴条带上沿，顶在
+            // 多高不论；SwipeRefreshLayout 真滚动子层不看几何门。
             if (c.getClass().getName().endsWith("SwipeRefreshLayout")
                     && c instanceof ViewGroup) {
                 ViewGroup sg = (ViewGroup) c;
@@ -1705,10 +1617,8 @@ public final class SimuBaseColor {
         while (!stack.isEmpty() && budget-- > 0) {
             View v = stack.remove(stack.size() - 1);
             if (v == null || v.getVisibility() != View.VISIBLE) continue;
-            // 宽门与滚动层候选一致 90%：90-95% 宽的已让位层
-            // 旧版报无覆盖假警告。几何到屏底不等于条带里有
-            // 像素：背景不透明，或层内有子层底进条带，才算
-            // 真覆盖；列表项没填满条带时不报去净。
+            // 几何到屏底不等于条带里有像素：背景不透明，或
+            // 层内有子层底进条带，才算真覆盖。
             if (v.getWidth() >= container.getWidth() * 0.85f
                     && bottomInDecor(v, decor) >= screenH - 2
                     && bottomInDecor(v, decor) - v.getHeight()
@@ -1897,56 +1807,55 @@ public final class SimuBaseColor {
             // 其它页补原生栏高 55dp，判据按页型分开不假警告。
             int wantPadDp = isPageScroller(pageRoot) ? 76 : 55;
             boolean padOk = Math.abs(pad - (int) (wantPadDp * density)) <= 2;
-            // container 背景透明 drawable/透明纯色不画，不报没去净；
-            // 旧判据只认 drawableColor==0，透明背景也假警告。
+            // container 背景透明不画，不报没去净。
             boolean fillPainted = container != null
                     && bgTransparent(container);
-            // 真层复查（23:58 假通过根因）：页根底到屏底不算
-            // 去净，页根 55dp 下内边距区没层画就是窗口背景
-            // 0xff100e1c 整条。实测条带覆盖层：滚动层或带
-            // 不透明背景的整宽层底到屏底才算内容进了条带。
+            // 页根底到屏底不算去净：实测条带覆盖层，滚动层或
+            // 带不透明背景的整宽层底到屏底才算内容进了条带。
             int barH = (int) (55 * density);
             View cover = container == null ? null
                     : stripCoverLayer(container, pageRoot, decor, barH);
-            String coverDesc = cover == null
-                    ? "无(条带由DecorView/窗口背景画)"
-                    : nameOf(cover) + " 底=" + bottomInDecor(cover, decor)
-                            + "/" + screenH
-                            + " 背景=" + bgDesc(cover)
-                            + " 下内边距=" + cover.getPaddingBottom() + "px"
-                            + " 滚动=" + isScrollable(cover);
-            String label = cellLabel(bar, selected);
-            String detail = "格=" + selected + " 标签=" + (label.isEmpty() ? "?" : label)
-                    + " 办法=老铺底"
-                    + " container底=" + containerBottom + "/" + screenH
-                    + " 页根底=" + pageBottom + "/" + screenH
-                    + " 露出底条=" + exposed + "px"
-                    + " 下边距=" + Math.round(margin / density) + "dp"
-                    + " 页根下内边距=" + Math.round(pad / density)
-                            + "dp(应补" + wantPadDp + ")"
-                    + " container下内边距=" + (container == null ? -1
-                            : Math.round(container.getPaddingBottom() / density)) + "dp"
-                    + " container背景实测=" + bgDesc(container)
-                    + " container背景透明=" + fillPainted
-                    + " 导航栏=" + ((nav >>> 24) == 0 ? "透明" : "未透明")
-                    + " 复查帧=" + st.frames
-                    + (st.applyErrors == 0 ? ""
-                            : " 复查动作异常=" + st.applyErrors + "次末次="
-                                    + st.applyError)
-                    + " 条带覆盖层=" + coverDesc
-                    + " 让位链=" + lastYieldDiag
-                    + " 顶裁=" + lastTopDiag
-                    + (selected == 0
-                            ? " 首页卡片=" + lastHomeCardDiag : "")
-                    + " 页内层=" + pageLayersDump(container, pageRoot, decor)
-                    + " container子层=" + childLayers(container, decor)
-                    + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
-            if (paved && exposed <= 2 && padOk && margin == 0 && fillPainted
-                    && cover != null
-                    && (nav >>> 24) == 0) {
-                Glass.log("丝目:底色复查实测(老铺底) " + detail);
-            } else {
+            boolean clean = paved && exposed <= 2 && padOk && margin == 0
+                    && fillPainted && cover != null && (nav >>> 24) == 0;
+            if (!clean) {
+                String coverDesc = cover == null
+                        ? "无(条带由DecorView/窗口背景画)"
+                        : nameOf(cover) + " 底=" + bottomInDecor(cover, decor)
+                                + "/" + screenH
+                                + " 背景=" + bgDesc(cover)
+                                + " 下内边距=" + cover.getPaddingBottom() + "px"
+                                + " 滚动=" + isScrollable(cover);
+                String label = cellLabel(bar, selected);
+                String detail = "格=" + selected + " 标签=" + (label.isEmpty() ? "?" : label)
+                        + " 办法=老铺底"
+                        + " container底=" + containerBottom + "/" + screenH
+                        + " 页根底=" + pageBottom + "/" + screenH
+                        + " 露出底条=" + exposed + "px"
+                        + " 下边距=" + Math.round(margin / density) + "dp"
+                        + " 页根下内边距=" + Math.round(pad / density)
+                                + "dp(应补" + wantPadDp + ")"
+                        + " container下内边距=" + (container == null ? -1
+                                : Math.round(container.getPaddingBottom() / density)) + "dp"
+                        + " container背景实测=" + bgDesc(container)
+                        + " container背景透明=" + fillPainted
+                        + " 导航栏=" + ((nav >>> 24) == 0 ? "透明" : "未透明")
+                        + " 复查帧=" + st.frames
+                        + (st.applyErrors == 0 ? ""
+                                : " 复查动作异常=" + st.applyErrors + "次末次="
+                                        + st.applyError)
+                        + " 条带覆盖层=" + coverDesc
+                        + " 让位链=" + lastYieldDiag
+                        + " 顶裁=" + lastTopDiag
+                        + (selected == 0
+                                ? " 首页卡片=" + lastHomeCardDiag : "")
+                        + " 页内层=" + pageLayersDump(container, pageRoot, decor)
+                        + " container子层=" + childLayers(container, decor)
+                        + " " + UnifiedDock.ancestorWindowTruthExternal(bar);
                 Glass.warn("丝目:底色复查没去净(老铺底) " + detail);
+            } else if (st.applyErrors != 0) {
+                Glass.warn("丝目:底色复查动作异常 格=" + selected
+                        + " 异常=" + st.applyErrors + "次末次="
+                        + st.applyError + " 条带判定干净");
             }
         } catch (Throwable t) {
             Glass.warn("丝目:底色复查判定异常 格=" + selected

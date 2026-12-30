@@ -158,7 +158,8 @@ public final class QqIcons {
                             .UI_MODE_NIGHT_YES ? 1 : 0;
             String json = stringField(icon, fill ? "o" : "p");
             String key = json + "|" + dark + "|"
-                    + icon.getWidth() + "x" + icon.getHeight();
+                    + icon.getWidth() + "x" + icon.getHeight()
+                    + "|c69";
             Bitmap[] cacheBmp = fill ? FILL_CACHE : LINE_CACHE;
             String[] cacheKey = fill ? FILL_KEY : LINE_KEY;
             synchronized (QqIcons.class) {
@@ -253,7 +254,7 @@ public final class QqIcons {
                                     + "px")
                     + " 墨迹框=" + inkBox(shot)
                     + " 基线墨迹框=" + inkBox(baseline)
-                    + " 显示框=29dp总高46dp中心裁76%";
+                    + " 显示框=29dp总高46dp中心裁69%";
             // 翻的是反态却和基线同图=翻状态没换图，没学到；
             // 已在目标态时同图是落定图本身，照收。
             boolean flippedFromOpposite = fill != oldPressed;
@@ -311,11 +312,15 @@ public final class QqIcons {
         // default_night.zip 四格实测 36-38），整层塞 29dp
         // 框字形只有约 18dp、和文字一样高（山口
         // 2026-12-28 01:40 真机截图：大小和位置不对）。
-        // 裁中心 76% 区：字形占框约 84%、29dp 框里约
-        // 24dp，居中；两态/动画帧同一固定裁区，动画
-        // 缩放比例保留、不逐帧按墨迹裁（那会把动画
-        // 缩放裁没）。
-        int crop = Math.max(1, Math.round(side * 0.76f));
+        // 裁中心 69% 区：字形占框约 91%、29dp 框里约
+        // 26.5dp，居中。76% 裁区字形只有约 24dp、和
+        // 文字之间空约 4.3dp，山口 2026-12-30 20:11
+        // 真机报图标太小、文字位置不对；69% 后字形底
+        // 到文字顶空约 2.7dp（标准 24dp 框约 2dp）。
+        // 两态/动画帧同一固定裁区，动画缩放比例保留、
+        // 不逐帧按墨迹裁（那会把动画缩放裁没）；69%
+        // 仍留动画放大 8% 的余量（字形 63%×1.08≈68%）。
+        int crop = Math.max(1, Math.round(side * 0.69f));
         Bitmap square = Bitmap.createBitmap(full,
                 (w - crop) / 2, (h - crop) / 2, crop, crop);
         if (square != full) full.recycle();

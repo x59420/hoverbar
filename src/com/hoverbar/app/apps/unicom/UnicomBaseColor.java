@@ -12,15 +12,28 @@ import java.util.WeakHashMap;
 
 /**
  * 中国联通底色：原生栏近祖先层压透明，导航栏压透明，
- * 内容层 tabcontent 铺到屏底。
+ * 内容层 realtabcontent 铺到屏底。
  * 山口 2026-12-30：底色未去除。根因：旧版只压祖先
  * 2 层+导航，内容停在原生栏上沿（栏 @2559 高 213
  * 屏高 2772），Dock 条带那截露出的是整屏祖先/窗口
  * 白底；复查判定还把整屏祖先算「不是底条」报干净，
- * 画面底色还在、日志说没事。改法：认 tabcontent
- * 负下边距伸到屏底、下内边距补同量保末项原生位，
- * 判定量 tabcontent 底到屏底差，
+ * 画面底色还在、日志说没事。改法：认 realtabcontent
+ * 铺到屏底，判定量它底到屏底差，
  * 没认到/没铺满如实警告不报通过。
+ * 山口 2026-12-30 真机 0.2.212：联通打开卡在启动
+ * 封面。根因：上一批认错层——main_layout 里
+ * android.R.id.tabcontent 是宽高 0dp 的占位层，真
+ * 内容容器是 id=realtabcontent（高 0 weight1）。
+ * 占位层底边在屏顶附近，gap 算成近整屏高，给它写
+ * 负下边距约-屏高+下内边距约屏高，weight 分配把
+ * realtabcontent 撑到约两倍屏高，页面/封面底截和
+ * 跳过控件被顶出屏外，画面卡在封面。改法：只认
+ * realtabcontent；认到的层高不足屏高四成或 gap
+ * 超过两倍栏高一律不写边距/内边距、如实警告，
+ * 占位层这类误认再也写不坏布局；50dp 空垫归零
+ * 当轮不写边距，等下一帧布局后量真 gap（空垫
+ * 归零 weight 容器自己填到屏底，gap 应归零），
+ * 还差一截才负边距伸+下内边距补同量。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
@@ -146,21 +159,36 @@ public final class UnicomBaseColor {
         paveContent(bar, decor, st);
     }
 
-    /** 内容铺屏底：认 tabcontent 伸到屏底，量底差记判定。 */
+    /** 内容铺屏底：认 realtabcontent 伸到屏底，量底差记判定。 */
     private static void paveContent(View bar, ViewGroup decor,
             State st) {
         View content = findTabContent(bar);
         int screenH = decor.getHeight();
         if (content == null || screenH <= 0) {
             st.paveGap = -1;
-            st.paveNote = "铺底=没认到tabcontent 父链=" + chain(bar)
+            st.paveNote = "铺底=没认到realtabcontent 父链=" + chain(bar)
                     + " 祖先子层=" + ancestorChildren(bar);
             return;
         }
+        // 误认防护：真容器高应占屏高大半。0dp 占位层
+        // （android.R.id.tabcontent）这类层认到也不写，
+        // 写了负边距/内边距会把 weight 容器撑爆布局。
+        if (content.getHeight() < screenH * 0.4f
+                || content.getWidth() < decor.getWidth() * 0.8f) {
+            st.paveGap = -1;
+            st.paveNote = "铺底=认到的层尺寸不像真容器不写"
+                    + " 层=" + simple(content) + "#"
+                    + idName(content) + " " + content.getWidth()
+                    + "x" + content.getHeight() + "/" + screenH;
+            return;
+        }
         // 内容 LinearLayout 底部 50dp 空白垫（官方包
-        // main_layout 实测）把 tabcontent 顶在栏上沿：
-        // 空垫高度归零，weight 的 tabcontent 自己填到
-        // 屏底，原高记账拆除还原。
+        // main_layout 实测）把 realtabcontent 顶在栏
+        // 上沿：空垫高度归零，weight 的 realtabcontent
+        // 自己填到屏底，原高记账拆除还原。归零当轮
+        // 量的是布局前旧底，不写边距，等下一帧复查
+        // 量真 gap，免得空垫和负边距双补撑过屏底。
+        boolean spacerChanged = false;
         Object cp = content.getParent();
         if (cp instanceof ViewGroup) {
             ViewGroup parent = (ViewGroup) cp;
@@ -186,6 +214,7 @@ public final class UnicomBaseColor {
                     if (slp != null && slp.height != 0) {
                         slp.height = 0;
                         sib.setLayoutParams(slp);
+                        spacerChanged = true;
                     }
                 }
             }
@@ -196,7 +225,16 @@ public final class UnicomBaseColor {
         decor.getLocationInWindow(dloc);
         int bottom = loc[1] - dloc[1] + content.getHeight();
         int gap = screenH - bottom;
-        if (gap > 2) {
+        // gap 异常大说明认错层或布局没稳，绝不按它写
+        // 边距/内边距（上一批整屏 gap 写坏布局卡封面）。
+        if (gap > barH(bar) * 2) {
+            st.paveGap = -1;
+            st.paveNote = "铺底=gap异常不写 层=" + simple(content)
+                    + "#" + idName(content) + " 底=" + bottom
+                    + "/" + screenH + " gap=" + gap + "px";
+            return;
+        }
+        if (gap > 2 && !spacerChanged) {
             ViewGroup.LayoutParams lp = content.getLayoutParams();
             if (lp instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams mlp =
@@ -231,13 +269,14 @@ public final class UnicomBaseColor {
         // 写后当帧量的是布局前旧底，判定用目标差：
         // 已写负边距的下一帧复查量到真底再判。
         st.paveGap = Math.max(0, gap);
-        st.paveNote = "铺底=tabcontent底=" + bottom + "/"
+        st.paveNote = "铺底=realtabcontent底=" + bottom + "/"
                 + screenH + " 露出底条=" + st.paveGap + "px"
-                + (gap > 2 ? " 已负下边距伸屏底下内边距补同量"
+                + (spacerChanged ? " 空垫刚归零等布局后量"
+                        : gap > 2 ? " 已负下边距伸屏底下内边距补同量"
                         : "");
     }
 
-    /** 祖先链子树里认 id=tabcontent（不进原生栏子树）。 */
+    /** 祖先链子树里认 id=realtabcontent（真容器，tabcontent 是 0dp 占位不认）（不进原生栏子树）。 */
     private static View findTabContent(View bar) {
         View cur = bar;
         for (int level = 0; level < 5; level++) {
@@ -256,7 +295,7 @@ public final class UnicomBaseColor {
         for (int i = 0; i < g.getChildCount(); i++) {
             View c = g.getChildAt(i);
             if (c == null || c == bar) continue;
-            if ("tabcontent".equals(idName(c))) return c;
+            if ("realtabcontent".equals(idName(c))) return c;
             if (c instanceof ViewGroup
                     && !isAncestorOf(c, bar)) {
                 View hit = findById((ViewGroup) c, bar, depth + 1);

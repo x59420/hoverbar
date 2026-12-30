@@ -95,9 +95,19 @@ public final class DewuIcons {
         String key;
         Bitmap fill;
         int drawableId;
+        // 快路认层：缓存命中只查这一层还显不显、图换没换，
+        // 不再每轮刷新收集格内图层+拼诊断串+查资源名
+        // （getResourceEntryName 每图层一次），滑动/切格时
+        // refresh 被角标显隐反复触发，这串白活就是卡的一截。
+        java.lang.ref.WeakReference<ImageView> visible;
     }
 
-    private static final Map<Integer, Entry> CACHE = new HashMap<>();
+    // 每槽多条记忆（按 drawable 身份）：切格时新旧选中两格
+    // 可见图互换，单槽缓存每次切格必 miss、16 图比对重跑
+    // （约 20 万次 getPixel 压在切页第一帧），就是切 tab 卡
+    // 的大头。每槽留最近 4 条，交替命中，验真只跑第一次。
+    private static final Map<Integer, java.util.List<Entry>> CACHE =
+            new HashMap<>();
     private static final Map<Integer, String> FAIL_SIG = new HashMap<>();
     private static final Map<Integer, Integer> FAIL_DRAWABLE =
             new HashMap<>();
@@ -119,6 +129,24 @@ public final class DewuIcons {
         int slot = index * 2 + (wantSelected ? 1 : 0);
         String stateName = wantSelected ? "实心" : "线框";
         if (cell == null) return null;
+        // 快路：上次认到的可见层还在显、图还是同一张，
+        // 直接回缓存图。主题翻转时旧层被藏、选中换图时
+        // drawable 身份变，都会落回下面全量认层，不 stale。
+        synchronized (CACHE) {
+            java.util.List<Entry> list = CACHE.get(slot);
+            if (list != null) {
+                for (Entry e : list) {
+                    if (e.fill == null || e.visible == null) continue;
+                    ImageView v = e.visible.get();
+                    if (v != null && v.getVisibility() == View.VISIBLE
+                            && v.getAlpha() > 0.05f
+                            && System.identityHashCode(v.getDrawable())
+                                    == e.drawableId) {
+                        return e.fill;
+                    }
+                }
+            }
+        }
         List<ImageView> images = new ArrayList<>();
         collect(cell, images, 0);
         ImageView visible = null;
@@ -156,10 +184,15 @@ public final class DewuIcons {
         // 快路在栅格前：可见层 drawable 没换直接回缓存/失败
         // 冷却，两态每轮刷新不重复栅格+16 图比对拖慢认栏。
         synchronized (CACHE) {
-            Entry e = CACHE.get(slot);
-            if (e != null && e.fill != null
-                    && e.drawableId == drawableId) {
-                return e.fill;
+            java.util.List<Entry> list = CACHE.get(slot);
+            if (list != null) {
+                for (Entry e : list) {
+                    if (e.fill != null && e.drawableId == drawableId) {
+                        e.visible =
+                                new java.lang.ref.WeakReference<>(visible);
+                        return e.fill;
+                    }
+                }
             }
         }
         synchronized (FAIL_SIG) {
@@ -192,9 +225,16 @@ public final class DewuIcons {
                     + "|" + (dark ? "深" : "浅")
                     + "|" + selId;
             synchronized (CACHE) {
-                Entry e = CACHE.get(slot);
-                if (e != null && key.equals(e.key) && e.fill != null) {
-                    return e.fill;
+                java.util.List<Entry> list = CACHE.get(slot);
+                if (list != null) {
+                    for (Entry e : list) {
+                        if (key.equals(e.key) && e.fill != null) {
+                            e.drawableId = drawableId;
+                            e.visible = new java.lang.ref
+                                    .WeakReference<>(visible);
+                            return e.fill;
+                        }
+                    }
                 }
             }
             Bitmap fill = localFill(cell, selId);
@@ -213,7 +253,14 @@ public final class DewuIcons {
                 e.key = key;
                 e.fill = fill;
                 e.drawableId = drawableId;
-                CACHE.put(slot, e);
+                e.visible = new java.lang.ref.WeakReference<>(visible);
+                java.util.List<Entry> list = CACHE.get(slot);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    CACHE.put(slot, list);
+                }
+                list.add(0, e);
+                while (list.size() > 4) list.remove(list.size() - 1);
             }
             Glass.logOnce("dewu-state-" + slot + "-" + key,
                     "得物:" + stateName + "直取 格" + index
@@ -354,39 +401,86 @@ public final class DewuIcons {
         return null;
     }
 
-    /** 图标层当前图栅格：优先画 drawable 本体，空了画视图。 */
+    /** 图标层当前图栅格：只画 drawable 本体。旧版空了走
+     * drawViewScaled 强制显形画视图，对底栏后代
+     * setVisibility 会被共用层钩子认成角标变化、自激一轮
+     * 全量 refresh，纯诊断拖性能；图为空就是没加载完，
+     * 如实记空不画视图。 */
     private static Bitmap layerBitmap(ImageView iv) {
         Drawable dr = iv.getDrawable();
-        if (dr != null) {
-            Bitmap bmp = raster(dr, MATCH_W, MATCH_H);
-            if (bmp != null && hasInk(bmp)) return bmp;
-            if (bmp != null) bmp.recycle();
-        }
-        return drawViewScaled(iv);
+        if (dr == null) return null;
+        Bitmap bmp = raster(dr, MATCH_W, MATCH_H);
+        if (bmp != null && hasInk(bmp)) return bmp;
+        if (bmp != null) bmp.recycle();
+        return null;
     }
 
-    /** 本地两态图：同一固定画布 252x192，两态尺寸对齐不跳。 */
+    private static final Map<Integer, Bitmap> LOCAL_FILL =
+            new HashMap<>();
+
+    /** 本地两态图：同一固定画布 252x192，两态尺寸对齐不跳。
+     * 按资源 id 缓存，不再每次 miss 重栅格 252x192。 */
     private static Bitmap localFill(View cell, int resId) {
+        synchronized (LOCAL_FILL) {
+            Bitmap cached = LOCAL_FILL.get(resId);
+            if (cached != null) return cached;
+        }
         try {
             Drawable dr = cell.getResources().getDrawable(resId,
                     cell.getContext().getTheme());
             if (dr == null) return null;
-            return raster(dr, MATCH_W * 2, MATCH_H * 2);
+            Bitmap bmp = raster(dr, MATCH_W * 2, MATCH_H * 2);
+            if (bmp != null) {
+                synchronized (LOCAL_FILL) {
+                    LOCAL_FILL.put(resId, bmp);
+                }
+            }
+            return bmp;
         } catch (Throwable t) {
             return null;
         }
     }
 
+    // 标签层引用缓存：每轮 refresh 不再逐格收集 TextView+
+    // 查资源名，只读缓存层当前色（主题/选中变色照样实时）。
+    private static java.lang.ref.WeakReference<TextView> selLabelRef;
+    private static java.lang.ref.WeakReference<TextView> unselLabelRef;
+    private static int labelCacheSelected = -1;
+    private static int labelCacheCellCount = -1;
+
     /** 文字两态色：读选中/未选中格原生标签当前色实测。 */
     public static int[] labelColors(List<View> cells, int selected) {
         if (cells == null || selected < 0
                 || selected >= cells.size()) return null;
-        Integer sel = labelColor(cells.get(selected));
+        Integer sel = null;
         Integer unsel = null;
-        for (int i = 0; i < cells.size(); i++) {
-            if (i == selected) continue;
-            Integer c = labelColor(cells.get(i));
-            if (c != null) { unsel = c; break; }
+        if (labelCacheSelected == selected
+                && labelCacheCellCount == cells.size()
+                && selLabelRef != null && unselLabelRef != null) {
+            TextView s = selLabelRef.get();
+            TextView u = unselLabelRef.get();
+            if (s != null && u != null && s.isAttachedToWindow()
+                    && u.isAttachedToWindow()) {
+                sel = s.getCurrentTextColor();
+                unsel = u.getCurrentTextColor();
+            }
+        }
+        if (sel == null || unsel == null) {
+            TextView[] found = new TextView[2];
+            sel = labelColor(cells.get(selected), found, 0);
+            unsel = null;
+            for (int i = 0; i < cells.size(); i++) {
+                if (i == selected) continue;
+                Integer c = labelColor(cells.get(i), found, 1);
+                if (c != null) { unsel = c; break; }
+            }
+            if (found[0] != null && found[1] != null) {
+                selLabelRef = new java.lang.ref.WeakReference<>(found[0]);
+                unselLabelRef =
+                        new java.lang.ref.WeakReference<>(found[1]);
+                labelCacheSelected = selected;
+                labelCacheCellCount = cells.size();
+            }
         }
         if (sel == null || unsel == null
                 || sel.intValue() == unsel.intValue()) {
@@ -404,7 +498,8 @@ public final class DewuIcons {
         return new int[]{sel, unsel};
     }
 
-    private static Integer labelColor(View cell) {
+    private static Integer labelColor(View cell, TextView[] found,
+                                      int foundIndex) {
         List<TextView> texts = new ArrayList<>();
         collectTexts(cell, texts, 0);
         for (TextView tv : texts) {
@@ -421,6 +516,7 @@ public final class DewuIcons {
                         && t.charAt(i) != '+') digits = false;
             }
             if (digits) continue;
+            if (found != null) found[foundIndex] = tv;
             return tv.getCurrentTextColor();
         }
         return null;

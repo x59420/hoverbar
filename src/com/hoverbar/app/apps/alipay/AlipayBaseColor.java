@@ -1,7 +1,9 @@
 package com.hoverbar.app.apps.alipay;
 
+import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
 import java.util.ArrayDeque;
@@ -10,6 +12,7 @@ import java.util.IdentityHashMap;
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -34,10 +37,23 @@ import java.util.WeakHashMap;
  * 只重压导航栏（只读+变了才写）；已登记且背景已空的层
  * 不再重复 press。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
+ * 2026-12-30 山口真机 0.2.212：首页上滑导航栏底色一直在、
+ * 其它界面底色未去除、顶栏透出状态栏。复查只有切格后 60 帧，
+ * 上滑/异步页晚写回的导航栏色和底色层没人再管；铺底认层门
+ * 太窄（深度 6/800 节点/高 35%/只认滚动与视频面，WebView 页
+ * 认不到），底已到屏底但 clipToPadding 裁着的层被跳过。
+ * 本批：绘制前守卫廉价查导航栏色与 tab_bar_bg_iv 写回、当帧
+ * 压回，周期全量补清晚到层；认层放宽并认 WebView，底到屏底
+ * 的层关 clipToPadding 让条目填进条带；铺过的层 clipBounds
+ * 只裁顶边到状态栏底以下、底边放行进 Dock 条带，顶不透。
  */
 public final class AlipayBaseColor {
     private AlipayBaseColor() {}
-    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; String paveNote=""; int paveGap=-1; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final java.util.Set<View> counted=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final Map<View,int[]> paved=new IdentityHashMap<View,int[]>(); final Map<View,Boolean> clipSaved=new IdentityHashMap<View,Boolean>(); }
+    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; String paveNote=""; int paveGap=-1; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final java.util.Set<View> counted=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final Map<View,int[]> paved=new IdentityHashMap<View,int[]>(); final Map<View,Boolean> clipSaved=new IdentityHashMap<View,Boolean>();
+        final Map<View,Rect> clipBoundsSaved=new IdentityHashMap<View,Rect>();
+        int selected=-1; int guardFrames; int guardRepress; int selectFrame;
+        WeakReference<View> bgIvRef; WeakReference<ViewGroup> decorRef;
+        ViewTreeObserver.OnPreDrawListener guard; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -58,11 +74,109 @@ public final class AlipayBaseColor {
         // 这一格没量到（-1）就是没量到，复查不报去净。
         st.paveGap = -1; st.paveNote = "";
         st.pendingSelected = selected; st.pendingLogged = false;
+        st.selected = selected; st.selectFrame = st.guardFrames;
+        installGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) { st.generation++; restorePaved(st); }
+        if (st != null) {
+            st.generation++;
+            removeGuard(st);
+            restorePaved(st);
+        }
+    }
+
+    /**
+     * 绘制前守卫：切格 60 帧复查结束后，上滑写回的导航栏色、
+     * 异步页晚挂的底色层没人再管（山口 2026-12-30 首页上滑
+     * 导航栏底色一直在、其它界面底色未去除）。每帧只廉价读
+     * 导航栏色和 tab_bar_bg_iv 背景/前景/tint，变了当帧绘制前
+     * 压回；每 300 帧全量补清晚到层（写只写差值）。守卫只在
+     * 本窗口绘制时跑，二级页是别的窗口不误压。
+     */
+    private static void installGuard(final View bar, ViewGroup decor,
+                                     final State st) {
+        st.decorRef = new WeakReference<ViewGroup>(decor);
+        if (st.guard != null) return;
+        final ViewTreeObserver.OnPreDrawListener[] self =
+                new ViewTreeObserver.OnPreDrawListener[1];
+        self[0] = () -> {
+            try {
+                if (!bar.isAttachedToWindow()) return true;
+                st.guardFrames++;
+                // 廉价读：导航栏色已透明就不调全量重压（动画卡前科）。
+                int nav = navColorOf(bar);
+                if (nav != 0) {
+                    nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+                }
+                View bgIv = st.bgIvRef == null ? null : st.bgIvRef.get();
+                boolean bgBack = bgIv != null
+                        && (bgIv.getBackground() != null
+                                || bgIv.getForeground() != null
+                                || bgIv.getBackgroundTintList() != null);
+                if (bgBack) press(bar, bgIv, st);
+                if (nav != 0 || bgBack) {
+                    st.guardRepress++;
+                    if (st.guardRepress == 1 || st.guardRepress % 50 == 0) {
+                        Glass.log("支付宝:守卫压回 格=" + st.selected
+                                + " 导航栏色=0x" + Integer.toHexString(nav)
+                                + " tab_bar_bg_iv写回=" + bgBack
+                                + " 第" + st.guardRepress + "次");
+                    }
+                }
+                // 切格后 360 帧内每 60 帧全量补晚到层，之后每 300 帧。
+                boolean lateFull = st.guardFrames - st.selectFrame <= 360
+                        ? st.guardFrames % 60 == 0
+                        : st.guardFrames % 300 == 0;
+                if (lateFull) {
+                    ViewGroup d = st.decorRef == null
+                            ? null : st.decorRef.get();
+                    if (d != null) apply(bar, d, st.selected, st, 1);
+                }
+            } catch (Throwable t) {
+                Glass.warnOnce("alipay-guard-ex",
+                        "支付宝:底色守卫异常 " + t);
+            }
+            return true;
+        };
+        st.guard = self[0];
+        try {
+            decor.getViewTreeObserver().addOnPreDrawListener(st.guard);
+        } catch (Throwable t) {
+            st.guard = null;
+            Glass.warn("支付宝:底色守卫没装上 " + t
+                    + "，上滑写回的导航栏色/底色层没人压");
+        }
+    }
+
+
+    private static int navColorOf(View bar) {
+        try {
+            android.content.Context ctx = bar.getContext();
+            while (ctx instanceof android.content.ContextWrapper
+                    && !(ctx instanceof android.app.Activity)) {
+                ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
+            }
+            if (ctx instanceof android.app.Activity) {
+                android.view.Window w =
+                        ((android.app.Activity) ctx).getWindow();
+                if (w != null) return w.getNavigationBarColor();
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    private static void removeGuard(State st) {
+        ViewGroup decor = st.decorRef == null ? null : st.decorRef.get();
+        if (st.guard != null && decor != null) {
+            try {
+                ViewTreeObserver o = decor.getViewTreeObserver();
+                if (o.isAlive()) o.removeOnPreDrawListener(st.guard);
+            } catch (Throwable ignored) {}
+        }
+        st.guard = null;
+        st.decorRef = null;
     }
     private static void restorePaved(State st) {
         for (Map.Entry<View,int[]> e : st.paved.entrySet()) {
@@ -90,11 +204,28 @@ public final class AlipayBaseColor {
             } catch (Throwable ignored) {}
         }
         st.clipSaved.clear();
+        for (Map.Entry<View,Rect> e : st.clipBoundsSaved.entrySet()) {
+            try { e.getKey().setClipBounds(e.getValue()); }
+            catch (Throwable ignored) {}
+        }
+        st.clipBoundsSaved.clear();
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
-        try { apply(bar, decor, selected, st, left); } catch (Throwable ignored) {}
+        try { apply(bar, decor, selected, st, left); }
+        catch (Throwable t) {
+            Glass.warnOnce("alipay-apply-ex-" + selected,
+                    "支付宝:底色复查动作异常 格=" + selected + " " + t);
+        }
+        if (left == 30) {
+            // 切格太快 60 帧跑不完时先落一行认层结果，
+            // 不许整格没日志（认没认到层没证据）。
+            Glass.log("支付宝:底色复查中途 格=" + selected
+                    + " 铺底=" + (st.paveNote.isEmpty()
+                            ? "还没量到" : st.paveNote)
+                    + " 间隙=" + st.paveGap + "px");
+        }
         if (left <= 1) { st.pendingLogged = true; logTruth(bar, selected, st); return; }
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
@@ -157,7 +288,6 @@ public final class AlipayBaseColor {
         Object p=bar.getParent(); if(!(p instanceof ViewGroup))return; ViewGroup g=(ViewGroup)p; int bh=barH(bar);
         for(int i=0;i<g.getChildCount();i++){ View c=g.getChildAt(i);
             if(c==null||c==bar||c.getVisibility()==View.GONE)continue;
-            if(c instanceof ViewGroup && ((ViewGroup)c).getChildCount()>0)continue;
             if(c instanceof TextView && ((TextView)c).getText()!=null && ((TextView)c).getText().length()>0)continue;
             if(g.getWidth()>0 && c.getWidth()<g.getWidth()*0.8f)continue;
             if(c.getHeight()>bh*maxBarMul)continue;
@@ -192,6 +322,7 @@ public final class AlipayBaseColor {
         for (int i = 0; i < container.getChildCount(); i++) {
             View c = container.getChildAt(i);
             if (c != null && "tab_bar_bg_iv".equals(idName(c))) {
+                st.bgIvRef = new WeakReference<View>(c);
                 press(bar, c, st);
                 return;
             }
@@ -201,6 +332,9 @@ public final class AlipayBaseColor {
     private static boolean isSurface(View v) {
         String n = v.getClass().getName();
         return n.contains("SurfaceView") || n.contains("TextureView");
+    }
+    private static boolean isWeb(View v) {
+        return v.getClass().getName().contains("WebView");
     }
     private static boolean isScroll(View v) {
         String n = v.getClass().getSimpleName();
@@ -271,20 +405,20 @@ public final class AlipayBaseColor {
             ArrayDeque<Integer> depths = new ArrayDeque<Integer>();
             queue.add(content); depths.add(0);
             int visited = 0;
-            while (!queue.isEmpty() && visited++ < 800) {
+            while (!queue.isEmpty() && visited++ < 2000) {
                 View v = queue.poll();
                 int depth = depths.poll();
                 if (v == null || v == bar || v == container) continue;
-                boolean candidate = (isSurface(v) || isScroll(v))
+                boolean candidate = (isSurface(v) || isScroll(v) || isWeb(v))
                         && v.getVisibility() == View.VISIBLE
                         && v.getWidth() >= decorW * 0.8f
-                        && v.getHeight() >= decorH * 0.35f;
+                        && v.getHeight() >= decorH * 0.25f;
                 if (candidate) {
                     int[] loc = new int[2];
                     v.getLocationInWindow(loc);
                     int bottom = loc[1] - dloc[1] + v.getHeight();
                     int gap = decorH - bottom;
-                    boolean nearBar = bottom >= barTop - (int) (48f * density)
+                    boolean nearBar = bottom >= barTop - 2 * bh
                             && bottom <= barTop + bh + (int) (32f * density);
                     if (st.paved.containsKey(v)) {
                         found++;
@@ -292,6 +426,7 @@ public final class AlipayBaseColor {
                         // 底边会缩回去，按这一帧实测间隙入判据，
                         // 不许拿「铺过」当间隙为零。
                         if (gap > 2) worstGap = Math.max(worstGap, gap);
+                        clipTopOnly(v, decor, st);
                         if (detail.length() > 0) detail.append(' ');
                         detail.append(simple(v)).append('#').append(idName(v))
                                 .append(' ').append(v.getWidth()).append('x')
@@ -300,18 +435,34 @@ public final class AlipayBaseColor {
                                 .append(gap > 2 ? "但间隙还有" + gap + "px" : "");
                         continue;
                     }
-                    if (!nearBar || gap <= 2 || gap > maxGap) {
-                        if (gap > 2 && nearBar) {
+                    if (gap <= 2) {
+                        // 底已到屏底不等于内容进了条带：clipToPadding
+                        // 裁着时条目停在下内边距上沿，条带露页底色。
+                        // 关裁剪让条目填进条带，下内边距不动保末项。
+                        found++;
+                        releaseBottomClip(bar, content, v, decor, st);
+                        if (detail.length() > 0) detail.append(' ');
+                        detail.append(simple(v)).append('#').append(idName(v))
+                                .append(' ').append(v.getWidth()).append('x')
+                                .append(v.getHeight()).append("底=").append(bottom)
+                                .append('/').append(decorH)
+                                .append("已到屏底关clipToPadding");
+                        continue;
+                    }
+                    if (!nearBar || gap > maxGap) {
+                        if (gap > 2) {
                             worstGap = Math.max(worstGap, gap);
                             if (detail.length() > 0) detail.append(' ');
                             detail.append(simple(v)).append('#').append(idName(v))
+                                    .append("深度").append(depth)
                                     .append("底=").append(bottom).append('/')
                                     .append(decorH).append("缺口").append(gap)
-                                    .append("超上限").append(maxGap).append("没铺");
+                                    .append(nearBar ? "超上限" + maxGap : "底不在栏附近")
+                                    .append("没铺");
                         }
-                        continue;
-                    }
-                    if (paveOne(bar, content, v, gap, st)) {
+                        // 候选没铺不挡子层：内层真滚动层继续找。
+                    } else
+                    if (paveOne(bar, content, v, gap, decor, st)) {
                         found++;
                         if (detail.length() > 0) detail.append(' ');
                         detail.append(simple(v)).append('#').append(idName(v))
@@ -324,11 +475,16 @@ public final class AlipayBaseColor {
                     }
                     continue;
                 }
-                if (depth < 6 && v instanceof ViewGroup) {
+                if (depth < 10 && v instanceof ViewGroup
+                        && v.getVisibility() == View.VISIBLE) {
                     ViewGroup g = (ViewGroup) v;
                     for (int i = 0; i < g.getChildCount(); i++) {
-                        queue.add(g.getChildAt(i));
-                        depths.add(depth + 1);
+                        View child = g.getChildAt(i);
+                        if (child != null
+                                && child.getVisibility() != View.GONE) {
+                            queue.add(child);
+                            depths.add(depth + 1);
+                        }
                     }
                 }
             }
@@ -351,12 +507,99 @@ public final class AlipayBaseColor {
         }
     }
 
+
+    private static int statusBarH(View v) {
+        try {
+            android.view.WindowInsets insets = v.getRootWindowInsets();
+            if (insets != null && insets.getSystemWindowInsetTop() > 0) {
+                return insets.getSystemWindowInsetTop();
+            }
+        } catch (Throwable ignored) {}
+        try {
+            int id = v.getResources().getIdentifier(
+                    "status_bar_height", "dimen", "android");
+            if (id > 0) return v.getResources().getDimensionPixelSize(id);
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /**
+     * 只裁顶边：铺过的层 clipBounds 顶边裁到状态栏底以下
+     * （顶栏内容不透出状态栏，山口 2026-12-30 20:21），
+     * 底边放行到屏底照进 Dock 条带。原 clipBounds 记账拆除还原。
+     */
+    private static void clipTopOnly(View v, ViewGroup decor, State st) {
+        try {
+            int[] dloc = new int[2];
+            decor.getLocationInWindow(dloc);
+            int[] loc = new int[2];
+            v.getLocationInWindow(loc);
+            int topInDecor = loc[1] - dloc[1];
+            int clipTop = Math.max(0, statusBarH(v) - topInDecor);
+            int clipBottom = v.getHeight()
+                    + Math.max(0, decor.getHeight()
+                            - (topInDecor + v.getHeight()));
+            if (!st.clipBoundsSaved.containsKey(v)) {
+                Rect orig = v.getClipBounds();
+                st.clipBoundsSaved.put(v,
+                        orig == null ? null : new Rect(orig));
+            }
+            Rect want = new Rect(0, clipTop, v.getWidth(), clipBottom);
+            if (!want.equals(v.getClipBounds())) v.setClipBounds(want);
+        } catch (Throwable t) {
+            Glass.warnOnce("alipay-clip-top-ex",
+                    "支付宝:顶边裁剪失败 " + simple(v) + " " + t);
+        }
+    }
+
+    /** 底已到屏底的层：关 clipToPadding+祖先 clip，顶边照裁。 */
+    private static void releaseBottomClip(View bar, View content, View v,
+                                          ViewGroup decor, State st) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            if (g.getClipToPadding() && v.getPaddingBottom() > 0) {
+                if (!st.paved.containsKey(v)) {
+                    ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    st.paved.put(v, new int[]{
+                            lp instanceof ViewGroup.MarginLayoutParams
+                                    ? ((ViewGroup.MarginLayoutParams) lp)
+                                            .bottomMargin : 0,
+                            v.getPaddingBottom(), 1,
+                            lp != null && lp.height > 0
+                                    ? lp.height : Integer.MIN_VALUE});
+                }
+                g.setClipToPadding(false);
+            }
+        }
+        View cur = v;
+        while (cur != null) {
+            Object parent = cur.getParent();
+            if (!(parent instanceof ViewGroup)) break;
+            ViewGroup g = (ViewGroup) parent;
+            int[] gloc = new int[2];
+            g.getLocationInWindow(gloc);
+            int[] dloc2 = new int[2];
+            decor.getLocationInWindow(dloc2);
+            if (gloc[1] - dloc2[1] + g.getHeight() < decor.getHeight()) {
+                if (!st.clipSaved.containsKey(g)) {
+                    st.clipSaved.put(g, g.getClipChildren());
+                }
+                g.setClipChildren(false);
+            }
+            if (g == content) break;
+            cur = g;
+        }
+        clipTopOnly(v, decor, st);
+    }
+
     private static boolean paveOne(View bar, View content, View v,
-                                   int gap, State st) {
+                                   int gap, ViewGroup decor, State st) {
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         if (!(lp instanceof ViewGroup.MarginLayoutParams)) return false;
         ViewGroup.MarginLayoutParams mlp =
                 (ViewGroup.MarginLayoutParams) lp;
+        int[] topBefore = new int[2];
+        v.getLocationInWindow(topBefore);
         int[] orig = new int[]{mlp.bottomMargin, v.getPaddingBottom(),
                 v instanceof ViewGroup
                         && ((ViewGroup) v).getClipToPadding() ? 1 : 0,
@@ -381,13 +624,30 @@ public final class AlipayBaseColor {
             Object parent = cur.getParent();
             if (!(parent instanceof ViewGroup)) break;
             ViewGroup g = (ViewGroup) parent;
-            if (!st.clipSaved.containsKey(g)) {
-                st.clipSaved.put(g, g.getClipChildren());
+            int[] gloc = new int[2];
+            g.getLocationInWindow(gloc);
+            int[] dloc2 = new int[2];
+            decor.getLocationInWindow(dloc2);
+            if (gloc[1] - dloc2[1] + g.getHeight() < decor.getHeight()) {
+                if (!st.clipSaved.containsKey(g)) {
+                    st.clipSaved.put(g, g.getClipChildren());
+                }
+                g.setClipChildren(false);
             }
-            g.setClipChildren(false);
             if (g == content) break;
             cur = g;
         }
+        // 布局还没跑完时层顶/高是旧值，下一帧再裁顶边量真值。
+        v.post(() -> {
+            clipTopOnly(v, decor, st);
+            int[] topAfter = new int[2];
+            v.getLocationInWindow(topAfter);
+            if (Math.abs(topAfter[1] - topBefore[1]) > 2) {
+                Glass.warn("支付宝:铺底顶边移位 " + simple(v) + "#"
+                        + idName(v) + " 顶边" + topBefore[1] + "->"
+                        + topAfter[1] + "（整页被顶，顶栏透的嫌疑）");
+            }
+        });
         Glass.log("支付宝:底色铺底 " + simple(v) + "#" + idName(v)
                 + " 缺口=" + gap + "px bottomMargin=" + mlp.bottomMargin
                 + " lpHeight=" + lp.height

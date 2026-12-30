@@ -75,6 +75,13 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.TabWidget"; }
     @Override public String anchorId() { return "tabs"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 首页上滑列表导航栏底色一直在（山口 2026-12-30 20:19）：
+    // 上滑时宿主藏原生栏并写回导航栏色，拦截只在栏可见时生效
+    // 就漏了；栏藏着也要压透明。旧扫描版同口径（2026-12-19
+    // 翻动导航栏底色跑回：Dock 活着就拦）。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     @Override public boolean collapseOnHide() { return true; }

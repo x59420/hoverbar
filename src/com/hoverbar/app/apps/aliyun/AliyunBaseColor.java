@@ -34,7 +34,15 @@ public final class AliyunBaseColor {
         // Dock 条带露窗口底色——底色未去除的根因。
         java.lang.ref.WeakReference<View> contentRef;
         boolean constraintSaved; int origBottomToTop; int origBottomToBottom;
-        int origHeight; boolean constraintRewired; }
+        int origHeight; boolean constraintRewired; int origBottomMargin;
+        // 内层真滚动层/祖先裁剪原值记账（拆除还原）：padBottom/
+        // clipToPadding/bottomMargin/clipChildren/已伸长量。
+        final Map<View,int[]> innerSaved = new WeakHashMap<>();
+        final Map<View,Boolean> clipSaved = new WeakHashMap<>();
+        final Map<View,Boolean> clipPadSaved = new WeakHashMap<>();
+        String innerNote = "";
+        boolean containerPadSaved; int origContainerPad;
+        boolean origContainerClipPad; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -54,13 +62,61 @@ public final class AliyunBaseColor {
     }
     private static void restoreConstraint(State st) {
         try {
+            for (Map.Entry<View,int[]> e : st.innerSaved.entrySet()) {
+                View v = e.getKey(); int[] o = e.getValue();
+                if (v == null || o == null) continue;
+                try {
+                    v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                            v.getPaddingRight(), o[0]);
+                    if (v instanceof ViewGroup) {
+                        ((ViewGroup) v).setClipToPadding(o[1] != 0);
+                        ((ViewGroup) v).setClipChildren(o[3] != 0);
+                    }
+                    ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        ((ViewGroup.MarginLayoutParams) lp).bottomMargin = o[2];
+                        v.setLayoutParams(lp);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            st.innerSaved.clear();
+            for (Map.Entry<View,Boolean> e : st.clipSaved.entrySet()) {
+                View v = e.getKey();
+                if (v instanceof ViewGroup && e.getValue() != null) {
+                    try { ((ViewGroup) v).setClipChildren(e.getValue()); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            st.clipSaved.clear();
+            for (Map.Entry<View,Boolean> e : st.clipPadSaved.entrySet()) {
+                View v = e.getKey();
+                if (v instanceof ViewGroup && e.getValue() != null) {
+                    try { ((ViewGroup) v).setClipToPadding(e.getValue()); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            st.clipPadSaved.clear();
             View c = st.contentRef == null ? null : st.contentRef.get();
+            if (c != null && st.containerPadSaved) {
+                try {
+                    c.setPadding(c.getPaddingLeft(), c.getPaddingTop(),
+                            c.getPaddingRight(), st.origContainerPad);
+                    if (c instanceof ViewGroup) {
+                        ((ViewGroup) c).setClipToPadding(
+                                st.origContainerClipPad);
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (c == null || !st.constraintSaved) return;
             ViewGroup.LayoutParams lp = c.getLayoutParams();
             if (lp == null) return;
             setIntField(lp, "bottomToTop", st.origBottomToTop);
             setIntField(lp, "bottomToBottom", st.origBottomToBottom);
             lp.height = st.origHeight;
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                ((ViewGroup.MarginLayoutParams) lp).bottomMargin =
+                        st.origBottomMargin;
+            }
             c.setLayoutParams(lp);
             st.constraintRewired = false;
         } catch (Throwable ignored) {}
@@ -73,23 +129,34 @@ public final class AliyunBaseColor {
         o.getClass().getField(name).setInt(o, v);
     }
     // 内容层底约束从栏壳上沿改接父层底（只阿里云盘）：高保持 0
-    // 约束撑满，内容真像素进 Dock 条带；下内边距由铺底补栏壳高
-    // 保末项原生位。已接好不重复 setLayoutParams，免 60 帧重排。
-    private static boolean rewireContentToBottom(View content, State st) {
+    // 约束撑满。2026-12-30 日志实测 main_root 本身只有
+    // 2707/2772 高（官方布局 main_root 是 match_parent，短的
+    // 65px 是父层没给它的导航栏那截），只接父层底内容底仍停
+    // 2707、Dock 条带露窗口底色。下边距再负掉这截缺口，内容
+    // 真到屏底；栏壳和栏壳上方创建/上传条位置不动。末项原生
+    // 位由内层滚动层补让开量保（见 padInnerScroll），内容外框
+    // 不再垫内边距——外框垫了 fragment 根层被压在栏壳上沿，
+    // 条带里没真内容。已接好且边距对不重复 setLayoutParams。
+    private static boolean rewireContentToBottom(View content, State st,
+                                                 int extendPx) {
         try {
             ViewGroup.LayoutParams lp = content.getLayoutParams();
             if (lp == null) return false;
             int bottomToTop = getIntField(lp, "bottomToTop");
             int bottomToBottom = getIntField(lp, "bottomToBottom");
+            int margin = lp instanceof ViewGroup.MarginLayoutParams
+                    ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin : 0;
             if (!st.constraintSaved) {
                 st.contentRef = new java.lang.ref.WeakReference<>(content);
                 st.origBottomToTop = bottomToTop;
                 st.origBottomToBottom = bottomToBottom;
                 st.origHeight = lp.height;
+                st.origBottomMargin = margin;
                 st.constraintSaved = true;
             }
+            int wantMargin = -Math.max(0, extendPx);
             if (bottomToBottom == 0 && bottomToTop == -1
-                    && lp.height == 0) {
+                    && lp.height == 0 && margin == wantMargin) {
                 st.constraintRewired = true;
                 return true;
             }
@@ -97,7 +164,7 @@ public final class AliyunBaseColor {
             setIntField(lp, "bottomToBottom", 0);
             lp.height = 0;
             if (lp instanceof ViewGroup.MarginLayoutParams) {
-                ((ViewGroup.MarginLayoutParams) lp).bottomMargin = 0;
+                ((ViewGroup.MarginLayoutParams) lp).bottomMargin = wantMargin;
             }
             content.setLayoutParams(lp);
             st.constraintRewired = true;
@@ -163,6 +230,7 @@ public final class AliyunBaseColor {
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
                     + (st.note.isEmpty() ? "" : " " + st.note)
                     + (st.errNote.isEmpty() ? "" : " " + st.errNote)
+                    + (st.innerNote.isEmpty() ? "" : " " + st.innerNote)
                     + " " + contentNote
                     + (ignored.length() == 0 ? ""
                             : " 透明矮祖先不算还在画=[" + ignored + "]")
@@ -349,6 +417,145 @@ public final class AliyunBaseColor {
     }
 
 
+    private static int bottomRel(View v, View root) {
+        int[] loc = new int[2]; int[] rloc = new int[2];
+        v.getLocationInWindow(loc); root.getLocationInWindow(rloc);
+        return loc[1] - rloc[1] + v.getHeight();
+    }
+    private static int topRel(View v, View root) {
+        int[] loc = new int[2]; int[] rloc = new int[2];
+        v.getLocationInWindow(loc); root.getLocationInWindow(rloc);
+        return loc[1] - rloc[1];
+    }
+    // 内容伸出 main_root 底那截不能被祖先裁掉：main_root 起逐层
+    // 关 clipChildren 到 decor，原值记账拆除还原。只放行底边，
+    // 顶边位置没动，内容不会透到顶栏。
+    private static void openClipChain(View from, State st) {
+        View cur = from;
+        for (int i = 0; i < 12 && cur != null; i++) {
+            if (cur instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) cur;
+                if (!st.clipSaved.containsKey(g)) {
+                    st.clipSaved.put(g, g.getClipChildren());
+                }
+                if (g.getClipChildren()) g.setClipChildren(false);
+                // 父层 BaseContentFrameLayout fitsSystemWindows 落
+                // 下 padding 65px 且 clipToPadding=true，只关
+                // clipChildren 伸出那截仍被 padding 盒裁掉。
+                if (g.getPaddingBottom() > 0) {
+                    if (!st.clipPadSaved.containsKey(g)) {
+                        st.clipPadSaved.put(g, g.getClipToPadding());
+                    }
+                    if (g.getClipToPadding()) g.setClipToPadding(false);
+                }
+            }
+            Object p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+    }
+    // 内层真滚动层（只阿里云盘）：fragment 外框里整宽够高、显示
+    // 中的 RecyclerView/ScrollView/ListView，取最深一层（首页
+    // 官方布局 EpoxyRecyclerView 在 SwipeRefreshLayout 里，
+    // 横向小列表高不够不认）。认不到如实记日志，不假装铺了。
+    private static View findInnerScroll(View container, int rootH) {
+        if (!(container instanceof ViewGroup) || rootH <= 0) return null;
+        View best = null; int bestDepth = -1;
+        java.util.ArrayDeque<Object[]> stack = new java.util.ArrayDeque<>();
+        stack.push(new Object[]{container, 0});
+        int nodes = 0;
+        while (!stack.isEmpty() && nodes < 500) {
+            Object[] cur = stack.pop(); nodes++;
+            View v = (View) cur[0]; int depth = (Integer) cur[1];
+            if (v != container && v.getVisibility() == View.VISIBLE
+                    && v.getWidth() >= container.getWidth() * 0.85f
+                    && v.getHeight() >= rootH * 0.35f) {
+                String cn = v.getClass().getName();
+                if ((cn.contains("RecyclerView") || cn.contains("ScrollView")
+                        || cn.contains("ListView"))
+                        && depth > bestDepth) {
+                    best = v; bestDepth = depth;
+                }
+            }
+            if (v instanceof ViewGroup && depth < 12) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                    View c = g.getChildAt(i);
+                    if (c != null && c.getVisibility() == View.VISIBLE) {
+                        stack.push(new Object[]{c, depth + 1});
+                    }
+                }
+            }
+        }
+        return best;
+    }
+    // 内层滚动层补让开量保末项原生位：下内边距原值+reserve
+    // （屏底到栏壳上沿那截），clipToPadding 关让条目填进
+    // Dock 条带；层底还短于屏底负下边距伸到屏底（只增不减，
+    // 防逐帧量到新底又退回）。到内层的祖先裁剪打开。
+    private static void padInnerScroll(View inner, View container,
+                                       View root, int reserve, State st) {
+        int[] o = st.innerSaved.get(inner);
+        if (o == null) {
+            int margin = 0;
+            ViewGroup.LayoutParams lp0 = inner.getLayoutParams();
+            if (lp0 instanceof ViewGroup.MarginLayoutParams) {
+                margin = ((ViewGroup.MarginLayoutParams) lp0).bottomMargin;
+            }
+            o = new int[]{inner.getPaddingBottom(),
+                    inner instanceof ViewGroup
+                            && ((ViewGroup) inner).getClipToPadding() ? 1 : 0,
+                    margin,
+                    inner instanceof ViewGroup
+                            && ((ViewGroup) inner).getClipChildren() ? 1 : 0,
+                    0};
+            st.innerSaved.put(inner, o);
+        }
+        int wantPad = o[0] + reserve;
+        if (inner.getPaddingBottom() != wantPad) {
+            inner.setPadding(inner.getPaddingLeft(), inner.getPaddingTop(),
+                    inner.getPaddingRight(), wantPad);
+        }
+        if (inner instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) inner;
+            if (g.getClipToPadding()) g.setClipToPadding(false);
+            if (g.getClipChildren()) g.setClipChildren(false);
+        }
+        int gap = root.getHeight() - bottomRel(inner, root);
+        if (gap > 2 && gap <= reserve + 2 && gap > o[4]) o[4] = gap;
+        ViewGroup.LayoutParams lp = inner.getLayoutParams();
+        if (lp instanceof ViewGroup.MarginLayoutParams && o[4] > 0) {
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams) lp;
+            int wantMargin = o[2] - o[4];
+            if (mlp.bottomMargin != wantMargin) {
+                mlp.bottomMargin = wantMargin;
+                inner.setLayoutParams(mlp);
+            }
+        }
+        View cur = inner.getParent() instanceof View
+                ? (View) inner.getParent() : null;
+        for (int i = 0; i < 12 && cur != null && cur != container; i++) {
+            if (cur instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) cur;
+                if (!st.clipSaved.containsKey(g)) {
+                    st.clipSaved.put(g, g.getClipChildren());
+                }
+                if (g.getClipChildren()) g.setClipChildren(false);
+                if (!st.clipPadSaved.containsKey(g)) {
+                    st.clipPadSaved.put(g, g.getClipToPadding());
+                }
+                if (g.getClipToPadding()) g.setClipToPadding(false);
+            }
+            Object p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        st.innerNote = "内层=" + simple(inner)
+                + (idName(inner) == null ? "" : "#" + idName(inner))
+                + " 内层底=" + bottomRel(inner, root) + "/" + root.getHeight()
+                + " 内层原下内边距=" + o[0] + "px 补让开=" + reserve + "px"
+                + " 内层伸长=" + o[4] + "px";
+    }
+
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
         Object p = bar.getParent();
         View shell = p instanceof View ? (View) p : null;
@@ -364,23 +571,74 @@ public final class AliyunBaseColor {
             }
             Object gp = shell.getParent();
             if (gp instanceof ViewGroup) {
-                ViewGroup root = (ViewGroup) gp;
-                for (int i = 0; i < root.getChildCount(); i++) {
-                    View c = root.getChildAt(i);
+                ViewGroup mainRoot = (ViewGroup) gp;
+                View decorRoot = bar.getRootView();
+                int rootH = decorRoot == null ? 0 : decorRoot.getHeight();
+                // main_root 短的那截（日志 2707/2772 差 65px）：
+                // 内容下边距负掉它真到屏底，栏壳位置不动。
+                int mainGap = 0;
+                if (decorRoot != null && rootH > 0
+                        && mainRoot.getHeight() > 0) {
+                    mainGap = Math.max(0,
+                            rootH - bottomRel(mainRoot, decorRoot));
+                    if (mainGap > 240) mainGap = 240;
+                }
+                int shellH = shell.getHeight() > 0
+                        ? shell.getHeight() : barH(bar);
+                for (int i = 0; i < mainRoot.getChildCount(); i++) {
+                    View c = mainRoot.getChildAt(i);
                     if ("fragment_container".equals(idName(c))) {
-                        boolean rewired = rewireContentToBottom(c, st);
+                        boolean rewired =
+                                rewireContentToBottom(c, st, mainGap);
                         if (!rewired) {
                             UnifiedDock.stretchToParentBottomExternal(bar, c);
                         }
-                        // 栏壳高=分隔线1dp+栏50dp+下边距6dp，
-                        // 只补栏高末项还差 7dp 压 Dock 后面。
-                        int shellH = shell.getHeight() > 0
-                                ? shell.getHeight() : barH(bar);
-                        UnifiedDock.paveContentWithPaddingExternal(
-                                bar, c, shellH, 0);
+                        openClipChain(mainRoot, st);
+                        // 外框不垫内边距（垫了 fragment 根层停栏壳
+                        // 上沿、条带没真内容），让开量补内层滚动层。
+                        // 不走共用 pave：它无条件把下边距归零，会
+                        // 抹掉刚设的负边距、还污染拆除还原记账。
+                        if (!st.containerPadSaved) {
+                            st.origContainerPad = c.getPaddingBottom();
+                            st.origContainerClipPad = c instanceof ViewGroup
+                                    && ((ViewGroup) c).getClipToPadding();
+                            st.containerPadSaved = true;
+                        }
+                        if (c.getPaddingBottom() != 0) {
+                            c.setPadding(c.getPaddingLeft(),
+                                    c.getPaddingTop(),
+                                    c.getPaddingRight(), 0);
+                        }
+                        if (c instanceof ViewGroup
+                                && ((ViewGroup) c).getClipToPadding()) {
+                            ((ViewGroup) c).setClipToPadding(false);
+                        }
+                        int reserve = shellH + mainGap;
+                        if (decorRoot != null && rootH > 0
+                                && shell.getHeight() > 0) {
+                            int shellTop = topRel(shell, decorRoot);
+                            if (shellTop > rootH / 2) {
+                                reserve = rootH - shellTop;
+                            }
+                        }
+                        View inner = decorRoot == null ? null
+                                : findInnerScroll(c, rootH);
+                        if (inner != null) {
+                            padInnerScroll(inner, c, decorRoot, reserve, st);
+                        } else {
+                            st.innerNote = "内层滚动层没认到";
+                        }
+                        Object mp = mainRoot.getParent();
                         st.note += " 内容层约束="
                                 + (rewired ? "底接父层底" : "重接失败退拉伸")
-                                + " 铺底内边距=" + shellH + "px";
+                                + " 主根底=" + (decorRoot == null ? -1
+                                        : bottomRel(mainRoot, decorRoot))
+                                + "/" + rootH + " 主根缺口=" + mainGap + "px"
+                                + " 主根下内边距=" + mainRoot.getPaddingBottom()
+                                + "px 父下内边距=" + (mp instanceof View
+                                        ? ((View) mp).getPaddingBottom() : -1)
+                                + "px 内容下边距=" + (-mainGap) + "px"
+                                + " 让开量=" + reserve + "px";
                     }
                 }
             }

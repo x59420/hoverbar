@@ -33,6 +33,14 @@ public final class DouyinSpec implements UnifiedDock.Spec {
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动抖音）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public boolean popupSlot(int index) { return index == 2; }
+    // 中间发布按钮存图占 24 网格里的 21x15，默认 24dp 框
+    // 实际只有 21x15dp 太小（山口 2026-12-30 真机报）。
+    // 旧扫描版 DouyinAdapter.plusIconSizeDp 本就是 40dp 框
+    // （按钮 35x25dp），换存图时没带上这个尺寸退回 24dp；
+    // 只格2 恢复 40dp，普通格照旧 24dp，中间无文字。
+    @Override public float iconDisplayDp(int index, int count) {
+        return index == 2 && count >= 5 ? 40f : 24f;
+    }
 
     // 抖音存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
     // Remix A 套五格，选中抖音红，中间发布官方双色造型。
