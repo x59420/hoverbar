@@ -469,7 +469,7 @@ public final class XhsBaseColor {
         st.dockShield = shield == null ? null
                 : new java.lang.ref.WeakReference<>(shield);
         final View fIndex = index;
-        st.drawerListener = () -> applyDrawerClip(decor, st);
+        st.drawerListener = () -> { applyDrawerClip(decor, st); return true; };
         try {
             fIndex.getViewTreeObserver().addOnPreDrawListener(st.drawerListener);
             st.drawerGuardInstalled = true;

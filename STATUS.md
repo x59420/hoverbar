@@ -1,3 +1,7 @@
+## 0.2.214（2026-12-30，0.2.213 CI 编译失败修复，真机未验）
+
+- 0.2.213 提交 e778ec8 CI 编译失败：XhsBaseColor.java:472 lambda void cannot boolean——OnPreDrawListener.onPreDraw 要返回 boolean，lambda 体给了 void 的 applyDrawerClip。只改小红书分类一行：lambda 改块体、applyDrawerClip 后 return true（照常放行绘制，菜单层级守卫逻辑不变），共用层不动。版本 0.2.214 / versionCode 414，含 0.2.213 全部内容直推 main。真机未验，不画勾；验点照 0.2.213 节逐家看。
+
 ## 0.2.213（2026-12-30 山口批准推版，真机未验）0.2.212真机报告本地批
 
 - 山口批准（2026-12-30 22:29）：推 0.2.213 发版。版本 0.2.213 / versionCode 413，叠在 0.2.212 之上直推 main。真机未验，不画勾（丝目整家、贴吧底色去净的既有画勾照旧）。本地不能完整编译，CI 才是完整构建。
