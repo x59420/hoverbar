@@ -45,6 +45,12 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     // 卡住/播一半停。本家跟随加到 110 帧盖住全程。
     @Override public int animFollowFrames() { return 110; }
 
+    // 首页格翻列表后变向上箭头(山口 2026-12-30 真机):实心图
+    // 是动态状态图,每轮刷新重问本家,箭头/首页翻转跟得上。
+    @Override public boolean dynamicFillIcon(int index) {
+        return index == 0;
+    }
+
     // 闲鱼中间格图标不在格子里（2026-12-27 19:33 日志格2
     // ThirdMainTabView 图标没认到/标签无/线框实心都未学到，
     // 山口真机 20:17 中间图标不显示）：官方包布局
@@ -219,6 +225,14 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         // tab_icon 静态图，动画没了（山口 2026-12-28 真机）。
         // 候选全收集：可见的优先；都藏着时正在播的那层也画
         // （宿主显形方式变了也不丢帧）；都没有才退静态图。
+        // 自己播官方 Lottie json(山口 2026-12-30 真机 0.2.210
+        // 还是没有动画):原生栏和外壳 alpha=0 藏着,宿主
+        // Lottie 层在藏层里播放/显形不可靠,逐帧抓藏层三轮
+        // 都没播到画面。改闲鱼分类自己用宿主 Lottie 库按
+        // pageParam.iconAnimationResId 逐帧画官方动画帧,
+        // 不依赖宿主层显形;画不出来才退下面抓宿主层老路。
+        Bitmap own = ownLottieFrame(index, cell);
+        if (own != null) return own;
         java.util.List<View> lotties = new java.util.ArrayList<>();
         findLotties(cell, 0, lotties);
         boolean lottiePlaying = false;
@@ -293,6 +307,131 @@ public final class XianyuSpec implements UnifiedDock.Spec {
         // 不破同图缓存身份快路）。
         return settled == null ? null
                 : stripBorderBackground(settled).bmp;
+    }
+
+    // ---- 自己播官方 Lottie 动画帧 ----
+    // 会话:一轮点格/落定跟随里 animIcon 逐帧被调,首帧记
+    // 起点,按官方 json 时长推 progress;播完返回落定图且
+    // 本轮不再重播(跟随帧数比动画长),间隔超 800ms 或换格
+    // 才算新一轮。首页箭头翻转时 fillIconOverride 置
+    // pendingArrowAnimRes,下一轮跟随播 home2arrow/arrow2home。
+    private static int ownAnimIndex = -1;
+    private static int ownAnimRes;
+    private static long ownAnimStartMs;
+    private static long ownAnimLastCallMs;
+    private static boolean ownAnimDone;
+    private static int pendingArrowAnimRes;
+    private static final Map<Integer, Object[]> LOTTIE_CACHE =
+            Collections.synchronizedMap(
+                    new java.util.HashMap<Integer, Object[]>());
+
+    private static synchronized Bitmap ownLottieFrame(
+            int index, View cell) {
+        if (cell == null || index == 2) return null;
+        long now = android.os.SystemClock.uptimeMillis();
+        int resId = 0;
+        if (index == 0 && pendingArrowAnimRes != 0) {
+            resId = pendingArrowAnimRes;
+        } else {
+            resId = paramResId(cell, "iconAnimationResId");
+        }
+        if (resId <= 0) return null;
+        boolean newRound = index != ownAnimIndex
+                || resId != ownAnimRes
+                || now - ownAnimLastCallMs > 800L;
+        if (newRound) {
+            ownAnimIndex = index;
+            ownAnimRes = resId;
+            ownAnimStartMs = now;
+            ownAnimDone = false;
+            if (index == 0) pendingArrowAnimRes = 0;
+        }
+        ownAnimLastCallMs = now;
+        if (ownAnimDone) return null;
+        try {
+            Object[] entry = lottieDrawable(cell, resId);
+            if (entry == null) return null;
+            Object drawable = entry[0];
+            long durationMs = (Long) entry[1];
+            if (durationMs <= 0) durationMs = 600L;
+            long elapsed = now - ownAnimStartMs;
+            float progress = Math.min(1f,
+                    elapsed / (float) durationMs);
+            float d = cell.getResources()
+                    .getDisplayMetrics().density;
+            int px = Math.max(1, (int) (48 * d));
+            drawable.getClass().getMethod("setBounds",
+                    int.class, int.class, int.class, int.class)
+                    .invoke(drawable, 0, 0, px, px);
+            drawable.getClass().getMethod("setProgress", float.class)
+                    .invoke(drawable, progress);
+            Bitmap bmp = Bitmap.createBitmap(px, px,
+                    Bitmap.Config.ARGB_8888);
+            ((Drawable) drawable).draw(
+                    new android.graphics.Canvas(bmp));
+            if (!hasInk(bmp)) return null;
+            if (progress >= 1f) ownAnimDone = true;
+            Glass.logOnce("xianyu-own-lottie-" + index + "-" + resId,
+                    "闲鱼:格" + index + "自己播官方Lottie动画 res=0x"
+                            + Integer.toHexString(resId) + " 资源名="
+                            + cell.getResources()
+                                    .getResourceEntryName(resId)
+                            + " 时长=" + durationMs + "ms 取图="
+                            + px + "x" + px
+                            + "(不抓藏层,宿主层显形不可靠)");
+            return stripBorderBackground(bmp).bmp;
+        } catch (Throwable t) {
+            Glass.warnOnce("xianyu-own-lottie-fail-" + index,
+                    "闲鱼:格" + index + "自己播Lottie失败退抓宿主层 "
+                            + t);
+            ownAnimDone = true;
+            return null;
+        }
+    }
+
+    /** 宿主 LottieDrawable 按 raw res 建,缓存 drawable+时长。 */
+    private static Object[] lottieDrawable(View cell, int resId)
+            throws Exception {
+        Object[] hit = LOTTIE_CACHE.get(resId);
+        if (hit != null) return hit;
+        ClassLoader cl = cell.getContext().getClassLoader();
+        Class<?> factory = Class.forName(
+                "com.airbnb.lottie.LottieCompositionFactory",
+                true, cl);
+        Object result = factory.getMethod("fromRawResSync",
+                android.content.Context.class, int.class)
+                .invoke(null, cell.getContext(), resId);
+        Object composition = result.getClass()
+                .getMethod("getValue").invoke(result);
+        if (composition == null) return null;
+        long durationMs = Math.round(((Number) composition
+                .getClass().getMethod("getDuration")
+                .invoke(composition)).doubleValue());
+        Class<?> drawableCls = Class.forName(
+                "com.airbnb.lottie.LottieDrawable", true, cl);
+        Object drawable = drawableCls.getDeclaredConstructor()
+                .newInstance();
+        drawableCls.getMethod("setComposition",
+                composition.getClass()).invoke(drawable, composition);
+        Object[] entry = new Object[]{drawable, durationMs};
+        LOTTIE_CACHE.put(resId, entry);
+        return entry;
+    }
+
+    private static int paramResId(View cell, String field) {
+        try {
+            Object tag = cell.getTag();
+            if (tag == null) return 0;
+            Object param = fieldValue(tag, "pageParam");
+            if (param == null) return 0;
+            Object res = fieldValue(param, field);
+            Object custom = fieldValue(param, "isCustomIcon");
+            if (Boolean.TRUE.equals(custom)) return 0;
+            return res instanceof Number
+                    ? ((Number) res).intValue() : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     // 闲鱼动画跟随续命（山口 2026-12-29 真机 0.2.208：闲鱼
@@ -579,7 +718,69 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     }
 
     @Override public Bitmap fillIconOverride(int index, int count, View cell) {
-        return paramIcon(index, cell, "iconSelectedResId", "实心");
+        Bitmap param = paramIcon(index, cell, "iconSelectedResId", "实心");
+        if (index != 0 || cell == null || param == null) return param;
+        // 首页箭头态真值在 pageParam.iconSelectedResId(官方包
+        // FirstMainTabView.changeIndicatorIcon:翻列表改写成
+        // ic_tabbar_home_top_sel、回顶改回 ic_tabbar_home_sel,
+        // fromScroll 时 iconAnimationResId 改 home2arrow/
+        // arrow2home 并播放)。dynamicFillIcon(0) 每轮重问,
+        // param 已是箭头/首页落定图;这里只认翻转边沿:选中
+        // res 变了且动画 res 名与方向对上才置待播动画并重开
+        // 跟随(滚动触发不切格,旧版没入口,箭头动画一帧不出;
+        // fromScroll=false 只换静态图时动画 res 名对不上,不播)。
+        int selRes = paramResId(cell, "iconSelectedResId");
+        synchronized (XianyuSpec.class) {
+            if (selRes > 0 && lastHomeSelectedRes != 0
+                    && selRes != lastHomeSelectedRes) {
+                String selName = resName(cell, selRes);
+                int animRes = paramResId(cell,
+                        "iconAnimationResId");
+                String animName = resName(cell, animRes);
+                boolean toArrow = "ic_tabbar_home_top_sel"
+                        .equals(selName)
+                        && "tab_icon_animation_home2arrow"
+                                .equals(animName);
+                boolean toHome = "ic_tabbar_home_sel".equals(selName)
+                        && "tab_icon_animation_arrow2home"
+                                .equals(animName);
+                Glass.logOnce("xianyu-home-arrow-" + selRes + "-"
+                                + animRes,
+                        "闲鱼:首页格选中图翻转 sel=" + selName
+                                + " anim=" + animName
+                                + " 播箭头动画=" + (toArrow || toHome));
+                if (toArrow || toHome) {
+                    pendingArrowAnimRes = animRes;
+                    ownAnimIndex = -1;
+                    View bar = cell;
+                    while (bar != null && !"indicator_itmes"
+                            .equals(idName(bar))) {
+                        android.view.ViewParent parent =
+                                bar.getParent();
+                        bar = parent instanceof View
+                                ? (View) parent : null;
+                    }
+                    if (bar != null) {
+                        final View targetBar = bar;
+                        cell.postOnAnimation(() -> UnifiedDock
+                                .selectedChangedExternal(targetBar, 0));
+                    }
+                }
+            }
+            if (selRes > 0) lastHomeSelectedRes = selRes;
+        }
+        return param;
+    }
+
+    private static int lastHomeSelectedRes;
+
+    private static String resName(View cell, int resId) {
+        try {
+            return resId > 0 ? cell.getResources()
+                    .getResourceEntryName(resId) : null;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private Bitmap paramIcon(int index, View cell, String field,

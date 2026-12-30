@@ -79,6 +79,136 @@ public final class UnicomIcons {
     private static final Map<Integer, Boolean> GUARD =
             new HashMap<>();
 
+    /**
+     * 选中动画当帧（山口 2026-12-30：图标原生也有动画）。
+     * 联通没接 animIcon 时走通用轻帧：按面积认最大
+     * ImageView 只栅格它的 drawable，图标层本身的缩放/
+     * 位移变换（原生弹跳动画）不在 drawable 里，推上去
+     * 每帧同一张静态图，画面没动画。本家直画图标层当帧：
+     * 大图标层可见画大图标层，否则画 main_tab_*_imageview，
+     * 带 scale/translation/alpha，裁掉图标层 4dp 内边距
+     * 与两态图同画布（字形 17dp），动画帧不进实心缓存
+     * 照共用口径。取不到/空帧返回 null 保上一帧不闪没。
+     */
+    public static Bitmap animIcon(View cell) {
+        if (cell == null) return null;
+        try {
+            ImageView iconLayer = null;
+            ImageView bigLayer = null;
+            java.util.ArrayDeque<View> queue =
+                    new java.util.ArrayDeque<>();
+            queue.add(cell);
+            while (!queue.isEmpty()) {
+                View v = queue.poll();
+                String id = idName(v);
+                if (id != null && v instanceof ImageView
+                        && v.getVisibility() == View.VISIBLE
+                        && v.getAlpha() > 0.05f
+                        && ((ImageView) v).getDrawable() != null) {
+                    if (id.contains("_big_icon")) {
+                        if (bigLayer == null) {
+                            bigLayer = (ImageView) v;
+                        }
+                    } else if (TAB_ICONS.containsKey(id)
+                            && iconLayer == null) {
+                        iconLayer = (ImageView) v;
+                    }
+                }
+                if (v instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) v;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        queue.add(g.getChildAt(i));
+                    }
+                }
+            }
+            ImageView layer = bigLayer != null ? bigLayer : iconLayer;
+            if (layer == null || layer.getWidth() <= 0
+                    || layer.getHeight() <= 0) return null;
+            float d = cell.getResources()
+                    .getDisplayMetrics().density;
+            int px = Math.max(1, (int) (48 * d));
+            Bitmap frame = Bitmap.createBitmap(px, px,
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(frame);
+            int padL = bigLayer != null ? 0 : layer.getPaddingLeft();
+            int padT = bigLayer != null ? 0 : layer.getPaddingTop();
+            int innerW = Math.max(1, layer.getWidth() - padL
+                    - (bigLayer != null ? 0
+                            : layer.getPaddingRight()));
+            int innerH = Math.max(1, layer.getHeight() - padT
+                    - (bigLayer != null ? 0
+                            : layer.getPaddingBottom()));
+            float fit = Math.min(px / (float) innerW,
+                    px / (float) innerH);
+            canvas.translate((px - innerW * fit) / 2f,
+                    (px - innerH * fit) / 2f);
+            canvas.scale(fit, fit);
+            canvas.translate(-padL, -padT);
+            float pivotX = layer.getPivotX();
+            float pivotY = layer.getPivotY();
+            canvas.translate(layer.getTranslationX(),
+                    layer.getTranslationY());
+            canvas.scale(layer.getScaleX(), layer.getScaleY(),
+                    pivotX, pivotY);
+            // 旧式 Animation（官方包 res/anim/scale_anim.xml
+            // scale 1->0.6 reverse，独立审计实测）不改
+            // getScaleX，layer.draw 自己也不带动画变换，
+            // 必须手动叠 getAnimation 的变换矩阵，父层
+            // 动画同理逐层叠（坐标已在图标层系，父层矩阵
+            // 近似同枢轴，弹跳幅度对了画面就对）。
+            applyAnimationMatrix(canvas, layer);
+            View anc = layer.getParent() instanceof View
+                    ? (View) layer.getParent() : null;
+            while (anc != null && anc != cell) {
+                applyAnimationMatrix(canvas, anc);
+                canvas.scale(anc.getScaleX(), anc.getScaleY(),
+                        pivotX, pivotY);
+                Object pp = anc.getParent();
+                anc = pp instanceof View ? (View) pp : null;
+            }
+            int save = canvas.save();
+            try {
+                layer.draw(canvas);
+            } finally {
+                canvas.restoreToCount(save);
+            }
+            if (!hasInk(frame)) {
+                frame.recycle();
+                return null;
+            }
+            Glass.logOnce("unicom-anim-frame-"
+                            + (layer.getAnimation() != null),
+                    "联通:动画帧直画图标层 " + idName(layer)
+                            + " 层=" + layer.getWidth() + "x"
+                            + layer.getHeight()
+                            + " scale=" + layer.getScaleX()
+                            + "/" + layer.getScaleY()
+                            + " 大图标=" + (bigLayer != null)
+                            + " 旧式动画=" + (layer.getAnimation()
+                                    != null));
+            return frame;
+        } catch (Throwable t) {
+            Glass.warnOncePublic("unicom-anim-err",
+                    "联通:动画帧直画异常 " + t + "，保上一帧");
+            return null;
+        }
+    }
+
+    private static void applyAnimationMatrix(Canvas canvas,
+            View v) {
+        try {
+            android.view.animation.Animation anim =
+                    v.getAnimation();
+            if (anim == null) return;
+            android.view.animation.Transformation t =
+                    new android.view.animation.Transformation();
+            anim.getTransformation(
+                    android.view.animation.AnimationUtils
+                            .currentAnimationTimeMillis(), t);
+            canvas.concat(t.getMatrix());
+        } catch (Throwable ignored) {}
+    }
+
     public static Bitmap fillIcon(View cell) {
         return stateIcon(cell, true);
     }

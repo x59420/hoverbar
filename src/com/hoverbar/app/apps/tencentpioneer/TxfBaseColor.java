@@ -23,42 +23,21 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * 腾讯先锋底色：恢复中间+截图那会儿同时成立的老办法，不发明新办法。
- *
- * 当时两件同时好：底色不在、内容恢复原生。旧扫描证据
- * （aurora-dock apps/tencentpioneer/TxfDock + TxfDockController）：
- * 1) takeOverBand55 让位：父层竖向 LinearLayout 时原生栏负上边距
- *    一栏高，内容权重区伸到屏底，栏本身尺寸不变只透明
- *    （zeroBarHeight=false）；负边距走不通时内容层负下边距伸到
- *    栏下面，清下内边距、打开 clip，滚动层下内边距清零
- *    （bleedContent）。内容原生位置靠负边距让位保持，不靠补
- *    56dp 内边距、不靠祖先/Pager/页拉伸 MATCH_PARENT。
- * 2) clearBarTwin 摘孪生层：全树找与底栏同宽（差≤8px）、高≤1.8
- *    栏高、纵向重叠≥60% 栏高、带背景、不是内容卡的那层纯色层
- *    （实测 1280x191@2516，栏@2581），清背景并登记拦写回。
- * 3) growContentToBottom：全宽容器短一截到不了屏底时显式高度
- *    长到屏底，顶部控件被顶走就停长那层。
- *
- * 后来弄丢的正是这套：干净重写删了让位/孪生层/长高，只清栏背景；
- * 再恢复时只恢复了拉伸+补内边距的形，没恢复负边距让位和全树
- * 孪生层判据，所以底色和内容位置总有一件不对。本文件按上面
- * 三件原样恢复，删掉祖先拉伸/Pager 拉伸/页补 56dp 那套。
- * 中间+弹层不填充。2026-12-27 19:54 山口真机：底色已去除，
- * 但最底部内容点不到——bleed 把滚动层下内边距清零后最后一项
- * 滑到底停在 Dock 后面。老办法三件不动，只改滚动层下内边距：
- * 不再清零，改成 Dock 让开量（滚动层底边到 Dock 顶边 + 4dp），
- * clipToPadding 仍关，内容照样从 Dock 后面过、滑到底最后一项
- * 停 Dock 上方点得到，内容原生位置保持。日志记内容底边/
- * Dock 顶边/让开量。日志在动作当刻记层名/位置/颜色/父链，
- * 清完再读验真（UnifiedDock 底色动作行），本文件复查行记
- * Pager/页底、孪生层是否还在、让位边距实测。
+ * 腾讯先锋底色（只本家，山口 2026-12-30 真机确认没问题）。
+ * 生效代码三件：①让位——父层竖向 LinearLayout 时原生栏负
+ * 上边距一栏高，内容伸到屏底；走不通时内容层负下边距。
+ * ②摘孪生层——全树同宽（差≤8px）、高≤1.8 栏高、重叠≥60%
+ * 栏高的纯色层清背景拦写回，内容卡不碰。③长高——全宽容器
+ * 短一截显式长到屏底，顶走顶部就停长并还原。
+ * 滚动层下内边距=Dock 让开量（底边到 Dock 顶边+4dp），
+ * 末项滑到底停 Dock 上方点得到。切格 60 帧复查、导航栏
+ * 每帧压透明、绘制前轻清防底色闪一帧。中间+弹层不填充。
  */
 public final class TxfBaseColor {
     private TxfBaseColor() {}
 
     private static final class State {
         int generation;
-        int frames;
         boolean applying;
         boolean listenerOn;
         final Map<View, Integer> topBad =
@@ -69,14 +48,6 @@ public final class TxfBaseColor {
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
         // 长高前原 lp.height，顶走顶部时还原，不留位移。
         final Map<View, Integer> origLpHeight =
-                Collections.synchronizedMap(new WeakHashMap<View, Integer>());
-        // 本格长高顶走层数：切格重置。topBad 是历史停长标记，
-        // 不重置会让后面每格永久报没去净（假警告），判定只认本格。
-        int displacedThisRound;
-        int applyErrors;
-        String applyError = "";
-        // 已记过的内容让开量（滚动层->让开px），防每帧刷屏。
-        final Map<View, Integer> clearanceLogged =
                 Collections.synchronizedMap(new WeakHashMap<View, Integer>());
         // 闪现防护：切格/宿主布局变化置脏，绘制前（OnPreDraw，
         // 布局后、画之前）当帧清根层+孪生层+导航栏，不等下一帧
@@ -95,10 +66,6 @@ public final class TxfBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.frames = 0;
-        st.displacedThisRound = 0;
-        st.applyErrors = 0;
-        st.applyError = "";
         st.dirty = true;
         ensurePreDraw(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
@@ -136,21 +103,14 @@ public final class TxfBaseColor {
             st.dirty = false;
             try {
                 UnifiedDock.reapplyTransparentNavExternal(bar);
-                int cleared = 0;
                 if (rootBg) {
                     UnifiedDock.pressTransparentExternal(bar, root);
-                    cleared++;
                 }
                 float density = bar.getResources()
                         .getDisplayMetrics().density;
                 int barH = bar.getHeight() > 0 ? bar.getHeight()
                         : (int) (56 * density);
-                cleared += clearBarTwin(bar, decor, barH);
-                if (cleared > 0) {
-                    Glass.log("腾讯先锋:绘制前清闪现底色 清层=" + cleared
-                            + " 根背景=" + (rootBg ? "有已清" : "无")
-                            + " 当帧绘制前清掉，不闪一帧");
-                }
+                clearBarTwin(bar, decor, barH);
             } catch (Throwable t) {
                 Glass.warn("腾讯先锋:绘制前清闪现底色异常 " + t
                         + " 本帧可能闪底色，下一帧复查再清");
@@ -181,14 +141,13 @@ public final class TxfBaseColor {
                                 State st, int gen, int left) {
         if (gen != st.generation || !bar.isAttachedToWindow()) return;
         apply(bar, decor, st);
-        if (left <= 1) { logTruth(bar, decor, selected, st); return; }
+        if (left <= 1) return;
         decor.postOnAnimation(() -> recheck(bar, decor, selected, st, gen, left - 1));
     }
 
     private static void apply(View bar, ViewGroup decor, State st) {
         if (st.applying) return;
         st.applying = true;
-        st.frames++;
         try {
             // 导航栏每帧压：旧版只第1/30帧压，宿主切页后写回
             // 导航栏色要等近30帧才清，就是底色出现一下才消失。
@@ -220,9 +179,8 @@ public final class TxfBaseColor {
             clearBarTwin(bar, decor, barH);
             growContentToBottom(bar, decor, barH, st);
         } catch (Throwable t) {
-            // 判定/动作抛错不许无日志：记次数与末次异常，复查行带出。
-            st.applyErrors++;
-            st.applyError = "复查动作异常=" + t;
+            Glass.warnOnce("txf-base-apply",
+                    "腾讯先锋:底色复查动作异常 " + t);
         } finally {
             st.applying = false;
         }
@@ -288,19 +246,6 @@ public final class TxfBaseColor {
             v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
                     v.getPaddingRight(), clearance);
         }
-        Integer logged = st.clearanceLogged.get(v);
-        if (logged == null || Math.abs(logged - clearance) > 2) {
-            st.clearanceLogged.put(v, clearance);
-            Glass.log("腾讯先锋:内容底部让开 滚动层=" + nameOf(v)
-                    + " 内容底边=" + contentBottom + "/" + screenH
-                    + " Dock顶边=" + dockTop
-                    + " 让开量=" + clearance + "px（约"
-                    + Math.round(clearance / density) + "dp）"
-                    + " 下内边距=" + v.getPaddingBottom() + "px"
-                    + " clipToPadding=false 内容仍从Dock后面过，"
-                    + "滑到底最后一项停Dock上方4dp点得到；"
-                    + "底色老办法三件未动，内容原生位置保持");
-        }
     }
 
     private static Rect windowRect(View v) {
@@ -310,11 +255,9 @@ public final class TxfBaseColor {
                 loc[0] + v.getWidth(), loc[1] + v.getHeight());
     }
 
-    /** 返回本次真清掉背景的孪生层数（绘制前清闪现记账用）。 */
-    private static int clearBarTwin(View bar, ViewGroup decor, int barH) {
+    private static void clearBarTwin(View bar, ViewGroup decor, int barH) {
         Rect br = windowRect(bar);
-        if (br.width() <= 0 || br.height() <= 0) return 0;
-        int cleared = 0;
+        if (br.width() <= 0 || br.height() <= 0) return;
         ArrayDeque<View> q = new ArrayDeque<>();
         q.add(decor);
         int budget = 4000;
@@ -331,9 +274,7 @@ public final class TxfBaseColor {
                         && r.height() <= (int) (br.height() * 1.8f)
                         && overlap >= br.height() * 0.6f;
                 if (sameBand && !isContentCard(v, bar)) {
-                    boolean hadBg = !bgTransparent(v);
                     UnifiedDock.pressTransparentExternal(bar, v);
-                    if (hadBg) cleared++;
                 }
             }
             if (v instanceof ViewGroup) {
@@ -341,7 +282,6 @@ public final class TxfBaseColor {
                 for (int i = 0; i < g.getChildCount(); i++) q.add(g.getChildAt(i));
             }
         }
-        return cleared;
     }
 
     private static boolean isAncestorOf(View a, View v) {
@@ -418,15 +358,11 @@ public final class TxfBaseColor {
                     }
                     if (UnifiedDock.growHeightToScreenExternal(bar, v, screenH)) {
                         final View grown = v;
-                        final int genAtGrow = st.generation;
                         final int baseTop = base == null ? topBefore : base;
                         decor.postDelayed(() -> {
                             int topAfter = topInDecor(grown, decor);
                             if (Math.abs(topAfter - baseTop) > 4) {
                                 st.topBad.put(grown, 1);
-                                if (genAtGrow == st.generation) {
-                                    st.displacedThisRound++;
-                                }
                                 // 还原长高前高度，内容回原生位置，
                                 // 不许顶走后还留着长高。
                                 Integer orig = st.origLpHeight.get(grown);
@@ -504,90 +440,7 @@ public final class TxfBaseColor {
         return loc[1] - dloc[1];
     }
 
-    private static String nameOf(View v) {
-        if (v == null) return "null";
-        String id = null;
-        try {
-            if (v.getId() != View.NO_ID) {
-                id = v.getResources().getResourceEntryName(v.getId());
-            }
-        } catch (Throwable ignored) {}
-        return v.getClass().getName() + (id == null ? "" : "#" + id)
-                + " " + v.getWidth() + "x" + v.getHeight();
-    }
-
-    private static void logTruth(View bar, ViewGroup decor, int selected, State st) {
-        try {
-            View pager = pagerOf(bar, decor);
-            int screenH = decor.getHeight();
-            int pagerBottom = bottomInDecor(pager, decor);
-            View curPage = pager instanceof ViewGroup
-                    ? currentPage((ViewGroup) pager, decor) : null;
-            int pageBottom = bottomInDecor(curPage, decor);
-            int exposed = curPage == null ? -1
-                    : Math.max(0, screenH - pageBottom);
-            int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
-            View root = bar.getParent() instanceof View
-                    ? (View) bar.getParent() : null;
-            int topMargin = bar.getLayoutParams()
-                    instanceof ViewGroup.MarginLayoutParams
-                    ? ((ViewGroup.MarginLayoutParams) bar.getLayoutParams()).topMargin
-                    : 0;
-            int pagerBg = drawableColor(pager);
-            String detail = "格=" + selected + " 办法=老让位+孪生层+长高"
-                    + " 栏=" + nameOf(bar) + " topMargin=" + topMargin
-                    + " 根=" + nameOf(root)
-                    + " 根背景=" + (root == null
-                            || root.getBackground() == null ? "无"
-                            : bgTransparent(root) ? "透明不画("
-                                    + root.getBackground().getClass()
-                                            .getSimpleName() + ")"
-                            : root.getBackground().getClass().getName())
-                    + " Pager=" + nameOf(pager)
-                    + " Pager底=" + pagerBottom + "/" + screenH
-                    + " 页=" + nameOf(curPage)
-                    + " 页底=" + pageBottom + "/" + screenH
-                    + " 露出底条=" + (exposed >= 0 ? exposed + "px"
-                            : "量不到(页没认到)")
-                    + " 页下内边距=" + (curPage == null ? -1
-                            : curPage.getPaddingBottom()) + "px"
-                    + " Pager背景=" + (pagerBg == 0 ? "无"
-                            : "0x" + Integer.toHexString(pagerBg))
-                    + " 导航栏=" + ((nav >>> 24) == 0
-                            ? "透明" : "未透明0x" + Integer.toHexString(nav))
-                    + UnifiedDock.ancestorWindowTruthExternal(bar);
-            int displaced = st.displacedThisRound;
-            int displacedHistory = 0;
-            synchronized (st.topBad) {
-                for (Integer n : st.topBad.values())
-                    if (n != null && n > 0) displacedHistory++;
-            }
-            detail += " 长高顶走层数=本格" + displaced
-                    + "(历史累计" + displacedHistory
-                    + "层已停长，不计入本格判定)"
-                    + (st.applyErrors == 0 ? ""
-                            : " 复查动作异常=" + st.applyErrors + "次末次="
-                                    + st.applyError);
-            // 露出1px也曾报实测通过，但9层顶被顶走 -188：有顶走层
-            // 就明说没去净，不拿露出小冒充内容位置正常。
-            if (exposed >= 0 && exposed <= 2 && (nav >>> 24) == 0
-                    && displaced == 0
-                    && (root == null || bgTransparent(root))) {
-                Glass.log("腾讯先锋:底色复查实测 " + detail);
-            } else {
-                Glass.warn("腾讯先锋:底色复查没去净 " + detail
-                        + " 卡在哪:露出底条=" + (exposed >= 0
-                                ? exposed + "px" : "量不到(页没认到)")
-                        + " 长高顶走层数=本格" + displaced
-                        + "（逐层名见底色动作行）");
-            }
-        } catch (Throwable t) {
-            Glass.warn("腾讯先锋:底色复查判定异常 格=" + selected
-                    + " 异常=" + t + " 本次未判定，不报通过");
-        }
-    }
-
-    // 本家透明背景复判（只腾讯先锋）：根层（栏父层）背景透明不画时不报没去净。
+    // 本家透明背景复判（只腾讯先锋）：根层背景透明不画时绘制前不清。
     // 背景真会不会画：空、纯色/drawable alpha=0、tint alpha=0、
     // 透明 Gradient/StateList/Layer/Wrapper 内层都算不画；
     // 认不出的 drawable 保守算会画，不拿未知冒充干净。
@@ -642,11 +495,4 @@ public final class TxfBaseColor {
         return false;
     }
 
-
-    private static int drawableColor(View v) {
-        if (v == null) return 0;
-        Drawable d = v.getBackground();
-        if (d instanceof ColorDrawable) return ((ColorDrawable) d).getColor();
-        return d == null ? 0 : 1;
-    }
 }

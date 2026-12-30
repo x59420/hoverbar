@@ -471,9 +471,43 @@ public final class MuseDockController {
         if (h != null) applyVisibility(h);
     }
 
+    /** 当前顶层是不是空间详情页（pill 宿主 topNonOverlay 实测）：
+     *  空间详情原生 pill 被详情页盖住/不显示，Dock 层在 decor
+     *  最上层不跟随就会露在空间页上（2026-12-30 02:16 山口
+     *  真机：点进空间 Dock 怎么会在）。 */
+    private static volatile boolean spaceDetailShown = false;
+    private static volatile String topScreenName = "";
+
+    static boolean spaceDetailShown() { return spaceDetailShown; }
+    static String topScreenName() { return topScreenName; }
+
+    /** pill 宿主实测的当前顶层页面 key 类名：空间详情藏 Dock，
+     *  回到 tab 页/聊天页恢复跟随原生 pill 显隐。只认空间相关
+     *  key，不扩大到其它二级页。 */
+    static void noteTopScreen(String name) {
+        if (name == null || name.equals(topScreenName)) return;
+        topScreenName = name;
+        boolean space = name.contains("ArtifactsDetail")
+                || name.contains("SpacesModal")
+                || name.contains("PeerSpace")
+                || name.contains("SavedSpaceAudience")
+                || name.contains("SpaceInvite");
+        if (space != spaceDetailShown) {
+            spaceDetailShown = space;
+            Glass.log("Muse:顶层页面=" + name + " 空间详情=" + space
+                    + " Dock" + (space ? "藏起来（原生pill在空间页不显示）"
+                            : "恢复跟随原生pill显隐"));
+            Holder h = CURRENT;
+            if (h != null) applyVisibility(h);
+        } else {
+            Glass.log("Muse:顶层页面=" + name + " 空间详情=" + space);
+        }
+    }
+
     private static void applyVisibility(final Holder h) {
         try {
-            final int vis = nativeVisible ? View.VISIBLE : View.GONE;
+            final int vis = nativeVisible && !spaceDetailShown
+                    ? View.VISIBLE : View.GONE;
             View v = h.layer == null ? null : h.layer.view();
             if (v != null) {
                 if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -735,15 +769,39 @@ public final class MuseDockController {
     }
 
 
+    /** 请宿主重画/重排的合并节流：几何认框在绘制路径上请重画，
+     *  宿主写回颜色又触发重画时不节流会形成重绘循环整页闪
+     *  （2026-12-30 空间页一直闪判读）。250ms 内多次请求合并
+     *  成一次尾随执行，压透明本帧已生效不靠这次重画。 */
+    private static volatile long lastHostRedrawMs = 0L;
+    private static volatile boolean hostRedrawPending = false;
+    private static volatile long lastHostRelayoutMs = 0L;
+    private static volatile boolean hostRelayoutPending = false;
+
     /** 底部底色带节点压透明后请宿主重画一帧，不然静态页旧帧还在。 */
     static void requestHostRedraw() {
         Holder h = CURRENT;
         if (h == null || h.act == null || h.act.getWindow() == null) return;
         final View decor = h.act.getWindow().getDecorView();
         if (decor == null) return;
-        decor.post(new Runnable() {
-            @Override public void run() { decor.invalidate(); }
-        });
+        long now = android.os.SystemClock.uptimeMillis();
+        long wait = 250L - (now - lastHostRedrawMs);
+        if (wait <= 0L) {
+            lastHostRedrawMs = now;
+            decor.post(new Runnable() {
+                @Override public void run() { decor.invalidate(); }
+            });
+        } else if (!hostRedrawPending) {
+            hostRedrawPending = true;
+            decor.postDelayed(new Runnable() {
+                @Override public void run() {
+                    hostRedrawPending = false;
+                    lastHostRedrawMs =
+                            android.os.SystemClock.uptimeMillis();
+                    decor.invalidate();
+                }
+            }, wait);
+        }
     }
 
     /**
@@ -756,12 +814,28 @@ public final class MuseDockController {
         if (h == null || h.act == null || h.act.getWindow() == null) return;
         final View decor = h.act.getWindow().getDecorView();
         if (decor == null) return;
-        decor.post(new Runnable() {
-            @Override public void run() {
-                decor.requestLayout();
-                decor.invalidate();
-            }
-        });
+        long now = android.os.SystemClock.uptimeMillis();
+        long wait = 250L - (now - lastHostRelayoutMs);
+        if (wait <= 0L) {
+            lastHostRelayoutMs = now;
+            decor.post(new Runnable() {
+                @Override public void run() {
+                    decor.requestLayout();
+                    decor.invalidate();
+                }
+            });
+        } else if (!hostRelayoutPending) {
+            hostRelayoutPending = true;
+            decor.postDelayed(new Runnable() {
+                @Override public void run() {
+                    hostRelayoutPending = false;
+                    lastHostRelayoutMs =
+                            android.os.SystemClock.uptimeMillis();
+                    decor.requestLayout();
+                    decor.invalidate();
+                }
+            }, wait);
+        }
     }
 
     private static final java.util.concurrent.atomic.AtomicInteger

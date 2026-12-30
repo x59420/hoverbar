@@ -53,6 +53,13 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     // style main_tab_icon 25dp 带 4dp 内边距，字形实际
     // 17dp；原 20dp 框字形整框填满大一圈，改 17dp 照原生。
     @Override public float iconDisplayDp() { return 17f; }
+    // 原生图标有动画（山口 2026-12-30）：动画在图标层
+    // 本身的缩放/位移上，通用轻帧只栅格 drawable 取不到
+    // 变换、推上去是静态图。本家 animIcon 直画图标层当帧
+    // 带变换，点格/落定播、拖动露落定末帧照统一口径。
+    @Override public Bitmap animIcon(int index, View cell) {
+        return UnicomIcons.animIcon(cell);
+    }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         UnicomBaseColor.onSelectedChanged(bar, decor, selected);
@@ -61,24 +68,54 @@ public final class UnicomSpec implements UnifiedDock.Spec {
         UnicomBaseColor.onTeardown(bar);
     }
     /**
-     * 格2「商城」标签兜底（2026-12-27 日志：选中格3/4/0 时格2
-     * 原生文字读成空、标签变(无)，其余时刻读到「商城」）。
-     * 格内真有文字时返回 null 用原生读法，只有读空才补实测名。
+     * 中间「商城」标签兜底（2026-12-27 日志选中格3/4/0 时
+     * 格2 原生文字读空；2026-12-30 山口：中间 tab 没有文字
+     * 了）。根因：商城格大图标模式下宿主把
+     * main_tab_shop_textview 藏起来（文字还在、不可见），
+     * 共用读法只认可见文字读成空，旧兜底 hasText 不查
+     * 可见性、见文字还在就返回 null 不补，标签就空了。
+     * 改法：按商城格 id 认格（不靠格序），文字层可见且
+     * 有字才用原生读法，藏了/空了补实测名「商城」。
      */
     @Override public String cellLabel(int index, View cell) {
-        if (index != 2 || cell == null) return null;
-        return hasText(cell, 0) ? null : "商城";
+        if (cell == null || !isShopCell(cell, 0)) return null;
+        return hasVisibleText(cell, 0) ? null : "商城";
     }
-    private static boolean hasText(View v, int depth) {
+    private static boolean isShopCell(View v, int depth) {
         if (v == null || depth > 4) return false;
+        try {
+            int id = v.getId();
+            if (id != View.NO_ID && "main_tab_shop_parent_layout"
+                    .equals(v.getResources()
+                            .getResourceEntryName(id))) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (isShopCell(g.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    private static boolean hasVisibleText(View v, int depth) {
+        if (v == null || depth > 4
+                || v.getVisibility() != View.VISIBLE) return false;
         if (v instanceof TextView) {
             CharSequence t = ((TextView) v).getText();
-            if (t != null && t.toString().trim().length() > 0) return true;
+            if (t != null && t.toString().trim().length() > 0) {
+                return true;
+            }
         }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                if (hasText(g.getChildAt(i), depth + 1)) return true;
+                if (hasVisibleText(g.getChildAt(i), depth + 1)) {
+                    return true;
+                }
             }
         }
         return false;

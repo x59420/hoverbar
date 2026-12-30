@@ -21,13 +21,20 @@ import java.util.WeakHashMap;
 /**
  * 百度贴吧底色（2026-12-27 对比 0.2.110 旧扫描与 0.2.191 后本家恢复）。
  * 旧版实证同框兄弟纯色层 View 1280x141 ColorDrawable 无子；本家清同框/整宽兄弟与祖先色带，日志打父链名字供下次定包装层。认栏不动。
+ * 2026-12-30 山口真机：只有首页去除了底色——旧版只压透明
+ * 不动内容，其它 tab 内容停栏上沿露窗口色。补本家铺底：
+ * 当前页滚动层伸到屏底（见 pave），首页已铺满不动。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class TiebaBaseColor {
     private TiebaBaseColor() {}
-    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; int pendingSelected=-1; boolean pendingLogged=true; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        // 铺底记账：层→已补缺口/原下边距/原下内边距，拆除还原。
+        final Map<View,int[]> paved=new WeakHashMap<View,int[]>();
+        final java.util.Set<View> clipOff=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        String paveNote=""; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -44,12 +51,38 @@ public final class TiebaBaseColor {
             logTruth(bar, st.pendingSelected, st);
         }
         st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear();
+        st.paveNote = "";
         st.pendingSelected = selected; st.pendingLogged = false;
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            // 铺底还原：下边距/下内边距/clip 回原值。
+            for (Map.Entry<View,int[]> e : st.paved.entrySet()) {
+                View v = e.getKey();
+                int[] rec = e.getValue();
+                try {
+                    ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        ((ViewGroup.MarginLayoutParams) lp)
+                                .bottomMargin = rec[1];
+                        v.setLayoutParams(lp);
+                    }
+                    v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                            v.getPaddingRight(), rec[2]);
+                } catch (Throwable ignored) {}
+            }
+            for (View v : st.clipOff) {
+                try {
+                    if (v instanceof ViewGroup) {
+                        ((ViewGroup) v).setClipChildren(true);
+                        ((ViewGroup) v).setClipToPadding(true);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -89,6 +122,7 @@ public final class TiebaBaseColor {
                     + " 原生栏alpha=" + bar.getAlpha()
                     + " 导航栏=" + (navClear ? "透明"
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
+                    + (st.paveNote.isEmpty() ? "" : " 铺底=" + st.paveNote)
                     + (st.note.isEmpty() ? "" : " " + st.note)
                     + (st.errNote.isEmpty() ? "" : " " + st.errNote)
                     + " 露出底条=" + (gap >= 0 ? gap + "px" : "量不到")
@@ -291,6 +325,188 @@ public final class TiebaBaseColor {
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
+        pave(bar, decor, st);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+    }
+
+    /**
+     * 内容铺到屏底（山口 2026-12-30：只有首页去除了底色）。
+     * 原因：本家旧版只压祖先/兄弟色带透明，不动内容位置；
+     * 首页内容天生铺满屏底所以干净，其它 tab 内容底停在
+     * 原生栏上沿，Dock 条带露窗口底色，看着就是底色没去除。
+     * 改法只贴吧：栏祖先链的整宽高兄弟里找当前页真滚动层
+     * （底贴栏上沿），负下边距伸到屏底+下内边距补同量保
+     * 末项原生位置，祖先 clip 关；已铺满（首页）量到屏底
+     * 直接不动。找不到滚动层伸整宽内容容器本身。补量封顶
+     * 栏高+导航+48dp，记账拆除还原，日志记铺了哪层/补多少。
+     */
+    private static void pave(View bar, ViewGroup decor, State st) {
+        try {
+            int[] decorLoc = new int[2];
+            decor.getLocationInWindow(decorLoc);
+            int screenBottom = decorLoc[1] + decor.getHeight();
+            int screenW = decor.getWidth();
+            if (screenW <= 0 || decor.getHeight() <= 0) return;
+            int[] barLoc = new int[2];
+            bar.getLocationInWindow(barLoc);
+            int barTop = barLoc[1];
+            int bh = barH(bar);
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int maxGap = bh + (int) (96 * density);
+            View target = null;
+            View container = null;
+            View cur = bar;
+            for (int level = 0; level < 6 && cur != null; level++) {
+                Object po = cur.getParent();
+                if (!(po instanceof ViewGroup)) break;
+                ViewGroup parent = (ViewGroup) po;
+                for (int i = 0; i < parent.getChildCount(); i++) {
+                    View c = parent.getChildAt(i);
+                    if (c == null || c == cur
+                            || c.getVisibility() != View.VISIBLE) {
+                        continue;
+                    }
+                    if (c.getWidth() < screenW * 0.9f
+                            || c.getHeight() < decor.getHeight() * 0.4f) {
+                        continue;
+                    }
+                    String cn = c.getClass().getName()
+                            .toLowerCase(java.util.Locale.ROOT);
+                    if (cn.contains("overlay") || cn.contains("dock")
+                            || cn.contains("glass")) {
+                        continue;
+                    }
+                    int[] loc = new int[2];
+                    c.getLocationInWindow(loc);
+                    int bottom = loc[1] + c.getHeight();
+                    if (loc[1] >= barTop || bottom > screenBottom + 2) {
+                        continue;
+                    }
+                    if (container == null
+                            && bottom < screenBottom - 2) {
+                        container = c;
+                    }
+                    View scroll = findScroll(c, screenW,
+                            decor.getHeight(), barTop, bh, 0,
+                            new int[] {300});
+                    if (scroll != null) { target = scroll; break; }
+                }
+                if (target != null) break;
+                cur = parent;
+                if (parent == decor) break;
+            }
+            if (target == null) target = container;
+            if (target == null) {
+                if (st.paveNote.isEmpty()) {
+                    st.paveNote = "没认到整宽内容层";
+                }
+                return;
+            }
+            int[] loc = new int[2];
+            target.getLocationInWindow(loc);
+            int bottom = loc[1] + target.getHeight();
+            int gap = screenBottom - bottom;
+            String name = simple(target)
+                    + (idName(target) == null ? ""
+                            : "#" + idName(target));
+            if (gap <= 2) {
+                st.paveNote = name + "底已到屏底(" + bottom + "/"
+                        + screenBottom + ")不动";
+                return;
+            }
+            int[] rec = st.paved.get(target);
+            int applied = rec == null ? 0 : rec[0];
+            if (applied + gap > maxGap) {
+                st.paveNote = name + "缺口" + gap
+                        + "px超封顶不铺";
+                return;
+            }
+            ViewGroup.LayoutParams lp = target.getLayoutParams();
+            if (!(lp instanceof ViewGroup.MarginLayoutParams)) {
+                st.paveNote = name + "无边距参数铺不了";
+                return;
+            }
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams) lp;
+            if (rec == null) {
+                rec = new int[] {0, mlp.bottomMargin,
+                        target.getPaddingBottom()};
+                st.paved.put(target, rec);
+            }
+            mlp.bottomMargin -= gap;
+            target.setLayoutParams(mlp);
+            target.setPadding(target.getPaddingLeft(),
+                    target.getPaddingTop(), target.getPaddingRight(),
+                    target.getPaddingBottom() + gap);
+            rec[0] = applied + gap;
+            // 祖先 clip 关，伸进条带的部分才画得出来；顶边
+            // 不动，内容位置/末项靠下内边距保原生。
+            View a = target;
+            while (a != null && a != decor) {
+                if (a instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) a;
+                    if (g.getClipChildren() || g.getClipToPadding()) {
+                        g.setClipChildren(false);
+                        g.setClipToPadding(false);
+                        st.clipOff.add(g);
+                    }
+                }
+                Object p = a.getParent();
+                a = p instanceof View ? (View) p : null;
+            }
+            st.paveNote = name + "底" + bottom + "→屏底"
+                    + screenBottom + "补" + rec[0] + "px";
+        } catch (Throwable t) {
+            if (st.errNote.isEmpty()) {
+                st.errNote = "铺底异常=" + t;
+            }
+        }
+    }
+
+    /** 当前页真滚动层：整宽高、底贴栏上沿附近、最深优先。 */
+    private static View findScroll(View root, int screenW,
+            int screenH, int barTop, int bh, int depth,
+            int[] budget) {
+        if (root == null || depth > 6 || budget[0]-- <= 0) {
+            return null;
+        }
+        View best = null;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View c = g.getChildAt(i);
+                if (c == null || c.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                int[] loc = new int[2];
+                c.getLocationInWindow(loc);
+                // 屏外预加载页不认
+                if (loc[0] + c.getWidth() <= 0 || loc[0] >= screenW) {
+                    continue;
+                }
+                View found = findScroll(c, screenW, screenH,
+                        barTop, bh, depth + 1, budget);
+                if (found != null) best = found;
+            }
+        }
+        if (best != null) return best;
+        String cn = root.getClass().getName();
+        boolean scrollable = cn.contains("RecyclerView")
+                || cn.contains("ScrollView")
+                || cn.contains("ListView")
+                || cn.contains("WebView");
+        if (!scrollable || root.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (root.getWidth() < screenW * 0.85f
+                || root.getHeight() < screenH * 0.3f) {
+            return null;
+        }
+        int[] loc = new int[2];
+        root.getLocationInWindow(loc);
+        int bottom = loc[1] + root.getHeight();
+        if (bottom < barTop - bh || loc[1] >= barTop) return null;
+        return root;
     }
 }

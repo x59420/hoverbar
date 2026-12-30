@@ -26,45 +26,12 @@ import java.util.Set;
 import java.util.zip.CRC32;
 
 /**
- * 腾讯先锋两态图直取（只本家）。
- *
- * <p>根因（2026-12-27 23:58 日志 + 官方包 8.0.0.7029501 反编译）：
- * 底栏 {@code GamerBottomTabLayout extends CommonTabLayout} 从不调
- * View.setSelected，图标是宿主代码换图：格内
- * {@code AppCompatImageView#iv_tab_icon} 当前 drawable 是
- * BitmapDrawable（非 stateful、资源 id 读不到），通用探针翻状态
- * 同图，拖动开始格 1-4 线框已学到、实心未学到，胶囊拖过去图标
- * 不变样；点一下后宿主换上 APNGDrawable 选中动画，实心才被
- * 选中捕获学到。
- *
- * <p>选中图真来源：栏字段 {@code c} 是 tab 数据
- * {@code List<e9.a>}（CommonTabLayout.setTabData 写入，格子 tag
- * 就是下标），实体 {@code com.tencent.gamereva.w} 由
- * {@code v4.f.b()} 构造：本地资源路
- * {@code w(标题, 选中资源 b, 未选中资源 c, APNG 资源 g)}，
- * 接口 {@code a()}=选中资源、{@code e()}=未选中资源、
- * {@code d()}=点击 APNG 资源（raw/app_home_icon_*_click，
- * CommonTabLayout 点击监听里 new APNGDrawable 播放，q() 在
- * 动画路只重置未选中格、选中格保留 APNG 末帧）；服务端下发路
- * {@code w(标题, 选中URL e, 未选中URL f)}，此时 a()/e()/d()
- * 全是 0、{@code h()}/{@code c()} 是选中/未选中 URL，宿主
- * Glide 加载。真机点了格 4 变 APNGDrawable，证明当刻是本地
- * 资源路。
- *
- * <p>做法：fillIconOverride 直取实体 a() 选中资源画图，拖动
- * 开始五格实心就齐，不等点一遍。例外只社群格（山口
- * 2026-12-28 01:36 真机：高亮拖动社群图标不对）：官方包
- * v4.f.b() 社群实体 a()=app_home_icon_test_selected（深色
- * 手柄图），点格动画 d()=app_home_icon_test_click 的末帧
- * 却是绿气泡笑脸，宿主点完停在 APNG 末帧、拖动照的应是
- * 这张落定图；其余格 a() 与 APNG 末帧同图（官方包逐格核
- * 过）。社群实心改解析 d() APNG 合成末帧（31 帧、末帧
- * 86x71@4,6，dispose/blend 按 APNG 规范合成，本地与官方
- * 末帧逐像素一致），解析失败如实记日志退 a()。
- * lineIconOverride 同路直取 e() 未选中资源（初始选中格线框
- * 同样学不到，拖离它不变线框，只补实心仍缺一态）。URL 路
- * a()/e() 为 0 时返回 null 如实记日志，退通用学图（点过后
- * 选中捕获），不拿未选中图/URL 猜图冒充实心。
+ * 腾讯先锋两态图直取（只本家，山口 2026-12-30 真机确认没问题）。
+ * 生效代码：tab 数据实体（栏字段 c 列表、格 tag=下标）
+ * a()=选中资源、e()=未选中资源、d()=点击 APNG 资源；
+ * 社群格 a() 是深色手柄、落定图是 d() APNG 末帧绿气泡，
+ * 社群实心解析 d() 合成末帧，失败退 a()。URL 路 a()/e()=0
+ * 返回 null 记警告退通用学图，不冒充。
  */
 public final class TxfIcons {
 
@@ -108,17 +75,9 @@ public final class TxfIcons {
             }
             int resId = intMethod(entity, method);
             if (resId <= 0) {
-                // 服务端下发路：a()/e() 为 0，选中/未选中是
-                // h()/c() URL，宿主 Glide 加载，未点过的格
-                // 本地没有选中图。如实记，不冒充。
-                String url = stringMethod(entity, selected ? "h" : "c");
                 Glass.warnOnce("txf-" + method + "-url-" + index,
                         "腾讯先锋:格" + index + state + "直取没取到 实体"
-                                + method + "()=0 " + (selected ? "h" : "c")
-                                + "()URL=" + (url == null || url.isEmpty()
-                                        ? "无" : "有(长" + url.length() + ")")
-                                + " d()APNG=" + intMethod(entity, "d")
-                                + "（服务端下发图，退通用学图/选中捕获）");
+                                + method + "()=0（服务端下发图，退通用学图）");
                 return null;
             }
             int apngResId = selected ? intMethod(entity, "d") : 0;
@@ -144,20 +103,6 @@ public final class TxfIcons {
                                 + " 画不出墨迹（退通用学图）");
                 return null;
             }
-            Glass.logOnce("txf-" + method + "-hit-" + index + "-" + resId,
-                    "腾讯先锋:格" + index + state + "直取 实体" + method
-                            + "()资源=0x" + Integer.toHexString(resId)
-                            + " 资源名=" + resourceName(cell, resId)
-                            + " 取图=" + bmp.getWidth() + "x"
-                            + bmp.getHeight()
-                            + (selected
-                                    ? " d()APNG资源名=" + resourceName(cell,
-                                            intMethod(entity, "d"))
-                                            + (communityApng
-                                                    ? " 社群实心=APNG末帧"
-                                                    : "")
-                                    : "")
-                            + " 来源=栏字段c tab数据列表");
             return bmp;
         } catch (Throwable t) {
             Glass.warnOnce("txf-" + method + "-fail-" + index,
@@ -226,17 +171,6 @@ public final class TxfIcons {
         m.setAccessible(true);
         Object v = m.invoke(entity);
         return v instanceof Number ? ((Number) v).intValue() : 0;
-    }
-
-    private static String stringMethod(Object entity, String name) {
-        try {
-            Method m = entity.getClass().getMethod(name);
-            m.setAccessible(true);
-            Object v = m.invoke(entity);
-            return v instanceof String ? (String) v : null;
-        } catch (Throwable t) {
-            return null;
-        }
     }
 
     private static String resourceName(View cell, int resId) {

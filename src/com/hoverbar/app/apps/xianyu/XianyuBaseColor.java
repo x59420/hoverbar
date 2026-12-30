@@ -81,6 +81,7 @@ public final class XianyuBaseColor {
         final Map<ImageView, Drawable> savedSrc = new WeakHashMap<>();
         final Map<View, Float> savedAlpha = new WeakHashMap<>();
         View pager;
+        String flutterDesc = "Flutter视口=没找到";
         int reserve;
         int released;
         String pagerDesc = "id_pager=没找到";
@@ -101,12 +102,19 @@ public final class XianyuBaseColor {
         if (st.pendingSelected >= 0 && !st.pendingLogged
                 && st.pendingSelected != selected) {
             st.note = (st.note.isEmpty() ? "" : st.note + " ")
-                    + "复查被切格提前判定(60帧未跑满)";
+                    + "复查被切格提前判定(未跑满)";
             logTruth(bar, st.pendingSelected, st);
         }
         st.cleared = 0; st.note = ""; st.counted.clear();
         st.pendingSelected = selected; st.pendingLogged = false;
-        recheck(bar, decor, selected, st, ++st.generation, 60);
+        // 消息页(格3)是 Flutter 页:页面异步起来、导航栏色和
+        // Flutter 视口都可能在切格 60 帧后才写/才挂上,旧版
+        // 复查跑完就没人压导航栏色、没人放视口占位,消息界面
+        // 导航栏底色就留着(山口 2026-12-30 真机)。消息格
+        // 复查延长到 720 帧,廉价守卫每帧压导航栏色,全量
+        // 每 60 帧补放占位;其它格照旧 60 帧。
+        recheck(bar, decor, selected, st, ++st.generation,
+                selected == 3 ? 720 : 60);
     }
 
     public static void onTeardown(View bar) {
@@ -379,8 +387,14 @@ public final class XianyuBaseColor {
         for (ImageView shadow : st.shadows) {
             if (!imageCleared(shadow)) clearImage(shadow, st);
         }
+        // 消息页 Flutter 随时把导航栏色写回来(SystemChrome),
+        // 复查期内每帧压回透明;已透明时只是读色比对不写窗口。
+        if (selected == 3) {
+            UnifiedDock.reapplyTransparentNavExternal(bar);
+        }
         boolean full = left == 60 || left == 45 || left == 30
-                || left == 15 || left == 1;
+                || left == 15 || left == 1
+                || (selected == 3 && left % 60 == 0);
         if (!full) return;
 
         if (st.shell == null || !st.shell.isAttachedToWindow()) {
@@ -475,7 +489,8 @@ public final class XianyuBaseColor {
                 + st.pager.getWidth() + "x" + st.pager.getHeight()
                 + "@" + loc[1] + " 底=" + (loc[1] + st.pager.getHeight())
                 + " 屏底=" + screenBottom + " reserve=" + reserve
-                + " 放占位层=" + st.released;
+                + " 放占位层=" + st.released
+                + " " + st.flutterDesc;
     }
 
     private static void releaseXy(View view, int depth, int reserve,
@@ -485,16 +500,37 @@ public final class XianyuBaseColor {
         ViewGroup.MarginLayoutParams lp =
                 lp0 instanceof ViewGroup.MarginLayoutParams
                         ? (ViewGroup.MarginLayoutParams) lp0 : null;
-        // 消息页 Flutter 视口往下拉一个底栏高度。
-        if (depth == 1 && lp != null
+        // 消息页 Flutter 视口往下拉一个底栏高度。旧版只认
+        // pager 直接子层(depth==1),视口外面多包一层就认不到、
+        // 占位没人放;放宽到限深内任意层,认到记实测底边。
+        // 放完底边还短于屏底就按短缺再拉(父层边距口径不同时
+        // -reserve 不够),上限三倍 reserve 防拉过头。
+        if (depth >= 1 && lp != null
                 && view.getClass().getName().equals(
                         "io.flutter.embedding.android.FlutterSplashView")
-                && lp.height == ViewGroup.LayoutParams.MATCH_PARENT
-                && lp.bottomMargin != -reserve) {
-            saveMargin(view, lp, st);
-            lp.bottomMargin = -reserve;
-            view.setLayoutParams(lp);
-            st.released++;
+                && lp.height == ViewGroup.LayoutParams.MATCH_PARENT) {
+            int[] floc = new int[2];
+            view.getLocationInWindow(floc);
+            int fBottom = floc[1] + view.getHeight();
+            int gap = screenBottom - fBottom;
+            int target = lp.bottomMargin;
+            if (target > -reserve) {
+                target = -reserve;
+            } else if (gap > 2 && view.isLaidOut()
+                    && target > -reserve * 3) {
+                target = Math.max(-reserve * 3, target - gap);
+            }
+            if (lp.bottomMargin != target) {
+                saveMargin(view, lp, st);
+                lp.bottomMargin = target;
+                view.setLayoutParams(lp);
+                st.released++;
+            }
+            st.flutterDesc = "Flutter视口=depth" + depth + " "
+                    + view.getWidth() + "x" + view.getHeight()
+                    + "@" + floc[1] + " 底=" + fBottom
+                    + " 屏底=" + screenBottom
+                    + " 下边距=" + lp.bottomMargin;
         }
         // 页面根把 reserve 当下内边距留着。
         if (depth == 1 && Math.abs(view.getPaddingBottom() - reserve) <= 2

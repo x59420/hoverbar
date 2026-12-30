@@ -33,6 +33,16 @@ public final class XhsSpec implements UnifiedDock.Spec {
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动小红书）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     @Override public boolean popupSlot(int index) { return index == 2; }
+    // 中间原生红底白加号无文字（山口 2026-12-30 原生截图），
+    // 共用读法读到发布文字也压空，不给中间格加字。
+    @Override public String cellLabel(int index, View cell) {
+        return index == 2 ? "" : null;
+    }
+    // 中间原生宽圆角按钮比普通图标宽（原生截图约 40dp 宽），
+    // 显示框照原生宽，普通格照旧 24dp，其它图标照旧。
+    @Override public float iconDisplayDp(int index, int count) {
+        return index == 2 && count >= 5 ? 40f : 24f;
+    }
 
     // 小红书存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
     // 官方矢量转换五格（热门官方 PNG 描摹），选中小红书红。原生只有文字没图标两态，

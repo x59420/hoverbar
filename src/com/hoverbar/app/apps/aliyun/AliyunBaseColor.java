@@ -26,7 +26,15 @@ import java.util.WeakHashMap;
  */
 public final class AliyunBaseColor {
     private AliyunBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+        // 内容层约束原值记账（拆除还原）：官方 activity_main 是
+        // ConstraintLayout，fragment_container 高 0、底约束钉在
+        // tabBarContainer 上沿。旧版 stretch 把高改 MATCH_PARENT，
+        // ConstraintLayout 不吃这一套，内容底纹丝不动停在栏上沿，
+        // Dock 条带露窗口底色——底色未去除的根因。
+        java.lang.ref.WeakReference<View> contentRef;
+        boolean constraintSaved; int origBottomToTop; int origBottomToBottom;
+        int origHeight; boolean constraintRewired; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -39,7 +47,67 @@ public final class AliyunBaseColor {
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            restoreConstraint(st);
+        }
+    }
+    private static void restoreConstraint(State st) {
+        try {
+            View c = st.contentRef == null ? null : st.contentRef.get();
+            if (c == null || !st.constraintSaved) return;
+            ViewGroup.LayoutParams lp = c.getLayoutParams();
+            if (lp == null) return;
+            setIntField(lp, "bottomToTop", st.origBottomToTop);
+            setIntField(lp, "bottomToBottom", st.origBottomToBottom);
+            lp.height = st.origHeight;
+            c.setLayoutParams(lp);
+            st.constraintRewired = false;
+        } catch (Throwable ignored) {}
+    }
+    private static int getIntField(Object o, String name) throws Exception {
+        return o.getClass().getField(name).getInt(o);
+    }
+    private static void setIntField(Object o, String name, int v)
+            throws Exception {
+        o.getClass().getField(name).setInt(o, v);
+    }
+    // 内容层底约束从栏壳上沿改接父层底（只阿里云盘）：高保持 0
+    // 约束撑满，内容真像素进 Dock 条带；下内边距由铺底补栏壳高
+    // 保末项原生位。已接好不重复 setLayoutParams，免 60 帧重排。
+    private static boolean rewireContentToBottom(View content, State st) {
+        try {
+            ViewGroup.LayoutParams lp = content.getLayoutParams();
+            if (lp == null) return false;
+            int bottomToTop = getIntField(lp, "bottomToTop");
+            int bottomToBottom = getIntField(lp, "bottomToBottom");
+            if (!st.constraintSaved) {
+                st.contentRef = new java.lang.ref.WeakReference<>(content);
+                st.origBottomToTop = bottomToTop;
+                st.origBottomToBottom = bottomToBottom;
+                st.origHeight = lp.height;
+                st.constraintSaved = true;
+            }
+            if (bottomToBottom == 0 && bottomToTop == -1
+                    && lp.height == 0) {
+                st.constraintRewired = true;
+                return true;
+            }
+            setIntField(lp, "bottomToTop", -1);
+            setIntField(lp, "bottomToBottom", 0);
+            lp.height = 0;
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                ((ViewGroup.MarginLayoutParams) lp).bottomMargin = 0;
+            }
+            content.setLayoutParams(lp);
+            st.constraintRewired = true;
+            return true;
+        } catch (Throwable t) {
+            if (st.errNote.isEmpty()) {
+                st.errNote = "内容层约束重接失败=" + t;
+            }
+            return false;
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -300,8 +368,19 @@ public final class AliyunBaseColor {
                 for (int i = 0; i < root.getChildCount(); i++) {
                     View c = root.getChildAt(i);
                     if ("fragment_container".equals(idName(c))) {
-                        UnifiedDock.stretchToParentBottomExternal(bar, c);
-                        UnifiedDock.paveContentWithPaddingExternal(bar, c, barH(bar), 0);
+                        boolean rewired = rewireContentToBottom(c, st);
+                        if (!rewired) {
+                            UnifiedDock.stretchToParentBottomExternal(bar, c);
+                        }
+                        // 栏壳高=分隔线1dp+栏50dp+下边距6dp，
+                        // 只补栏高末项还差 7dp 压 Dock 后面。
+                        int shellH = shell.getHeight() > 0
+                                ? shell.getHeight() : barH(bar);
+                        UnifiedDock.paveContentWithPaddingExternal(
+                                bar, c, shellH, 0);
+                        st.note += " 内容层约束="
+                                + (rewired ? "底接父层底" : "重接失败退拉伸")
+                                + " 铺底内边距=" + shellH + "px";
                     }
                 }
             }

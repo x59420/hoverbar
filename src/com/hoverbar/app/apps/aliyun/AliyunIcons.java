@@ -52,7 +52,7 @@ public final class AliyunIcons {
     };
     private static final String[][] FILL = {
             { // 01-首页-fill-通用字形库.svg
-                    "M|accent|M3 10 C3 9.41 3.26 8.85 3.71 8.47 L10.71 2.47 C11.45 1.84 12.55 1.84 13.29 2.47 L20.29 8.47 C20.74 8.85 21 9.41 21 10 L21 19 C21 20.1 20.1 21 19 21 L5 21 C3.9 21 3 20.1 3 19 Z|M15 21 L15 13 C15 12.45 14.55 12 14 12 L10 12 C9.45 12 9 12.45 9 13 L9 21"
+                    "M|accent|M3 10 C3 9.41 3.26 8.85 3.71 8.47 L10.71 2.47 C11.45 1.84 12.55 1.84 13.29 2.47 L20.29 8.47 C20.74 8.85 21 9.41 21 10 L21 19 C21 20.1 20.1 21 19 21 L5 21 C3.9 21 3 20.1 3 19 Z|M13.95 22.05 L13.95 13.05 L10.05 13.05 L10.05 22.05 Z"
             },
             { // 02-文件-fill-通用字形库.svg
                     "F|accent|nonzero|M20 20 C21.1 20 22 19.1 22 18 L22 8 C22 6.9 21.1 6 20 6 L12.1 6 C11.42 6.01 10.78 5.67 10.41 5.1 L9.6 3.9 C9.23 3.34 8.6 3 7.93 3 L4 3 C2.9 3 2 3.9 2 5 L2 18 C2 19.1 2.9 20 4 20 Z"
@@ -145,6 +145,16 @@ public final class AliyunIcons {
                 }
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawPath(path, paint);
+                // 两态墨迹框对齐（只阿里云盘）：线框描边宽 2.1
+                // 墨迹比路径外扩 1.05/边，实心填充止于路径，
+                // 同画布拖动时胶囊边界内实心小一圈错位。
+                // 实心同色同宽描一遍同路径，墨迹框与线框逐边
+                // 重合；这是渲染对齐补偿不是改存图形状，别删。
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2.1f);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                canvas.drawPath(path, paint);
             } else if ("S".equals(parts[0])) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(Float.parseFloat(parts[2]));
@@ -163,6 +173,13 @@ public final class AliyunIcons {
                         r, r, paint);
             } else if ("M".equals(parts[0])) {
                 paint.setStyle(Paint.Style.FILL);
+                canvas.drawPath(parsePath(parts[2]), paint);
+                // 同 F：实心同色描边对齐线框墨迹框；门洞挖空
+                // 路径在存图里已按线框内孔内缩（见 FILL 首页）。
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2.1f);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
                 canvas.drawPath(parsePath(parts[2]), paint);
                 Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
                 cut.setStyle(Paint.Style.FILL);

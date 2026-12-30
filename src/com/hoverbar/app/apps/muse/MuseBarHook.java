@@ -425,6 +425,45 @@ public final class MuseBarHook {
                 if ("invoke".equals(m.getName()) && m.getParameterCount() == 3) {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
+                        // 当前顶层页面实测：pill 宿主 lambda 捕获
+                        // topNonOverlay delegate（官方包拆包
+                        // X/10V 字段），getValue 就是当前顶层
+                        // 页面 key。进空间详情它变
+                        // ArtifactsDetailScreenKey，Dock 跟着藏；
+                        // pillVisible 在空间页不变（原生 pill
+                        // 被详情页盖住），只跟它 Dock 会露在
+                        // 空间页上。读不到记警告不假装。
+                        try {
+                            Object self = chain.getThisObject();
+                            if (self != null) {
+                                for (java.lang.reflect.Field f
+                                        : self.getClass()
+                                                .getDeclaredFields()) {
+                                    if (!f.getName().contains(
+                                            "topNonOverlay")) continue;
+                                    f.setAccessible(true);
+                                    Object delegate = f.get(self);
+                                    if (delegate != null) {
+                                        Method gv = delegate.getClass()
+                                                .getMethod("getValue");
+                                        gv.setAccessible(true);
+                                        Object key = gv.invoke(delegate);
+                                        if (key != null) {
+                                            MuseDockController
+                                                    .noteTopScreen(key
+                                                            .getClass()
+                                                            .getSimpleName());
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        } catch (Throwable t) {
+                            Glass.warnOnce("muse-top-screen",
+                                    "Muse:顶层页面实测读不到"
+                                            + " topNonOverlay " + t
+                                            + " 空间页Dock显隐可能跟不上");
+                        }
                         enter(IN_HOST);
                         try {
                             return chain.proceed(chain.getArgs().toArray());
@@ -760,6 +799,22 @@ public final class MuseBarHook {
     private static volatile boolean chatPaddingMutateFailed;
     /** 上次请宿主重排时的 offset dp，防实测抖动每帧重排循环。 */
     private static volatile float lastRelayoutOffsetDp = Float.NaN;
+    /** 对话框精确钩子（整框 Box/整列链/审批 banner）最近真命中
+     *  时刻：几何认框只在对话框真的在场时跑。空间详情页没有
+     *  对话框，底部宽段被几何误认成对话框、高度乒乓反复请
+     *  整窗重排，就是空间页一直闪的根源（2026-12-30 02:15
+     *  山口真机+独立审计同判）。 */
+    private static volatile long composerLastComposeMs = 0L;
+    /** 状态胶囊精确作用域最近真命中时刻：几何兜底只在胶囊
+     *  真的在场时跑，不误认空间页顶部居中元素。 */
+    private static volatile long pillLastComposeMs = 0L;
+    private static volatile long spaceSkipLoggedAtMs = 0L;
+
+    private static boolean composerFresh() {
+        return composerLastComposeMs > 0L
+                && android.os.SystemClock.uptimeMillis()
+                        - composerLastComposeMs < 3000L;
+    }
 
 
     /** 对话框 offset dp：底边停 Dock 顶边上方 4dp；没量到先按 -32dp。 */
@@ -809,6 +864,12 @@ public final class MuseBarHook {
                 Object[] orig = args == null ? null : args.clone();
                 boolean mutated = false;
                 try {
+                    if (args != null && args.length > 2
+                            && args[2] != null
+                            && isComposerContent(args[2])) {
+                        composerLastComposeMs =
+                                android.os.SystemClock.uptimeMillis();
+                    }
                     if (!guardCoolingDown(composerGuardTripped,
                                     composerGuardTrippedAtMs)
                             && args != null
@@ -950,6 +1011,8 @@ public final class MuseBarHook {
                             && args[2] instanceof Enum
                             && ((Enum<?>) args[2]).ordinal() == 0
                             && MuseDockController.suppressNative()) {
+                        composerLastComposeMs =
+                                android.os.SystemClock.uptimeMillis();
                         float offDp = composerOffsetDp();
                         Object raised = offsetOuter(args[1], cl, offDp);
                         if (raised != null) {
@@ -1204,6 +1267,8 @@ public final class MuseBarHook {
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
+                pillLastComposeMs =
+                        android.os.SystemClock.uptimeMillis();
                 enter(IN_PILL);
                 try {
                     return chain.proceed(chain.getArgs().toArray());
@@ -1308,6 +1373,8 @@ public final class MuseBarHook {
             Hooks.hook(target).intercept(chain -> {
                 Object[] args = chain.getArgs().toArray();
                 try {
+                    composerLastComposeMs =
+                            android.os.SystemClock.uptimeMillis();
                     if (MuseDockController.suppressNative()
                             && args.length > 0 && args[0] != null) {
                         Object pressed = pressChainBackground90(
@@ -1597,6 +1664,13 @@ public final class MuseBarHook {
             int dockTop = MuseDockController.dockTopPx();
             long nowMs = android.os.SystemClock.uptimeMillis();
             if (dockTop <= 0 || density <= 0f || !solid) return false;
+            // 在场门槛：对话框精确钩子 3 秒内没真命中、节点又
+            // 不是已认准的对话框节点，就不许几何认框。空间详情
+            // 页没有对话框，底部宽段全是误认，误认后高度乒乓
+            // 反复请整窗重排就是一直闪。
+            if (!composerFresh() && !COMPOSER_NODES.contains(node)) {
+                return false;
+            }
             if (rect.width() < screenW * 0.8f) return false;
             if (rect.left > 28f * density
                     || rect.right < screenW - 28f * density) return false;
@@ -1649,10 +1723,18 @@ public final class MuseBarHook {
                             <= 32f * density) {
                 boolean visualChanged = Math.abs(rect.top
                         - composerVisualTopPx) > 2;
+                // 视觉段隔一段时间没画（首页静止）再画时顶边没变，
+                // 旧版不更新让开量：静止期间让开量已按整列高估算
+                // 写死成固定值，视觉段回来也不修正，就是首页内容
+                // 抬高固定、偶尔掉底的一条断点。过期后重见也要更新。
+                boolean visualWasStale = composerVisualSeenMs <= 0L
+                        || nowMs - composerVisualSeenMs >= 2000L;
                 composerVisualTopPx = rect.top;
                 composerVisualSeenMs = nowMs;
                 if (node != null) COMPOSER_NODES.add(node);
-                if (visualChanged) updateChatClearancePadding();
+                if (visualChanged || visualWasStale) {
+                    updateChatClearancePadding();
+                }
                 return true;
             }
             if (mainTopForApproval > 0 && composerDrawnBottomPx > 0
@@ -2121,6 +2203,27 @@ public final class MuseBarHook {
      * （打字本身就触发）按实测高修正。只用在聊天页反向列表，
      * 其它界面让开那套不动。
      */
+    /**
+     * 首页/聊天让开量按原生等效算（2026-12-30 独立审计数值
+     * 对账）：日志原生 bottom=84.61539dp 恰等于整列高
+     * 275px/3.25，宿主原生让开量就是整列高，内容底原生停
+     * 整列顶边、距视觉框顶 26dp。整列被抬到 Dock 上方后
+     * 原生等效让开量=原生bottom+Dock让开量（84.6+96=180.6）。
+     * 旧视觉顶边+8dp 公式算出约162.5dp 比原生贴18dp，退回
+     * 整列估算189dp 又高8dp且固定，两个都不是原生距离。
+     * 宿主原生 bottom 本就随对话框长高/审批变化，参数变
+     * 触发重组、钩子每次在原生值上加恒定抬高量，扩大自动
+     * 跟随，不依赖视觉认段和反射改 final 字段（改字段
+     * Compose 不知道、布局复用缓存测量，画面不动）。
+     * 原生 bottom 读不到（<40dp）才退回视觉/整列估算。
+     */
+    private static float chatClearanceDp(float nativeBottomDp) {
+        if (nativeBottomDp >= 40f) {
+            return Math.round(nativeBottomDp + dockClearanceDp());
+        }
+        return chatClearanceDp();
+    }
+
     private static float chatClearanceDp() {
         float density = MuseDockController.density();
         int screenH = MuseDockController.screenH();
@@ -2135,9 +2238,14 @@ public final class MuseBarHook {
         boolean approvalFresh = approvalLastSeenMs > 0L
                 && nowMs - approvalLastSeenMs < 1000L
                 && approvalTopPx > 0;
+        // 视觉顶边不能只认 2 秒：首页静止不重画，2 秒一过让开量
+        // 就退回整列高估算（多抬约 37dp），下一次组合写成固定值，
+        // 视觉段重见顶边没变又不更新。视觉顶边是几何量，对话框
+        // 还在这一页就一直有效；认 30 秒，过期重见由视觉段分支
+        // 主动更新让开量。审批顶边仍认 1 秒新鲜（消失要缩回）。
         int visualTop = approvalFresh ? approvalTopPx
                 : (composerVisualSeenMs > 0L
-                        && nowMs - composerVisualSeenMs < 2000L
+                        && nowMs - composerVisualSeenMs < 30000L
                         ? composerVisualTopPx : -1);
         if (visualTop > 0 && screenH > visualTop && density > 0f) {
             float dp = (screenH - visualTop) / density + 8f;
@@ -2178,7 +2286,7 @@ public final class MuseBarHook {
                     Object pad = e.getKey();
                     if (pad == null) { it.remove(); continue; }
                     float target = Math.max(e.getValue().floatValue(),
-                            clearance);
+                            chatClearanceDp(e.getValue().floatValue()));
                     try {
                         java.lang.reflect.Field fb =
                                 pad.getClass().getField("A00");
@@ -2402,10 +2510,43 @@ public final class MuseBarHook {
                             // 底下。现在先按估算让开并登记 padding
                             // 对象，量到视觉顶边后直接改 bottom。
                             float nativeBottom = nativeBottomDp(args, 3, 10, 4);
-                            boolean composerFresh = composerVisualSeenMs > 0L
-                                    && android.os.SystemClock.uptimeMillis()
-                                            - composerVisualSeenMs < 2000L;
-                            if (CURRENT_PAGE.contains("Conversation")
+                            // 对话框在场认 15 秒不认 2 秒：首页静止
+                            // 后打第一行字，列表可能先于对话框重组，
+                            // 2 秒新鲜已过期就把首页列表当普通列表
+                            // 只给 Dock 让开量，内容掉到最底下；
+                            // 之后参数不变跳过重组再不修正。
+                            long nowMs2 = android.os.SystemClock
+                                    .uptimeMillis();
+                            boolean composerFresh =
+                                    (composerVisualSeenMs > 0L
+                                            && nowMs2 - composerVisualSeenMs
+                                                    < 15000L)
+                                    || (composerLastComposeMs > 0L
+                                            && nowMs2 - composerLastComposeMs
+                                                    < 15000L);
+                            // 页名只在五页骨架更新，进空间详情
+                            // 页名还停在 Conversation，空间页列表
+                            // 会被误判聊天列表、让开量振荡闪。
+                            // 空间详情直接排除，顶层页面实测不是
+                            // 聊天页也不认陈旧页名。
+                            String topScreen =
+                                    MuseDockController.topScreenName();
+                            // 顶层页面名在首页不一定带 Conversation，
+                            // 只认它会把首页列表漏认成普通列表（固定
+                            // Dock 让开量、不跟对话框）。页名是
+                            // Conversation 且对话框 15 秒内真在场，
+                            // 或顶层名带 Conversation，都认首页/聊天
+                            // 列表；空间详情仍排除，其它二级页没有
+                            // 对话框在场信号不误认。
+                            boolean chatPageName =
+                                    CURRENT_PAGE.contains("Conversation")
+                                    && !MuseDockController
+                                            .spaceDetailShown()
+                                    && (topScreen.isEmpty()
+                                            || topScreen.contains(
+                                                    "Conversation")
+                                            || composerFresh);
+                            if (chatPageName
                                     || (nativeBottom >= 40f
                                             && composerFresh)) {
                                 // 聊天页消息列表：0.2.200 日志实证它
@@ -2422,7 +2563,8 @@ public final class MuseBarHook {
                                 mutated = applyContentClearance(args, 3, 10, 4, 7,
                                         "LazyColumn聊天reverse="
                                                 + args[11],
-                                        chatClearanceDp(), "对话框", cl);
+                                        chatClearanceDp(nativeBottom),
+                                        "对话框", cl);
                             } else if (!Boolean.TRUE.equals(args[11])) {
                                 mutated = applyContentClearance(args, 3, 10, 4, 7,
                                         "LazyColumn", dockClearanceDp(),
@@ -2926,15 +3068,21 @@ public final class MuseBarHook {
             int n = BOTTOM_BASE_PRESSED.incrementAndGet();
             if (known) {
                 int wb = BOTTOM_BASE_WRITEBACKS.incrementAndGet();
-                Glass.log("Muse:底部底色带被写回不透明 已重压透明 写回第"
-                        + wb + "次 " + desc);
+                if (wb == 1 || wb % 50 == 0) {
+                    Glass.log("Muse:底部底色带被写回不透明 已重压透明 写回第"
+                            + wb + "次 " + desc);
+                }
             } else {
                 Glass.log("Muse:底部底色带已压透明 第" + n + "个节点 页="
                         + CURRENT_PAGE + " " + desc
                         + " 底距屏底=" + (screenH - rect.bottom) + "px"
                         + "（只压透明 高度位置未改，不代表底色去净）");
             }
-            MuseDockController.requestHostRedraw();
+            // 只在同一节点第一次压时请重画：写回重压是绘制前
+            // 压的、本帧就生效，每次 changed 都请整窗重画会和
+            // 宿主写回形成重绘循环（空间页闪的叠加根源），与
+            // pressOpacity90 同口径。
+            if (!known) MuseDockController.requestHostRedraw();
         }
         return true;
     }
@@ -3021,6 +3169,24 @@ public final class MuseBarHook {
                 Math.round(y) + h);
         Object brush = fieldOf(node, "A03");
         Object color = fieldOf(node, "A01");
+        // 空间详情页整套几何认框跳过：没有对话框/状态胶囊/
+        // 五页底色带，底部宽段和页脚条全会被误认压透明、
+        // 请整窗重画重排，空间页一直闪（2026-12-30 山口
+        // 真机）。Dock 已按顶层页面实测藏起，这里也不压
+        // 空间页自己的底部元素。日志节流记跳过证据。
+        if (MuseDockController.spaceDetailShown()) {
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (nowMs - spaceSkipLoggedAtMs > 5000L) {
+                spaceSkipLoggedAtMs = nowMs;
+                Glass.log("Muse:空间详情页几何认框已跳过 顶层页面="
+                        + MuseDockController.topScreenName()
+                        + " 节点矩形=" + nodeRect.left + ","
+                        + nodeRect.top + "-" + nodeRect.right + ","
+                        + nodeRect.bottom
+                        + "（不误认对话框/底色带，不请整窗重画重排）");
+            }
+            return;
+        }
         // 状态胶囊（2026-12-28 01:30 山口定：和对话框一样压到
         // 90% 不透明、位置原生）：主路已改精确作用域
         // （hookStatusPillScope，背景创建压 230 + 淡入淡出
@@ -3030,6 +3196,9 @@ public final class MuseBarHook {
         // 64..300dp，仍要求顶部居中宽高比像胶囊的纯色节点，
         // 头像方节点/日期小胶囊不进，形状位置不动。
         if (brush == null && density > 0f
+                && pillLastComposeMs > 0L
+                && android.os.SystemClock.uptimeMillis()
+                        - pillLastComposeMs < 3000L
                 && nodeRect.width() >= 64f * density
                 && nodeRect.width() <= 300f * density
                 && nodeRect.height() >= 28f * density
@@ -3078,7 +3247,7 @@ public final class MuseBarHook {
         // 必须有 6dp 以上内缩：整宽贴边的是底部渐变底色带，
         // 那条要压全透明走下面底色带路，不许只压 90% 留底色。
         int dockTop = MuseDockController.dockTopPx();
-        if (density > 0f && dockTop > 0
+        if (density > 0f && dockTop > 0 && composerFresh()
                 && nodeRect.width() >= screenW * 0.7f
                 && nodeRect.left >= 6f * density
                 && nodeRect.left <= 40f * density
@@ -3095,10 +3264,113 @@ public final class MuseBarHook {
             }
             return;
         }
+        // 原生渐变模糊底色恢复（2026-12-30 12:26 山口纠正：原生
+        // 自己就有渐变模糊，按原生恢复，只导航栏那条、其它界面
+        // 不动）。日志实证这条渐变带和对话框整列同矩形
+        // （0,2497-1280,2772 高85dp brush X.3Qb）：它是对话框/
+        // 导航栏那条原生渐变，内容从它后面透过去渐隐。旧版
+        // noteComposerRect 只认纯色段，渐变段 solid=false 直接
+        // 落进底部底色带被摘渐变压透明；宿主写回/新节点/切页
+        // 重建时又短暂出现，就是时有时没有。认准后整段原生
+        // 不动（不摘、不压90%），已被摘过的把原 brush/原色
+        // 还原。只认 Conversation 页，其它页底色带照旧压。
+        if (brush != null && isNativeGradientBand(nodeRect, screenW,
+                screenH, density)) {
+            restoreNativeGradient(node, nodeRect);
+            return;
+        }
         // 只认底部底色带：整宽贴边落在 Dock 带才压透明。
         pressBottomBaseNode(node, nodeRect, screenW, screenH, density);
     }
 
+
+    /**
+     * 原生渐变带认法：Conversation 页、整宽贴边、底贴屏底或
+     * 对话框绘制底边、高是整列量级（36..200dp，审批展开到
+     * 约115dp），且顶边/高度和已量到的整列对得上（量不到整列
+     * 时认底贴屏底+高60..160dp）。不认新鲜度：静止不重画时
+     * 渐变段重见也要恢复，认新鲜度就是时有时没有。其它页
+     * 不认，底色带照旧压透明。
+     */
+    private static boolean isNativeGradientBand(
+            android.graphics.Rect rect, int screenW, int screenH,
+            float density) {
+        if (density <= 0f || !CURRENT_PAGE.contains("Conversation")) {
+            return false;
+        }
+        if (MuseDockController.spaceDetailShown()) return false;
+        // 页名五页骨架更新、二级页陈旧：顶层名带 Conversation
+        // 或对话框 15 秒内真在场才认，防陈旧页名放行其它界面
+        // 底色带。首页顶层名不一定带 Conversation，只认它会漏。
+        String topScreen = MuseDockController.topScreenName();
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        boolean composerRecent =
+                (composerVisualSeenMs > 0L
+                        && nowMs - composerVisualSeenMs < 15000L)
+                || (composerLastComposeMs > 0L
+                        && nowMs - composerLastComposeMs < 15000L);
+        if (!topScreen.isEmpty()
+                && !topScreen.contains("Conversation")
+                && !composerRecent) return false;
+        if (rect.left > 4f * density
+                || rect.right < screenW - 4f * density
+                || rect.width() < screenW * 0.9f) return false;
+        // 独立审计对账：渐变带恒 0,2497-1280,2772，对话框
+        // offset/整列绘制底移动期间纹丝不动，是独立锚定屏底
+        // 的原生导航渐变层，不是整列背景。只认底贴屏底、
+        // 高整列量级（实测85dp），不用陈旧整列顶/高做或条件
+        // （对话框扩大整列变高、渐变不跟长会被误摘）。
+        if (rect.bottom < screenH - 2) return false;
+        return rect.height() >= 48f * density
+                && rect.height() <= 160f * density;
+    }
+
+    private static final AtomicInteger NATIVE_GRADIENT_KEPT =
+            new AtomicInteger();
+
+    /** 原生渐变段整段不动；已被旧路摘过的还原原 brush/原色。 */
+    private static void restoreNativeGradient(Object node,
+            android.graphics.Rect rect) {
+        try {
+            boolean restored = false;
+            Object origBrush = NODE_ORIG_BRUSH.get(node);
+            if (origBrush != null
+                    && fieldOf(node, "A03") != origBrush) {
+                restored = setFieldOf(node, "A03", origBrush)
+                        || restored;
+            }
+            Long origColor = NODE_ORIG_COLOR.get(node);
+            if (origColor != null) {
+                Object cur = fieldOf(node, "A01");
+                if (!(cur instanceof Long)
+                        || ((Long) cur).longValue()
+                                != origColor.longValue()) {
+                    restored = setFieldOf(node, "A01", origColor)
+                            || restored;
+                }
+            }
+            if (restored) {
+                // 只还原一次并清登记，不和宿主主题/动画写回打架；
+                // 新节点从未被摘本就原生，只需整段不碰。
+                NODE_ORIG_BRUSH.remove(node);
+                NODE_ORIG_COLOR.remove(node);
+            }
+            BOTTOM_BASE_NODES.remove(node);
+            int n = NATIVE_GRADIENT_KEPT.incrementAndGet();
+            if (n == 1 || restored) {
+                Glass.log("Muse:原生渐变模糊底色已恢复 页="
+                        + CURRENT_PAGE + " 矩形=" + rect.left + ","
+                        + rect.top + "-" + rect.right + ","
+                        + rect.bottom + " 还原被摘节点=" + restored
+                        + "（原生渐变整段不动，不摘不压，其它页"
+                        + "底色带照旧；arg30未动）");
+                if (restored) MuseDockController.requestHostRedraw();
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-native-gradient-restore",
+                    "Muse:原生渐变恢复失败 " + t);
+        }
+    }
 
     /**
      * 系统导航栏底色写回拦截：Window.setNavigationBarColor 是抽象

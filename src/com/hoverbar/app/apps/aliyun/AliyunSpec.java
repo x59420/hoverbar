@@ -1,5 +1,6 @@
 package com.hoverbar.app.apps.aliyun;
 
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
@@ -46,10 +47,31 @@ public final class AliyunSpec implements UnifiedDock.Spec {
         return AliyunIcons.fillIcon(index, count, cell);
     }
     @Override public Bitmap animIcon(int index, View cell) {
-        int count = cell != null
-                && cell.getParent() instanceof ViewGroup
-                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
+        // 格数按非 GONE 子层数，与共用层 cellsOf 口径一致；
+        // 含 GONE 占位时旧版误判格数对不上、存图不喂。
+        int count = -1;
+        if (cell != null && cell.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) cell.getParent();
+            count = 0;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View c = parent.getChildAt(i);
+                if (c != null && c.getVisibility() != View.GONE) count++;
+            }
+        }
         return AliyunIcons.fillIcon(index, count, cell);
+    }
+    // 文字两态色与存图同口径：选中阿里云盘蓝同实心图，未选中
+    // 内容色同线框图。旧版没喂文字色，选中色靠实心图主色推、
+    // 未选中靠线框主色推，拖动时文字色边界和图标边界对不齐
+    // 的嫌疑之一；写死同源色消掉推色偏差。
+    @Override public int[] labelColors(View bar,
+                                       java.util.List<View> cells,
+                                       int selected) {
+        boolean dark = bar != null && (bar.getResources()
+                .getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        return new int[]{0xFF1E6FFF, dark ? 0xFFEDEDED : 0xFF161616};
     }
     @Override public String sortKey() { return "ALYP"; }
     @Override public int accent() { return -14782465; }

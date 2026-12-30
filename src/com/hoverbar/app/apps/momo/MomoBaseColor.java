@@ -32,10 +32,27 @@ import java.util.WeakHashMap;
  * 保末项原生位，祖先 clip 打开。tabcontent 边距不动，
  * 页内底锚控件不下沉。
  *
- * 复查只在切格当帧、12 帧、60 帧跑三次，写只写差值：
- * 旧版 60 帧逐帧 apply，清背景/写边距/压导航反复失效
- * 重排，就是底色连屏幕一起闪。导航栏只在非透明时压，
- * 判定行只读不写。
+ * 复查切格当帧先跑，之后头 12 帧内在第 1/2/3/5/8/12
+ * 帧验（没净才继续，净了就停），还没净 60 帧判定记日志：
+ * 旧版只在 12 帧验，切格通知下一帧合并到时新页还没布局，
+ * 铺底扑空，要等 12 帧后才补上，就是其它界面底色迟一拍。
+ * 写只写差值，导航栏只在非透明时压，判定行只读不写；
+ * 更旧的 60 帧逐帧 apply 反复失效重排是底色连屏幕闪，
+ * 不恢复。
+ *
+ * 更多/直播底色未去除（2026-12-30 山口真机，官方包
+ * 9.23.9 布局实测）：直播页 ScrollViewPager 里子页
+ * MoliveBubblePullRefreshLayout 包 MoliveRecyclerView，
+ * 下拉刷新壳按自己尺寸量列表、忽略列表边距，负边距写
+ * 在列表上底纹丝不动；更多页列表内容短、不可滚动，
+ * 旧认法 canScrollVertically 门把真列表挡掉。改法：
+ * 认法去掉可滚动门（横向列表按 LayoutManager 方向排除），
+ * 列表父层是下拉刷新壳时整壳负边距伸进露出条、列表
+ * match_parent 跟着长，下内边距仍补在列表上保末项。
+ * 条带衬底：当前页背景延伸到 draggable_content，内容
+ * 没填满条带时采样采到页真背景而不是透明空层，玻璃
+ * 不再整条纯色发白；衬底不冒充内容铺满，判定仍量
+ * 滚动层底。
  */
 public final class MomoBaseColor {
 
@@ -48,6 +65,12 @@ public final class MomoBaseColor {
         // 滚动层 -> [原下边距, 上次写下边距, 原下内边距, 上次写下内边距]
         final Map<View, int[]> saved = new WeakHashMap<>();
         final Map<View, int[]> clipSaved = new WeakHashMap<>();
+        // 列表 -> [原高度, 上次写高度]（壳已到屏底列表还短时定高）
+        final Map<View, Integer> heightSaved = new WeakHashMap<>();
+        View substrateHost;
+        Drawable substrateOrig;
+        String substrateKey = "";
+        String substrateNote = "";
     }
 
     private static final Map<View, State> STATES =
@@ -67,7 +90,10 @@ public final class MomoBaseColor {
         final int gen = ++state.generation;
         state.applyError = "";
         apply(bar, decor, state);
-        verify(bar, decor, selected, state, gen, 12, false);
+        // 当帧量到干净也至少再验一帧：切格通知到时新页可能
+        // 还没换上，量到的是旧页已铺满，当帧停了新页底色
+        // 就没人补。
+        verify(bar, decor, selected, state, gen, 0);
     }
 
     public static void onTeardown(View bar) {
@@ -106,29 +132,77 @@ public final class MomoBaseColor {
             }
         }
         state.clipSaved.clear();
+        for (Map.Entry<View, Integer> e
+                : state.heightSaved.entrySet()) {
+            try {
+                ViewGroup.LayoutParams lp =
+                        e.getKey().getLayoutParams();
+                if (lp != null && lp.height != e.getValue()) {
+                    lp.height = e.getValue();
+                    e.getKey().setLayoutParams(lp);
+                }
+            } catch (Throwable ignored) {}
+        }
+        state.heightSaved.clear();
+        if (state.substrateHost != null) {
+            try {
+                state.substrateHost.setBackground(
+                        state.substrateOrig);
+            } catch (Throwable ignored) {}
+            state.substrateHost = null;
+            state.substrateOrig = null;
+            state.substrateKey = "";
+        }
     }
 
-    /** 12 帧后验一次，60 帧后判定记日志；中间不逐帧写。 */
+    // 头 12 帧验点间隔（累计 1/2/3/5/8/12 帧）：新页布局
+    // 一落定下一验点就铺上，不等满 12 帧；净了立刻停，
+    // 不逐帧扫树。12 帧还没净等到 60 帧判定记日志。
+    private static final int[] VERIFY_DELAYS = {1, 1, 1, 2, 3, 4};
+
     private static void verify(View bar, ViewGroup decor, int selected,
-                               State state, int gen, int frames,
-                               boolean last) {
-        if (frames <= 0) {
-            if (gen != state.generation || !bar.isAttachedToWindow()) {
-                return;
-            }
-            boolean clean = apply(bar, decor, state);
-            if (last) {
-                logTruth(bar, selected, state, clean);
-            } else if (!clean) {
-                verify(bar, decor, selected, state, gen, 48, true);
-            } else {
-                logTruth(bar, selected, state, true);
-            }
+                               State state, int gen, int step) {
+        if (step >= VERIFY_DELAYS.length) {
+            waitFrames(bar, decor, selected, state, gen, 48);
             return;
         }
-        decor.postOnAnimation(() ->
-                verify(bar, decor, selected, state, gen,
-                        frames - 1, last));
+        waitStep(bar, decor, selected, state, gen, step,
+                VERIFY_DELAYS[step]);
+    }
+
+    private static void waitStep(View bar, ViewGroup decor,
+                                 int selected, State state, int gen,
+                                 int step, int frames) {
+        if (frames > 0) {
+            decor.postOnAnimation(() -> waitStep(bar, decor,
+                    selected, state, gen, step, frames - 1));
+            return;
+        }
+        if (gen != state.generation || !bar.isAttachedToWindow()) {
+            return;
+        }
+        // 前两个验点量到干净也不停：fragment 切换可能还没
+        // 落定，量到的是旧页已铺满，停了新页底色没人补、
+        // 衬底颜色也串旧页。至少验满第 3 帧才允许干净停。
+        if (apply(bar, decor, state) && step >= 2) {
+            logTruth(bar, selected, state, true);
+        } else {
+            verify(bar, decor, selected, state, gen, step + 1);
+        }
+    }
+
+    private static void waitFrames(View bar, ViewGroup decor,
+                                   int selected, State state, int gen,
+                                   int frames) {
+        if (frames > 0) {
+            decor.postOnAnimation(() -> waitFrames(bar, decor,
+                    selected, state, gen, frames - 1));
+            return;
+        }
+        if (gen != state.generation || !bar.isAttachedToWindow()) {
+            return;
+        }
+        logTruth(bar, selected, state, apply(bar, decor, state));
     }
 
     private static boolean apply(View bar, ViewGroup decor,
@@ -214,12 +288,15 @@ public final class MomoBaseColor {
             }
             if (!hasInner) deepest.add(v);
         }
+        substrate(host, tabcontent, state);
         if (deepest.isEmpty()) {
             int[] loc = new int[2];
             tabcontent.getLocationInWindow(loc);
             state.paveNote = "铺底=tabcontent里没认到当前页滚动层"
                     + " tabcontent底=" + (loc[1] + tabcontent.getHeight())
-                    + "/" + decorBottom;
+                    + "/" + decorBottom
+                    + " 近底宽层候选=" + candidates(tabcontent, decor,
+                            dloc, barH);
             return false;
         }
         boolean allAtBottom = true;
@@ -233,34 +310,49 @@ public final class MomoBaseColor {
             names.append(layerName(target)).append('@').append(bottom);
             if (gap <= 2) continue;
             allAtBottom = false;
-            if (!(target.getLayoutParams()
-                    instanceof ViewGroup.MarginLayoutParams)) {
-                state.paveNote = "铺底=滚动层无边距参数 层="
-                        + layerName(target);
+            // 下拉刷新壳按自己尺寸量列表、忽略列表边距
+            // （直播页 MoliveBubblePullRefreshLayout 包
+            // MoliveRecyclerView）：负边距写在壳上整壳伸进
+            // 露出条，列表 match_parent 跟着长；下内边距
+            // 仍补在列表上保末项原生位。
+            View extend = target;
+            Object parent = target.getParent();
+            if (parent instanceof View) {
+                String pn = parent.getClass().getName();
+                if (pn.contains("PullRefresh")
+                        || pn.contains("SwipeRefresh")) {
+                    extend = (View) parent;
+                    names.append(" 伸壳=").append(layerName(extend));
+                }
+            }
+            int[] eloc = new int[2];
+            extend.getLocationInWindow(eloc);
+            int extendGap = decorBottom
+                    - (eloc[1] + extend.getHeight());
+            if (extendGap > 2
+                    && !writeMargin(state, extend, extendGap)) {
+                state.paveNote = "铺底=伸层无边距参数 层="
+                        + layerName(extend);
                 return false;
             }
-            ViewGroup.MarginLayoutParams mlp =
-                    (ViewGroup.MarginLayoutParams)
-                            target.getLayoutParams();
-            int[] rec = record(state, target, mlp);
-            // 宿主改过边距/内边距（不是我们上次写的）就按新原值算。
-            if (mlp.bottomMargin != rec[1]) rec[0] = mlp.bottomMargin;
-            if (target.getPaddingBottom() != rec[3]) {
-                rec[2] = target.getPaddingBottom();
+            if (extend != target && extendGap <= 2) {
+                // 壳已到屏底、列表在壳里还短一截（高度不是
+                // match_parent）：边距在壳里被忽略，直接把
+                // 列表定高补满，顶边不动。
+                ViewGroup.LayoutParams lp = target.getLayoutParams();
+                if (lp != null) {
+                    if (!state.heightSaved.containsKey(target)) {
+                        state.heightSaved.put(target, lp.height);
+                    }
+                    int wantH = target.getHeight() + gap;
+                    if (lp.height != wantH) {
+                        lp.height = wantH;
+                        target.setLayoutParams(lp);
+                    }
+                    names.append(" 列表定高+").append(gap);
+                }
             }
-            int wantMargin = rec[0] - gap;
-            int wantPad = rec[2] + gap;
-            if (mlp.bottomMargin != wantMargin) {
-                mlp.bottomMargin = wantMargin;
-                target.setLayoutParams(mlp);
-            }
-            rec[1] = wantMargin;
-            if (target.getPaddingBottom() != wantPad) {
-                target.setPadding(target.getPaddingLeft(),
-                        target.getPaddingTop(),
-                        target.getPaddingRight(), wantPad);
-            }
-            rec[3] = wantPad;
+            writePadding(state, target, gap);
             if (target instanceof ViewGroup) {
                 ((ViewGroup) target).setClipToPadding(false);
             }
@@ -268,7 +360,8 @@ public final class MomoBaseColor {
         }
         state.paveNote = "铺底=滚动层[" + names + "] 屏底="
                 + decorBottom + (allAtBottom ? " 已到屏底"
-                        : " 负边距伸进露出条+内边距补末项");
+                        : " 负边距伸进露出条+内边距补末项")
+                + state.substrateNote;
         return allAtBottom;
     }
 
@@ -281,6 +374,150 @@ public final class MomoBaseColor {
             state.saved.put(v, rec);
         }
         return rec;
+    }
+
+    /** 负下边距伸 gap 进露出条；写只写差值。无边距参数返回假。 */
+    private static boolean writeMargin(State state, View v, int gap) {
+        if (!(v.getLayoutParams()
+                instanceof ViewGroup.MarginLayoutParams)) {
+            return false;
+        }
+        ViewGroup.MarginLayoutParams mlp =
+                (ViewGroup.MarginLayoutParams) v.getLayoutParams();
+        int[] rec = record(state, v, mlp);
+        // 宿主改过边距（不是我们上次写的）就按新原值算。
+        if (mlp.bottomMargin != rec[1]) rec[0] = mlp.bottomMargin;
+        int wantMargin = rec[0] - gap;
+        if (mlp.bottomMargin != wantMargin) {
+            mlp.bottomMargin = wantMargin;
+            v.setLayoutParams(mlp);
+        }
+        rec[1] = wantMargin;
+        return true;
+    }
+
+    /** 下内边距补 gap 保末项原生位；写只写差值。 */
+    private static void writePadding(State state, View v, int gap) {
+        if (!(v.getLayoutParams()
+                instanceof ViewGroup.MarginLayoutParams)) {
+            return;
+        }
+        int[] rec = record(state, v,
+                (ViewGroup.MarginLayoutParams) v.getLayoutParams());
+        if (v.getPaddingBottom() != rec[3]) {
+            rec[2] = v.getPaddingBottom();
+        }
+        int wantPad = rec[2] + gap;
+        if (v.getPaddingBottom() != wantPad) {
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                    v.getPaddingRight(), wantPad);
+        }
+        rec[3] = wantPad;
+    }
+
+    /**
+     * 条带衬底：当前页背景延伸到 draggable_content。
+     * 内容没填满 Dock 条带时（短页/列表没铺满）采样采到
+     * 页真背景，不再是透明空层让玻璃整条纯色发白；衬底
+     * 只垫背景，判定仍量滚动层底，不冒充内容铺满。
+     */
+    private static void substrate(ViewGroup host, View tabcontent,
+                                  State state) {
+        state.substrateNote = "";
+        if (host == null || !(tabcontent instanceof ViewGroup)) return;
+        ViewGroup tc = (ViewGroup) tabcontent;
+        View page = null;
+        long bestArea = 0;
+        for (int i = 0; i < tc.getChildCount(); i++) {
+            View c = tc.getChildAt(i);
+            if (c == null || c.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            long area = (long) c.getWidth() * c.getHeight();
+            if (area > bestArea) { bestArea = area; page = c; }
+        }
+        Drawable bg = page == null ? null : page.getBackground();
+        if (!painting(bg) && page instanceof ViewGroup) {
+            ViewGroup pg = (ViewGroup) page;
+            for (int i = 0; i < pg.getChildCount()
+                    && !painting(bg); i++) {
+                View c = pg.getChildAt(i);
+                if (c != null && c.getVisibility() == View.VISIBLE
+                        && c.getWidth() >= pg.getWidth() * 0.9f
+                        && c.getHeight() >= pg.getHeight() * 0.9f) {
+                    bg = c.getBackground();
+                }
+            }
+        }
+        if (!painting(bg)) {
+            state.substrateNote = " 衬底=当前页没认到背景层";
+            return;
+        }
+        String key;
+        Drawable copy;
+        if (bg instanceof ColorDrawable) {
+            int color = ((ColorDrawable) bg).getColor();
+            key = "color:" + color;
+            copy = new ColorDrawable(color);
+        } else if (bg.getConstantState() != null) {
+            key = "drawable:" + bg.getClass().getName() + "@"
+                    + System.identityHashCode(bg.getConstantState());
+            copy = bg.getConstantState().newDrawable();
+        } else {
+            state.substrateNote = " 衬底=页背景不可复制 "
+                    + bg.getClass().getSimpleName();
+            return;
+        }
+        if (state.substrateHost == host
+                && key.equals(state.substrateKey)) {
+            state.substrateNote = " 衬底=" + key;
+            return;
+        }
+        if (state.substrateHost != host) {
+            state.substrateOrig = host.getBackground();
+            state.substrateHost = host;
+        }
+        host.setBackground(copy);
+        state.substrateKey = key;
+        state.substrateNote = " 衬底=" + key;
+    }
+
+    /** 没认到滚动层时记近底宽层候选，下次日志能定位是哪层。 */
+    private static String candidates(View v, ViewGroup decor,
+                                     int[] dloc, int barH) {
+        StringBuilder sb = new StringBuilder();
+        collectCandidates(v, decor, dloc, barH, 0, sb);
+        return sb.length() == 0 ? "无" : sb.toString();
+    }
+
+    private static void collectCandidates(View v, ViewGroup decor,
+                                          int[] dloc, int barH,
+                                          int depth,
+                                          StringBuilder sb) {
+        if (v == null || depth > 8 || sb.length() > 400
+                || v.getVisibility() != View.VISIBLE) return;
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int bottom = loc[1] + v.getHeight();
+        int decorBottom = dloc[1] + decor.getHeight();
+        if (depth > 0 && v.getWidth() >= decor.getWidth() * 0.75f
+                && v.getHeight() >= decor.getHeight() * 0.1f
+                && bottom <= decorBottom + 2
+                && decorBottom - bottom <= barH * 2) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(layerName(v)).append(' ')
+                    .append(v.getWidth()).append('x')
+                    .append(v.getHeight()).append('@').append(bottom)
+                    .append(" 可滚=").append(v.canScrollVertically(1)
+                            || v.canScrollVertically(-1));
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectCandidates(g.getChildAt(i), decor, dloc,
+                        barH, depth + 1, sb);
+            }
+        }
     }
 
     private static void openClips(State state, View target,
@@ -319,11 +556,12 @@ public final class MomoBaseColor {
                 || cn.endsWith("ScrollView"))
                 && !cn.contains("ViewPager")
                 && !cn.contains("ScrollViewPager");
-        if (scroll && v.getWidth() >= decor.getWidth() * 0.8f
-                && v.getHeight() >= decor.getHeight() * 0.25f
-                && (v.canScrollVertically(1)
-                        || v.canScrollVertically(-1)
-                        || cn.endsWith("ScrollView"))) {
+        // 不要求当前可滚动：更多页列表内容短、不可滚动
+        // 也是真内容层，旧门把它挡掉底色就去不净。
+        // 横向列表按 LayoutManager 方向排除，不铺横条。
+        if (scroll && v.getWidth() >= decor.getWidth() * 0.75f
+                && v.getHeight() >= decor.getHeight() * 0.18f
+                && !horizontalList(v)) {
             int[] loc = new int[2];
             v.getLocationInWindow(loc);
             int bottom = loc[1] + v.getHeight();
@@ -342,6 +580,22 @@ public final class MomoBaseColor {
                 collectScrolls(g.getChildAt(i), decor, dloc, barH,
                         depth + 1, out);
             }
+        }
+    }
+
+    /** RecyclerView 横向排布判据：LayoutManager 只横滚不竖滚。 */
+    private static boolean horizontalList(View v) {
+        try {
+            Object lm = v.getClass().getMethod("getLayoutManager")
+                    .invoke(v);
+            if (lm == null) return false;
+            boolean h = Boolean.TRUE.equals(lm.getClass()
+                    .getMethod("canScrollHorizontally").invoke(lm));
+            boolean vert = Boolean.TRUE.equals(lm.getClass()
+                    .getMethod("canScrollVertically").invoke(lm));
+            return h && !vert;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

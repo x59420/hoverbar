@@ -31,17 +31,14 @@ import java.util.WeakHashMap;
  * 选中未选中都是真皮肤色）；量不到退 CAM_X0105 资源色
  * （含 night 变体）。日志记原图主色/皮肤色/重染后主色。
  *
- * 中间 +：官方图 icon_tabbar_add_n 只是 80x80(xhdpi) 画布
- * 里 36x36 白色加号字形，没有圆底（官方包 23.0.1.0 资源
- * 实测），包里也没有带圆底的完整一张；宿主和其它格一样
- * 用 getPureDrawable 按皮肤色 CAM_X0105 给纯图上色后放进
- * 图标层字段 e。山口 2026-12-28 02:19 定不想要圆形，
- * 02:20 纠正「我要原生的啊」「原生不是圆底」：原生中间
- * 就是一颗加号、没有圆底，不合成原生格图层、不自己画圆。
- * 改法：优先直取原生图标层字段 e 当前 drawable 原样用
- * （宿主已染好皮肤色，这就是原生真样子）；层里没图或
- * 没墨迹才退官方白加号字形按 CAM_X0105 资源色重染。
- * 两态同图。日志记路/取图/主色/皮肤色。
+ * 中间 +：山口 2026-12-30 原生截图看清，原生是蓝底圆角
+ * 按钮+白加号。旧判读只看了 icon_tabbar_add_n 白字形
+ * （80x80 画布 36x36 白加号、无底），漏了格内蓝底按钮层
+ * （模板引擎拼的层，字段 e 只是白字形），所以 Dock 里
+ * 一直是染皮肤色的黑细加号、和原生完全两样。改法：整格
+ * 直画，按饱和蓝像素范围裁出原生蓝按钮（含白加号）原样
+ * 用；裁不到蓝底才退旧路（原生层/官方字形染皮肤色）并
+ * 记警告，日志记格内层清单供下次定位蓝底是哪层。两态同图。
  */
 public final class TiebaIcons {
     private TiebaIcons() {}
@@ -54,9 +51,32 @@ public final class TiebaIcons {
 
     public static Bitmap plusIcon(View cell) {
         if (cell == null) return null;
-        // 原生真样子优先：图标层字段 e 当前 drawable 原样直取
-        // （宿主已按皮肤色染好）。有墨迹就用它，不合成圆底、
-        // 不重染；没图/没墨迹才退官方字形染皮肤色。
+        // 原生蓝底圆角按钮优先：整格直画裁蓝底范围，原样用。
+        Bitmap button = nativePlusButton(cell);
+        if (button != null) {
+            String sig = "native-blue-button-"
+                    + button.getWidth() + "x" + button.getHeight()
+                    + "-" + dominantInk(button);
+            if (plusCache != null && !plusCache.isRecycled()
+                    && sig.equals(plusCacheSig)) {
+                button.recycle();
+                return plusCache;
+            }
+            plusCache = button;
+            plusCacheTint = dominantInk(button);
+            plusCacheSig = sig;
+            Glass.logOnce("tieba-plus-" + sig,
+                    "百度贴吧:中间+ 路=原生蓝底圆角按钮整格直画裁蓝底"
+                            + " 取图=" + button.getWidth() + "x"
+                            + button.getHeight()
+                            + " 主色=" + hex(dominantInk(button))
+                            + " 格内层=" + layerList(cell));
+            return button;
+        }
+        Glass.warnOnce("tieba-plus-no-blue",
+                "百度贴吧:中间+ 整格直画没裁到蓝底按钮，退旧路"
+                        + " 格内层=" + layerList(cell));
+        // 退路：图标层字段 e 当前 drawable 原样直取。
         Bitmap nativeBmp = nativePlusLayer(cell);
         if (nativeBmp != null) {
             int ink = dominantInk(nativeBmp);
@@ -104,6 +124,93 @@ public final class TiebaIcons {
             }
         }
         return bmp;
+    }
+
+    /**
+     * 原生蓝底按钮：整格直画（栏 alpha=0 不影响格子自己画），
+     * 按饱和蓝像素（蓝按钮底色）范围裁剪，白加号在蓝底内
+     * 一起裁进来。蓝范围太小/太扁不算，返回空退旧路。
+     */
+    private static Bitmap nativePlusButton(View cell) {
+        try {
+            int w = cell.getWidth();
+            int h = cell.getHeight();
+            if (w <= 0 || h <= 0) return null;
+            Bitmap full = Bitmap.createBitmap(w, h,
+                    Bitmap.Config.ARGB_8888);
+            cell.draw(new Canvas(full));
+            int[] px = new int[w * h];
+            full.getPixels(px, 0, w, 0, 0, w, h);
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int p = px[y * w + x];
+                    int r = Color.red(p), g = Color.green(p);
+                    int b = Color.blue(p);
+                    if (Color.alpha(p) > 200 && b > 120
+                            && b > r + 30 && b > g + 10) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            float d = cell.getResources().getDisplayMetrics().density;
+            if (maxX < 0 || maxX - minX < 20 * d
+                    || maxY - minY < 10 * d) {
+                full.recycle();
+                return null;
+            }
+            int pad = Math.max(1, (int) d);
+            minX = Math.max(0, minX - pad);
+            minY = Math.max(0, minY - pad);
+            maxX = Math.min(w - 1, maxX + pad);
+            maxY = Math.min(h - 1, maxY + pad);
+            Bitmap crop = Bitmap.createBitmap(full, minX, minY,
+                    maxX - minX + 1, maxY - minY + 1);
+            full.recycle();
+            return crop;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 格内层清单（类名#id/可见/alpha/背景类），日志定位用。 */
+    private static String layerList(View cell) {
+        StringBuilder sb = new StringBuilder();
+        collectLayers(cell, sb, 0);
+        return sb.toString();
+    }
+
+    private static void collectLayers(View v, StringBuilder sb,
+                                      int depth) {
+        if (v == null || depth > 3 || sb.length() > 600) return;
+        if (sb.length() > 0) sb.append(';');
+        String name = v.getClass().getName();
+        sb.append(name.substring(name.lastIndexOf('.') + 1));
+        try {
+            if (v.getId() != View.NO_ID) {
+                sb.append('#').append(v.getResources()
+                        .getResourceEntryName(v.getId()));
+            }
+        } catch (Throwable ignored) {}
+        sb.append('/').append(v.getWidth()).append('x')
+                .append(v.getHeight())
+                .append("/vis").append(v.getVisibility())
+                .append("/a").append(v.getAlpha());
+        Drawable bg = v.getBackground();
+        if (bg != null) {
+            String bn = bg.getClass().getName();
+            sb.append("/bg=").append(
+                    bn.substring(bn.lastIndexOf('.') + 1));
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectLayers(g.getChildAt(i), sb, depth + 1);
+            }
+        }
     }
 
     /** 原生图标层字段 e 当前图：有墨迹才算数，全透明返回空。 */
@@ -171,18 +278,23 @@ public final class TiebaIcons {
     }
 
     /**
-     * 选中动图当帧（山口 2026-12-29 纠正贴吧也有动图）：
-     * 官方包 23.0.1.0 实测格子 MainTabBottomOptIndicator
-     * 字段 g=HomeTabWebpIcon（动态 WebP 图标，内含 ImageView
-     * 字段 b）、f=TbImageView，动图在这两层播，不在静态
-     * 图标层 e；另一套 MaintabBottomIndicator 字段 e/f=
-     * TBLottieAnimationView。审计只查了 TiebaSpec 有没有
-     * animIcon，没查官方包动态层，所以漏了；通用轻帧按
-     * 面积取最大 ImageView，静态层 e 和动图层同尺寸时取
-     * 到静态层，帧帧不变、12 帧早停，动图推不到画面。
-     * 改法只贴吧：动画帧直画动图层当帧（含缩放变换，弹跳
-     * 也在），同 stateIcon 48dp 画布口径；动图层不可见或
-     * 没墨迹返回空走通用，不冒充。中间格不取。
+     * 选中动图当帧（山口 2026-12-29 纠正贴吧也有动图，
+     * 2026-12-30 真机还是没有）。官方包 23.0.1.0 反汇编
+     * 实测两条动画路：①动态图标时段内（DynamicIconManager
+     * canShowDynamicIcon 时间窗+全加载完）字段 g=
+     * HomeTabWebpIcon 播 WebP（内层 a=TbImage 播、b=末帧
+     * 图），或 f=TbImageView 动态图，静态层 e 隐藏；
+     * ②平时（动态时段外，绝大多数时间）g/f 都 GONE，
+     * onTabSelected 走 p()：静态层 e 换选中图后 m(e) 跑
+     * scaleX/scaleY/alpha 0.8→1、300ms 弹跳。上一批只直画
+     * g/f/Lottie 层，平时全不可见返回空，通用轻帧栅格 e 的
+     * drawable 原图（不带缩放/透明变换），帧帧不变 12 帧
+     * 早停，弹跳推不到画面——这就是动画还是没有的原因。
+     * 改法只贴吧：g/i WebP、e/f Lottie、f 动态图可见时直画
+     * 动图层；都不在时直画静态层 e 当帧并带上它当前
+     * scale/alpha/pivot，弹跳逐帧进 Dock。另一套
+     * MaintabBottomIndicator 字段 e/f=Lottie、i=WebP、
+     * g/h=TbImage 静态，同口径认。中间格不取。
      */
     public static Bitmap animIcon(int index, View cell) {
         if (cell == null || index == 2) return null;
@@ -211,13 +323,25 @@ public final class TiebaIcons {
         }
     }
 
-    /** 动图层：g 动态 WebP 优先，其次 f；Lottie 套 e/f。 */
+    /**
+     * 动图层：WebP（Opt 套 g / Maintab 套 i）优先，其次
+     * Lottie（Maintab 套 e/f），其次动态图 f；都不在（平时）
+     * 直画静态层 e 带缩放/透明弹跳当帧。
+     */
     private static View animLayer(View cell) {
-        Object g = objectField(cell, "g");
-        if (g instanceof View && visible((View) g)) return (View) g;
-        if (g != null) {
-            Object b = objectFieldOf(g, "b");
-            if (b instanceof View && visible((View) b)) return (View) b;
+        for (String name : new String[] {"g", "i"}) {
+            Object v = objectField(cell, name);
+            if (v instanceof View && visible((View) v)
+                    && v.getClass().getName().contains("WebpIcon")) {
+                return (View) v;
+            }
+        }
+        for (String name : new String[] {"e", "f"}) {
+            Object v = objectField(cell, name);
+            if (v instanceof View && visible((View) v)
+                    && v.getClass().getName().contains("Lottie")) {
+                return (View) v;
+            }
         }
         Object f = objectField(cell, "f");
         if (f instanceof View && visible((View) f)
@@ -226,8 +350,8 @@ public final class TiebaIcons {
             return (View) f;
         }
         Object e = objectField(cell, "e");
-        if (e instanceof View && visible((View) e)
-                && e.getClass().getName().contains("Lottie")) {
+        if (e instanceof ImageView && visible((View) e)
+                && ((ImageView) e).getDrawable() != null) {
             return (View) e;
         }
         return null;
@@ -255,9 +379,23 @@ public final class TiebaIcons {
         float sx = layer.getScaleX();
         float sy = layer.getScaleY();
         if (sx != 1f || sy != 1f) {
-            canvas.scale(sx, sy, w / 2f, h / 2f);
+            canvas.scale(sx, sy,
+                    layer.getPivotX(), layer.getPivotY());
         }
-        layer.draw(canvas);
+        // 弹跳 alpha 0.8→1 也带上：view.draw 不带自身 alpha
+        // （父层合成时才乘），不乘就只剩缩放、动画少一半。
+        float alpha = layer.getAlpha();
+        if (alpha < 0.999f) {
+            android.graphics.Paint paint =
+                    new android.graphics.Paint();
+            paint.setAlpha(Math.max(0, Math.min(255,
+                    Math.round(alpha * 255))));
+            int save = canvas.saveLayer(0, 0, w, h, paint);
+            layer.draw(canvas);
+            canvas.restoreToCount(save);
+        } else {
+            layer.draw(canvas);
+        }
         return bmp;
     }
 

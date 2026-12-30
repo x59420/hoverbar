@@ -22,17 +22,27 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "com.baidu.tbadk.core.tabHost.FragmentTabWidget"; }
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 原生中间蓝按钮在 Dock 下露头（山口 2026-12-30 截图）：
+    // 宿主切页/换肤把原生栏 alpha 写回，栏底一截和中间蓝按钮
+    // 就从 Dock 下边露出来。栏 alpha 保持 0，写回直接拦。
+    @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 中间原生蓝底圆角按钮比普通图标宽（原生截图约 38x21dp），
+    // 显示框照原生宽，普通格照旧 24dp。
+    @Override public float iconDisplayDp(int index, int count) {
+        return index == 2 && count >= 5 ? 38f : 24f;
+    }
     @Override public boolean collapseOnHide() { return false; }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 中间加号格两态同图，裁剪露出不影响。
     // 中间发布格弹出型：点开面板不切 tab，不乐观选中。
     @Override public boolean popupSlot(int index) { return index == 2; }
-    // 中间 +：官方图只是白色加号字形无圆底，官方包没有带
-    // 圆底的完整一张。山口 2026-12-28 02:19 定不想要圆形，
-    // 02:20 纠正要原生的、原生不是圆底：原生就是一颗加号。
-    // 直取原生图标层当前图原样用，没图才退官方字形染皮肤
-    // 色，两态同图，不合成圆底。
+    // 中间 +：山口 2026-12-30 原生截图看清——原生是蓝底
+    // 圆角按钮+白加号（不是圆底、也不是光一颗加号，旧判读
+    // 只看了 icon_tabbar_add_n 白字形、漏了格内蓝底按钮层，
+    // 所以 Dock 里一直是黑细加号）。山口定 Dock 中间改原生
+    // 那种：整格直画按蓝底范围裁出原生按钮原样用，裁不到
+    // 才退官方字形，两态同图。
     @Override public Bitmap iconOverride(int index, int count, View cell) {
         return index == 2 && count >= 5 ? TiebaIcons.plusIcon(cell) : null;
     }
@@ -50,6 +60,9 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     @Override public Bitmap animIcon(int index, View cell) {
         return TiebaIcons.animIcon(index, cell);
     }
+    // 平时弹跳 300ms、动态时段 WebP 更长，跟随给足 90 帧；
+    // 图标不变 12 帧早停照旧，落定不白跑。
+    @Override public int animFollowFrames() { return 90; }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动百度贴吧）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TiebaBaseColor.onSelectedChanged(bar, decor, selected);

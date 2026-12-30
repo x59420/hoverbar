@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class XhsBaseColor {
     private XhsBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,int[]> paveSaved=new WeakHashMap<>(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,12 +28,31 @@ public final class XhsBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.seen.clear();
+        st.cleared = 0; st.note = ""; st.paveNote=""; st.paveGap=-1; st.seen.clear();
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            for (Map.Entry<View,int[]> e : st.paveSaved.entrySet()) {
+                View v = e.getKey(); int[] orig = e.getValue();
+                try {
+                    ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        ((ViewGroup.MarginLayoutParams) lp).bottomMargin = orig[0];
+                        v.setLayoutParams(lp);
+                    }
+                    v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
+                            v.getPaddingRight(), orig[1]);
+                    if (v instanceof ViewGroup) {
+                        ((ViewGroup) v).setClipToPadding(orig[2] != 0);
+                        ((ViewGroup) v).setClipChildren(orig[3] != 0);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            st.paveSaved.clear();
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -51,8 +70,10 @@ public final class XhsBaseColor {
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + (st.note.isEmpty()?"":" "+st.note)
+                + " " + st.paveNote
                 + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
+                && st.paveGap >= 0 && st.paveGap <= 2
                 && onlyFullscreenAncestorsDrawn(bar, truth)) {
             Glass.log("小红书:底色复查 " + detail);
         } else {
@@ -126,5 +147,110 @@ public final class XhsBaseColor {
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
         UnifiedDock.reapplyTransparentNavExternal(bar);
+        paveContent(bar, decor, st);
+    }
+
+    // 内容铺屏底（山口 2026-12-30：底色未去除）。旧版只清
+    // 整宽矮兄弟/祖先，内容停在原生栏上沿，Dock 条带那截
+    // 露出整屏祖先/窗口黑底，判定还把整屏祖先免判。
+    // 改法：祖先链每层找整宽高内容兄弟（不进原生栏子树），
+    // 负下边距伸到屏底、下内边距补同量保末项原生位；
+    // 祖先壳底短于屏底的同法伸长免裁，clip 开放记账还原。
+    // 没认到/没铺满如实警告，判定量内容底到屏底差。
+    private static void paveContent(View bar, ViewGroup decor, State st) {
+        int screenH = decor.getHeight();
+        if (screenH <= 0) { st.paveGap = -1; st.paveNote = "铺底=屏高量不到"; return; }
+        View content = null;
+        View cur = bar;
+        StringBuilder cand = new StringBuilder();
+        for (int level = 0; level < 6 && cur.getParent() instanceof ViewGroup; level++) {
+            ViewGroup parent = (ViewGroup) cur.getParent();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View c = parent.getChildAt(i);
+                if (c == null || c == cur || c == bar
+                        || c.getVisibility() == View.GONE) continue;
+                int bottom = bottomInDecor(c, decor);
+                int gap = screenH - bottom;
+                if (c.getWidth() >= decor.getWidth() * 0.9f
+                        && c.getHeight() >= screenH * 0.4f
+                        && gap > 2 && gap <= barH(bar) * 2.5f) {
+                    if (content == null || c.getHeight() > content.getHeight()) content = c;
+                } else if (cand.length() < 220 && c.getWidth() >= decor.getWidth() * 0.9f) {
+                    cand.append(simple(c)).append(' ').append(c.getWidth())
+                            .append('x').append(c.getHeight())
+                            .append("底=").append(bottom).append(';');
+                }
+            }
+            if (content != null) break;
+            cur = parent;
+        }
+        if (content == null) {
+            st.paveGap = -1;
+            st.paveNote = "铺底=没认到内容层 父链=" + chain(bar) + " 整宽候选=" + cand;
+            return;
+        }
+        extendToBottom(content, decor, st, screenH);
+        // 祖先壳底短的同法伸长，不然父层裁掉伸进条带那截。
+        View a = content.getParent() instanceof View ? (View) content.getParent() : null;
+        while (a != null && a != decor && a.getHeight() >= screenH * 0.4f) {
+            int gap = screenH - bottomInDecor(a, decor);
+            if (gap > 2 && gap <= barH(bar) * 2.5f) extendToBottom(a, decor, st, screenH);
+            else openClip(a, st);
+            a = a.getParent() instanceof View ? (View) a.getParent() : null;
+        }
+        int bottom = bottomInDecor(content, decor);
+        st.paveGap = Math.max(0, screenH - bottom);
+        st.paveNote = "铺底=" + simple(content) + "底=" + bottom + "/" + screenH
+                + " 露出底条=" + st.paveGap + "px"
+                + (st.paveGap > 2 ? " 已负下边距伸屏底下内边距补同量" : "");
+    }
+
+    private static int bottomInDecor(View v, ViewGroup decor) {
+        int[] loc = new int[2]; int[] dloc = new int[2];
+        v.getLocationInWindow(loc); decor.getLocationInWindow(dloc);
+        return loc[1] - dloc[1] + v.getHeight();
+    }
+
+    private static void saveOrig(View v, State st) {
+        if (st.paveSaved.containsKey(v)) return;
+        int margin = 0;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
+            margin = ((ViewGroup.MarginLayoutParams) lp).bottomMargin;
+        }
+        int clipPad = 1, clipChild = 1;
+        if (v instanceof ViewGroup) {
+            clipPad = ((ViewGroup) v).getClipToPadding() ? 1 : 0;
+            clipChild = ((ViewGroup) v).getClipChildren() ? 1 : 0;
+        }
+        st.paveSaved.put(v, new int[]{margin, v.getPaddingBottom(), clipPad, clipChild});
+    }
+
+    private static void openClip(View v, State st) {
+        if (!(v instanceof ViewGroup)) return;
+        saveOrig(v, st);
+        try { ((ViewGroup) v).setClipToPadding(false); } catch (Throwable ignored) {}
+        try { ((ViewGroup) v).setClipChildren(false); } catch (Throwable ignored) {}
+    }
+
+    private static void extendToBottom(View v, ViewGroup decor, State st, int screenH) {
+        int gap = screenH - bottomInDecor(v, decor);
+        if (gap <= 2) { openClip(v, st); return; }
+        saveOrig(v, st);
+        int[] orig = st.paveSaved.get(v);
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        boolean changed = false;
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+            int wantMargin = orig[0] - gap;
+            if (mlp.bottomMargin != wantMargin) { mlp.bottomMargin = wantMargin; changed = true; }
+        }
+        int wantPad = orig[1] + gap;
+        if (v.getPaddingBottom() != wantPad) {
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), wantPad);
+            changed = true;
+        }
+        if (changed && lp != null) v.setLayoutParams(lp);
+        openClip(v, st);
     }
 }

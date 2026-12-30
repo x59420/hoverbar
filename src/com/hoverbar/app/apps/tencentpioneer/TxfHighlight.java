@@ -11,24 +11,11 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * 腾讯先锋高亮跟随（只本家）。
- *
- * <p>拆官方包 8.0.0.7029501 核对：底栏是
- * {@code com.tencent.gamermm.ui.widget.tablayout.GamerBottomTabLayout}
- * extends {@code com.tencent.gamermm.tablayout.CommonTabLayout}。
- * 这套底栏<b>从不调 View.setSelected</b>：选中只存在它自己的
- * {@code mCurrentTab} 字段里（公开 {@code getCurrentTab()} 可读），
- * 切格走 {@code m(int, boolean)}，里面 q() 把每格
- * {@code tv_tab_title} 文字色设成选中色/未选中色、图标换选中/未选中资源
- * （或 APNG 选中动画）。统一机制原来扫格子 isSelected 永远扫不到，
- * 高亮就停在旧格（2026-12-26 用户真机：高亮没跟着走）；文字色原来
- * 按图标主色猜，猜出来有的绿有的不绿（用户真机指出，首页/社群文字
- * 要原生）。
- *
- * <p>做法：选中格读 getCurrentTab 实测；钩 m(int, boolean) 在宿主切格
- * 完成后通知 Dock 同步高亮并逐帧取图标两态/选中动画帧；文字两态色读
- * 原生 tv_tab_title 当前文字色实测（选中格那份 + 任一未选中格那份），
- * 不写死颜色、不按图标猜。读不到就记警告，不假报跟随。
+ * 腾讯先锋高亮跟随（只本家，山口 2026-12-30 真机确认没问题）。
+ * 生效代码：宿主不调 setSelected，选中只在 mCurrentTab；
+ * 钩 CommonTabLayout.m(int,boolean) 切完通知 Dock，选中格读
+ * getCurrentTab() 实测，文字两态色读 tv_tab_title 当前色实测。
+ * 读不到记警告退回旧扫描，不假报跟随。
  */
 public final class TxfHighlight {
 
@@ -36,7 +23,6 @@ public final class TxfHighlight {
     private static Method getCurrentTabMethod;
     private static Class<?> getCurrentTabClass;
     private static int[] lastPair;
-    private static String lastLoggedPair = "";
 
     private TxfHighlight() {}
 
@@ -55,7 +41,6 @@ public final class TxfHighlight {
                     Object self = chain.getThisObject();
                     if (self instanceof View) {
                         int measured = selectedIndex((View) self, -1);
-                        Glass.log("腾讯先锋:原生切格 getCurrentTab实测=" + measured);
                         // 只认已挂 Dock 的那条栏（UnifiedDock 按栏实例查，
                         // 宿主其它 CommonTabLayout 进来直接无操作）。
                         UnifiedDock.selectedChangedExternal((View) self, measured);
@@ -63,7 +48,6 @@ public final class TxfHighlight {
                 } catch (Throwable ignored) {}
                 return r;
             });
-            Glass.log("腾讯先锋:高亮跟随钩子已挂 CommonTabLayout.m");
         } catch (Throwable t) {
             Glass.warn("腾讯先锋:高亮跟随钩子没挂上，高亮只能靠点击刷新 " + t);
         }
@@ -126,13 +110,6 @@ public final class TxfHighlight {
             Glass.warnOnce("txf-label-colors",
                     "腾讯先锋:原生文字色读不到(tv_tab_title没认到)，文字色没跟原生");
             return null;
-        }
-        String key = lastPair[0] + "/" + lastPair[1] + "/" + selected;
-        if (!key.equals(lastLoggedPair)) {
-            lastLoggedPair = key;
-            Glass.log("腾讯先锋:原生文字色实测 选中格=" + selected
-                    + " 选中色=#" + Integer.toHexString(lastPair[0])
-                    + " 未选中色=#" + Integer.toHexString(lastPair[1]));
         }
         return lastPair.clone();
     }
