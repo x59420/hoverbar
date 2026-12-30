@@ -61,10 +61,13 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     }
     // 选中动图当帧直画动态 WebP/Lottie 层（山口 2026-12-29
     // 纠正贴吧也有动图）：点格播、拖动露落定末帧，统一口径。
+    // 平时静态层弱弹跳被胶囊滑动盖住，TiebaIcons 记录原生
+    // 曲线延时 180ms 拉伸 480ms 重播，WebP 路不动。
     @Override public Bitmap animIcon(int index, View cell) {
         return TiebaIcons.animIcon(index, cell);
     }
-    // 平时弹跳 300ms、动态时段 WebP 更长，跟随给足 90 帧；
+    // 平时弹跳重播起始+660ms 落定（90 帧在 120Hz 屏约
+    // 750ms，够播完）、动态时段 WebP 更长，跟随给足 90 帧；
     // 图标不变 12 帧早停照旧，落定不白跑。
     @Override public int animFollowFrames() { return 90; }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动百度贴吧）。

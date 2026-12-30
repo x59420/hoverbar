@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -5240,8 +5241,86 @@ public final class UnifiedDock {
             int save = canvas.save();
             canvas.translate(loc[0] - decorLoc[0], loc[1] - decorLoc[1]);
             try {
-                child.draw(canvas);
+                paintSkipping(child, canvas, excludeA, excludeB);
             } catch (Throwable ignored) {}
+            canvas.restoreToCount(save);
+        }
+    }
+
+    // 采样递归跳过 Dock/挡板（2026-12-31 小红书主屏：Dock 挂进
+    // 内容树后旧版采样前 setVisibility(INVISIBLE)、画完恢复，
+    // 每 16ms 在 Dock 自己绘制中途翻显隐，首页/市集初进 Dock
+    // 整条不见、回切才出现，采样还可能录到空层）。改法只动
+    // 嵌套分支：排除层不在这棵子树里就整棵 draw 照旧（直挂
+    // decor 的其它家路径一字不变）；排除层的祖先才手动逐子层
+    // 画（背景/前景/alpha/clip/滚动/平移照 View 语义近似），
+    // 跳过 Dock 和挡板本身，全程不改任何层 visibility。
+    // 残留：祖先自定义 drawChild 的装饰（DrawerLayout scrim/
+    // 阴影）手动路画不出来，菜单打开时采样少一层压暗，Dock
+    // 本就被菜单盖住，真机看菜单开合采样亮度。
+    private static void paintSkipping(View v, Canvas canvas,
+                                      View excludeA, View excludeB) {
+        if (v == null || v == excludeA || v == excludeB
+                || v.getVisibility() != View.VISIBLE) return;
+        if (!(v instanceof ViewGroup)
+                || (!isAncestorOf(v, excludeA)
+                        && !isAncestorOf(v, excludeB))) {
+            try { v.draw(canvas); } catch (Throwable ignored) {}
+            return;
+        }
+        ViewGroup g = (ViewGroup) v;
+        int save = canvas.save();
+        try {
+            float alpha = v.getAlpha();
+            int layerSave = -1;
+            if (alpha < 0.999f) {
+                layerSave = canvas.saveLayerAlpha(0, 0,
+                        v.getWidth(), v.getHeight(),
+                        (int) (alpha * 255));
+            }
+            Matrix m = v.getMatrix();
+            if (m != null && !m.isIdentity()) canvas.concat(m);
+            Drawable bg = v.getBackground();
+            if (bg != null) {
+                try { bg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            int childSave = canvas.save();
+            if (g.getClipChildren()) {
+                canvas.clipRect(0, 0, v.getWidth(), v.getHeight());
+            }
+            if (g.getClipToPadding()) {
+                canvas.clipRect(v.getPaddingLeft(), v.getPaddingTop(),
+                        v.getWidth() - v.getPaddingRight(),
+                        v.getHeight() - v.getPaddingBottom());
+            }
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View child = g.getChildAt(i);
+                if (child == null || child == excludeA || child == excludeB
+                        || child.getVisibility() != View.VISIBLE) continue;
+                int cs = canvas.save();
+                canvas.translate(
+                        child.getLeft() + child.getTranslationX()
+                                - v.getScrollX(),
+                        child.getTop() + child.getTranslationY()
+                                - v.getScrollY());
+                Matrix cm = child.getMatrix();
+                if (cm != null && !cm.isIdentity()) canvas.concat(cm);
+                if (g.getClipChildren()) {
+                    canvas.clipRect(-child.getTranslationX(),
+                            -child.getTranslationY(),
+                            child.getWidth() - child.getTranslationX(),
+                            child.getHeight() - child.getTranslationY());
+                }
+                paintSkipping(child, canvas, excludeA, excludeB);
+                canvas.restoreToCount(cs);
+            }
+            canvas.restoreToCount(childSave);
+            Drawable fg = v.getForeground();
+            if (fg != null) {
+                try { fg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            if (layerSave >= 0) canvas.restoreToCount(layerSave);
+        } finally {
             canvas.restoreToCount(save);
         }
     }
@@ -5249,25 +5328,11 @@ public final class UnifiedDock {
     private static void paintHost(Holder h, Canvas canvas) {
         if (!h.live) return;
         // Dock 挂进内容树（小红书真层级）时采样画 decor 会把
-        // Dock 自己画进去递归：采样前把 Dock 层和挡板藏起、
-        // 画完原样恢复，只在离屏采样画布上生效。
+        // Dock 自己画进去递归：paintSkipping 递归跳过 Dock 层
+        // 和挡板，不改 visibility（旧版采样前藏、画完恢复，
+        // 首页/市集初进 Dock 不见，见 paintSkipping 注释）。
         View dock = h.layer == null ? null : h.layer.view();
-        boolean nested = dock != null && dock.getParent() != h.decor;
-        int dockVis = dock == null ? View.VISIBLE : dock.getVisibility();
-        int shieldVis = h.shield == null ? View.VISIBLE
-                : h.shield.getVisibility();
-        try {
-            if (nested) {
-                dock.setVisibility(View.INVISIBLE);
-                if (h.shield != null) h.shield.setVisibility(View.INVISIBLE);
-            }
-            paintHost(h.decor, dock, h.shield, canvas);
-        } finally {
-            if (nested) {
-                dock.setVisibility(dockVis);
-                if (h.shield != null) h.shield.setVisibility(shieldVis);
-            }
-        }
+        paintHost(h.decor, dock, h.shield, canvas);
     }
 
 

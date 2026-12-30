@@ -59,6 +59,15 @@ public final class XhsSpec implements UnifiedDock.Spec {
     }
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动小红书）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 导航栏底色偶尔蹦（2026-12-31 主屏导航行两侧 #19191f）：
+    // 切格/滑动过渡原生栏短暂隐藏那几帧，共用层压色和写回拦截
+    // 都不生效，宿主写回的导航栏色停在画面上。开了 Dock 活着
+    // 期间宿主写导航栏色一律改透明（同陌陌/支付宝/拼多多口径）；
+    // 本家守卫再在主界面绘制前压回。二级页同窗口导航栏也会
+    // 透明，真机要验二级页底边别露异色。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     @Override public boolean popupSlot(int index) { return index == 2; }
     // 中间原生红底白加号无文字（山口 2026-12-30 原生截图），
     // 共用读法读到发布文字也压空，不给中间格加字。

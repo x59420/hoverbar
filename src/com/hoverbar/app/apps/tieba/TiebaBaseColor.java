@@ -10,6 +10,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.Window;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -29,6 +30,9 @@ import java.util.WeakHashMap;
  * 当前页滚动层伸到屏底（见 pave），首页已铺满不动。
  * 切格/挂载后有界 60 帧复查，帧数用完就停，不常驻扫描；
  * 清到的层登记进背景写入钩子，宿主写回同帧吞掉。
+ * 绘制前守卫常驻（只贴吧）：消息页管理按钮对位+导航栏
+ * 色/分隔线/对比度，复查窗过期后宿主异步写回当帧压掉，
+ * 只在原生栏可见时守导航栏，栏藏着的二级页不碰。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class TiebaBaseColor {
@@ -44,8 +48,11 @@ public final class TiebaBaseColor {
         View manageView; float manageOrigTy; float manageWantTy;
         boolean manageLogged; String manageNote="";
         int manageSearchCooldown;
-        ViewTreeObserver.OnPreDrawListener manageGuard;
-        ViewGroup manageGuardDecor;
+        ViewTreeObserver.OnPreDrawListener preDrawGuard;
+        ViewGroup preDrawGuardDecor;
+        // 导航栏守卫：窗口缓存+纠正计数（日志首次+每20次）。
+        Window guardWindow;
+        int navGuardCorrections;
         // 进吧已认到的铺底滚动层缓存：复查窗内不逐帧全树重找。
         View jinbaTarget; }
     private static final Map<View,State> STATES =
@@ -69,7 +76,7 @@ public final class TiebaBaseColor {
         st.manageLogged = false; st.manageNote = "";
         st.manageSearchCooldown = 0;
         if (selected != 3) restoreManage(st);
-        installManageGuard(bar, decor, st);
+        installPreDrawGuard(bar, decor, st);
         st.pendingSelected = selected; st.pendingLogged = false;
         // 消息页内容晚建（山口 2026-12-30 消息底色没去除、
         // 日志铺底没认到整宽内容层），复查窗放宽到 240 帧。
@@ -88,14 +95,15 @@ public final class TiebaBaseColor {
         if (st != null) {
             st.generation++;
             restoreManage(st);
-            if (st.manageGuard != null && st.manageGuardDecor != null) {
+            if (st.preDrawGuard != null && st.preDrawGuardDecor != null) {
                 try {
-                    st.manageGuardDecor.getViewTreeObserver()
-                            .removeOnPreDrawListener(st.manageGuard);
+                    st.preDrawGuardDecor.getViewTreeObserver()
+                            .removeOnPreDrawListener(st.preDrawGuard);
                 } catch (Throwable ignored) {}
-                st.manageGuard = null;
-                st.manageGuardDecor = null;
+                st.preDrawGuard = null;
+                st.preDrawGuardDecor = null;
             }
+            st.guardWindow = null;
             // 铺底还原：下边距/下内边距/clip 回原值。
             for (Map.Entry<View,int[]> e : st.paved.entrySet()) {
                 View v = e.getKey();
@@ -520,39 +528,140 @@ public final class TiebaBaseColor {
     }
 
     /**
-     * 管理按钮绘制前守卫：复查窗过期后宿主重建左栏/改
-     * translationY，按钮会沉回 Dock 带。只在消息页跑，
-     * 已抬且底边对位时只读量一次不写；不对位才重抬，
-     * 绘制前改 translationY 当帧生效不闪。拆除时摘掉。
+     * 绘制前守卫（只贴吧）：两件事都在绘制遍历前纠正、
+     * 当帧生效不上屏不闪，拆除时摘掉。
+     * ①导航栏色/分隔线/对比度：底色复查窗只有 60/240
+     * 帧，窗过期后宿主异步写回导航栏色没人压（共用层
+     * 写回拦截钩的是 Window 抽象方法、没挂上，既有实
+     * 证），导航栏底色就偶尔蹦出来、等下次切格才压掉。
+     * 守卫每帧绘制前只读比对三项、差值才写；只在原生
+     * 栏可见（Dock 正显示）时守，栏藏着是二级页直接放
+     * 行不碰宿主导航栏，不开 keepNavTransparentWhen-
+     * BarHidden 免得同窗口二级页导航栏被压透明。
+     * ②消息页管理按钮对位：复查窗过期后宿主重建左栏/
+     * 改 translationY，按钮会沉回 Dock 带。只在消息页
+     * 跑，已抬且底边对位时只读量一次不写。
      */
-    private static void installManageGuard(final View bar,
+    private static void installPreDrawGuard(final View bar,
             final ViewGroup decor, final State st) {
-        if (st.manageGuard != null
-                && st.manageGuardDecor == decor) {
+        if (st.preDrawGuard != null
+                && st.preDrawGuardDecor == decor) {
             return;
         }
-        if (st.manageGuard != null && st.manageGuardDecor != null) {
+        if (st.preDrawGuard != null && st.preDrawGuardDecor != null) {
             try {
-                st.manageGuardDecor.getViewTreeObserver()
-                        .removeOnPreDrawListener(st.manageGuard);
+                st.preDrawGuardDecor.getViewTreeObserver()
+                        .removeOnPreDrawListener(st.preDrawGuard);
             } catch (Throwable ignored) {}
         }
-        st.manageGuardDecor = decor;
-        st.manageGuard = new ViewTreeObserver.OnPreDrawListener() {
+        st.preDrawGuardDecor = decor;
+        st.guardWindow = windowOf(decor);
+        st.preDrawGuard = new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                if (st.selected == 3 && bar.isAttachedToWindow()) {
-                    raiseManage(bar, decor, st);
+                if (bar.isAttachedToWindow()) {
+                    guardNav(bar, decor, st);
+                    if (st.selected == 3) {
+                        raiseManage(bar, decor, st);
+                    }
                 }
                 return true;
             }
         };
         try {
             decor.getViewTreeObserver()
-                    .addOnPreDrawListener(st.manageGuard);
+                    .addOnPreDrawListener(st.preDrawGuard);
         } catch (Throwable ignored) {
-            st.manageGuard = null;
-            st.manageGuardDecor = null;
+            st.preDrawGuard = null;
+            st.preDrawGuardDecor = null;
+            st.guardWindow = null;
         }
+    }
+
+    /** 从 view 的 context 解出 Activity 窗口，解不出返回 null。 */
+    private static Window windowOf(View v) {
+        android.content.Context c = v == null ? null : v.getContext();
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                return ((android.app.Activity) c).getWindow();
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    /**
+     * 导航栏守卫一帧：原生栏可见才守（栏藏着=二级页，
+     * 导航栏照原生不碰）。只读比对色/分隔线/对比度，
+     * 全干净零写入；有差先走共用层重压（原色记账在它
+     * 那里，栏藏后还原照旧），重压后还脏（共用层显隐
+     * 口径与栏实测差一帧时它会直接返回）才本家直接压
+     * 三项，绘制前纠正这一帧就不蹦。日志记清前→清后
+     * 实测，首次+每 20 次防刷屏。
+     */
+    private static void guardNav(View bar, ViewGroup decor,
+                                 State st) {
+        try {
+            if (STATES.get(bar) != st) return;
+            if (bar.getVisibility() != View.VISIBLE) return;
+            Window w = st.guardWindow;
+            if (w == null) {
+                w = windowOf(decor);
+                st.guardWindow = w;
+            }
+            if (w == null) return;
+            int nav = w.getNavigationBarColor();
+            int divider = android.os.Build.VERSION.SDK_INT >= 28
+                    ? w.getNavigationBarDividerColor() : 0;
+            boolean contrast = android.os.Build.VERSION.SDK_INT >= 29
+                    && w.isNavigationBarContrastEnforced();
+            if (nav == 0 && divider == 0 && !contrast) return;
+            UnifiedDock.reapplyTransparentNavExternal(bar);
+            int navAfter = w.getNavigationBarColor();
+            int dividerAfter = android.os.Build.VERSION.SDK_INT >= 28
+                    ? w.getNavigationBarDividerColor() : 0;
+            boolean contrastAfter =
+                    android.os.Build.VERSION.SDK_INT >= 29
+                            && w.isNavigationBarContrastEnforced();
+            boolean direct = false;
+            if (navAfter != 0 || dividerAfter != 0 || contrastAfter) {
+                direct = true;
+                if (navAfter != 0) w.setNavigationBarColor(0);
+                if (dividerAfter != 0
+                        && android.os.Build.VERSION.SDK_INT >= 28) {
+                    w.setNavigationBarDividerColor(0);
+                }
+                if (contrastAfter
+                        && android.os.Build.VERSION.SDK_INT >= 29) {
+                    w.setNavigationBarContrastEnforced(false);
+                }
+                navAfter = w.getNavigationBarColor();
+                dividerAfter = android.os.Build.VERSION.SDK_INT >= 28
+                        ? w.getNavigationBarDividerColor() : 0;
+                contrastAfter = android.os.Build.VERSION.SDK_INT >= 29
+                        && w.isNavigationBarContrastEnforced();
+            }
+            st.navGuardCorrections++;
+            if (st.navGuardCorrections == 1
+                    || st.navGuardCorrections % 20 == 0) {
+                String msg = "百度贴吧:导航栏守卫纠正第"
+                        + st.navGuardCorrections + "次 格="
+                        + st.selected
+                        + " 清前色=0x" + Integer.toHexString(nav)
+                        + " 分隔线=0x" + Integer.toHexString(divider)
+                        + " 对比度保护=" + contrast
+                        + " 清后色=0x" + Integer.toHexString(navAfter)
+                        + " 分隔线=0x"
+                        + Integer.toHexString(dividerAfter)
+                        + " 对比度保护=" + contrastAfter
+                        + (direct ? " 路=本家直接压" : " 路=共用层重压");
+                if (navAfter == 0 && dividerAfter == 0
+                        && !contrastAfter) {
+                    Glass.log(msg);
+                } else {
+                    Glass.warn(msg + " 没压净，下一帧再压");
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     /**

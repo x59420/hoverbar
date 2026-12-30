@@ -1,6 +1,8 @@
 package com.hoverbar.app.apps.unicom;
 
+import android.os.Build;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 
@@ -202,7 +204,14 @@ public final class UnicomBaseColor {
             int screenBottom = decorLoc[1] + decor.getHeight();
             float density = bar.getResources()
                     .getDisplayMetrics().density;
-            int dockTop = screenBottom - (int) ((DockPrefs.HEIGHT_DP
+            // 主屏 Dock 坐在导航区上方（dumpsys 实测导航区
+            // 高 65px），虚拟屏没导航区量到的目标刚好对、
+            // 主屏差一个导航区高、条底落在 Dock 里面就是
+            // 山口说的抬不够高。目标扣导航区内边距，虚拟屏
+            // 为 0 行为不变。
+            int navInset = navBottomInset(decor);
+            int dockTop = screenBottom - navInset
+                    - (int) ((DockPrefs.HEIGHT_DP
                     + DockPrefs.BOTTOM_GAP_DP) * density);
             int targetBottom = dockTop - (int) (4 * density);
             View v = st.cityView;
@@ -246,10 +255,26 @@ public final class UnicomBaseColor {
             if (!st.cityLogged) {
                 st.cityLogged = true;
                 Glass.log("中国联通:首页定位条抬高 "
-                        + st.cityNote + " dockTop=" + dockTop);
+                        + st.cityNote + " dockTop=" + dockTop
+                        + " navInset=" + navInset);
             }
         } catch (Throwable t) {
             st.cityNote = "抬高异常=" + t;
+        }
+    }
+
+    /** decor 导航区下内边距（主屏实测 65px，虚拟屏 0）。 */
+    private static int navBottomInset(ViewGroup decor) {
+        try {
+            WindowInsets wi = decor.getRootWindowInsets();
+            if (wi == null) return 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                return wi.getInsets(
+                        WindowInsets.Type.navigationBars()).bottom;
+            }
+            return wi.getSystemWindowInsetBottom();
+        } catch (Throwable ignored) {
+            return 0;
         }
     }
 
@@ -327,8 +352,18 @@ public final class UnicomBaseColor {
         st.cityGuardDecor = decor;
         st.cityGuard = new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                if (st.selected == 0 && bar.isAttachedToWindow()) {
-                    raiseCity(bar, decor, st);
+                if (bar.isAttachedToWindow()) {
+                    // 导航栏底色还出现（山口 0.2.215 主屏）：
+                    // 复查窗只有切格后 60 帧，窗过期后宿主
+                    // 异步/滑动写回导航栏色没人压（共用层
+                    // 拦截钩的是 Window 抽象方法挂不上）。
+                    // 常驻绘制前守卫每帧只读比对、差了才
+                    // 压回透明，绘制前纠正不上屏；原生栏
+                    // 藏着（二级页）共用层直接返回不碰。
+                    UnifiedDock.reapplyTransparentNavExternal(bar);
+                    if (st.selected == 0) {
+                        raiseCity(bar, decor, st);
+                    }
                 }
                 return true;
             }

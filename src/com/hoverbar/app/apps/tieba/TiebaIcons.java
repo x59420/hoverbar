@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -59,6 +60,28 @@ public final class TiebaIcons {
     private static String plusCacheSig = "";
     private static final Map<String, Long> LAST_TRY =
             Collections.synchronizedMap(new java.util.HashMap<String, Long>());
+
+    // 平时弱弹跳重播（只贴吧，2026-12-31 审计）：取帧链是通
+    // 的，原生 scale/alpha 0.8→1、300ms 弹跳逐帧都进了
+    // Dock，但正好被胶囊滑向该格盖住、幅度又弱，画面上等
+    // 于没有。改法不放大、不编曲线：逐帧记录原生弹跳的
+    // scaleX/scaleY/alpha 曲线，延时 180ms 后按记录曲线
+    // 拉伸到 480ms 重播一遍，幅度照记录到的原生最小值，
+    // 胶囊滑到位后这遍看得见。WebP/Lottie/动态图层直画
+    // 路一字不动，只有静态层 e 的弹跳走重播；没记录到真
+    // 弹跳（最小 scale 没下过 0.97）不重播、不冒充。
+    private static final long BOUNCE_NATIVE_MS = 300L;
+    private static final long BOUNCE_REPLAY_DELAY_MS = 180L;
+    private static final long BOUNCE_REPLAY_MS = 480L;
+    private static int bounceIndex = -1;
+    private static long bounceStartMs;
+    private static long bounceLastCallMs;
+    private static float bouncePrevNativeScale = 1f;
+    private static float bounceMinScale = 1f;
+    private static boolean bounceReplayLogged;
+    // 记录曲线：每条 {相对起始ms, scaleX, scaleY, alpha}。
+    private static final java.util.List<float[]> BOUNCE_SAMPLES =
+            new java.util.ArrayList<float[]>();
 
     public static Bitmap plusIcon(View cell) {
         if (cell == null) return null;
@@ -477,13 +500,28 @@ public final class TiebaIcons {
      * scale/alpha/pivot，弹跳逐帧进 Dock。另一套
      * MaintabBottomIndicator 字段 e/f=Lottie、i=WebP、
      * g/h=TbImage 静态，同口径认。中间格不取。
+     * 2026-12-31 审计补重播：取帧链通，但 0.8→1、300ms
+     * 弱弹跳正好被胶囊滑动盖住看不见。静态层 e 这条路
+     * 逐帧记录原生曲线，延时 180ms 后按记录曲线拉伸
+     * 480ms 重播（见 bounceReplayTransform），幅度照原生
+     * 记录值不放大；WebP/Lottie/动态图路不动。
      */
     public static Bitmap animIcon(int index, View cell) {
         if (cell == null || index == 2) return null;
         try {
             View layer = animLayer(cell);
             if (layer == null) return null;
-            Bitmap frame = drawAnimLayer(layer, cell);
+            // 只有静态层 e 的弱弹跳走记录+延时重播；WebP/
+            // Lottie/动态图 f 是真动图，直画当帧一字不动。
+            boolean staticBounce = layer == objectField(cell, "e")
+                    && !layer.getClass().getName().contains("Lottie")
+                    && !layer.getClass().getName().contains("WebpIcon");
+            float[] replay = staticBounce
+                    ? bounceReplayTransform(index, layer) : null;
+            Bitmap frame = replay == null
+                    ? drawAnimLayer(layer, cell)
+                    : drawAnimLayer(layer, cell,
+                            replay[0], replay[1], replay[2]);
             if (frame == null || dominantInk(frame) == 0) {
                 if (frame != null) frame.recycle();
                 return null;
@@ -518,6 +556,117 @@ public final class TiebaIcons {
                     "百度贴吧:动画帧直取 格" + index + " 异常 " + t);
             return null;
         }
+    }
+
+    /**
+     * 弱弹跳记录+延时拉伸重播（只贴吧静态层 e）。
+     * 前 180ms 照旧直画原生当帧（胶囊正滑向该格、盖住
+     * 这段，同时逐帧记录原生 scaleX/scaleY/alpha 曲线，
+     * 原生帧帧在变共用跟随也不会 12 帧早停）；180ms 起
+     * 按记录曲线重播：重播进度折回原生 300ms 时间轴插
+     * 值，拉伸到 480ms 播完（起始+660ms 落定），幅度
+     * 就是记录到的原生最小 scale，不放大不编曲线。原生
+     * 300ms 跑得比重播快，重播要的曲线段永远已记录到。
+     * 没记录到真弹跳（最小 scale 没下过 0.97，比如跟随
+     * 开始时原生已落定）返回 null 照原生直画，不冒充。
+     * 换格、间隔超 900ms、原生 scale 陡降（重复点同格
+     * 原生重弹）都算新一轮，重新记录。
+     * 返回 null=直画原生当帧；非 null={scaleX,scaleY,alpha}。
+     */
+    private static float[] bounceReplayTransform(int index,
+                                                 View layer) {
+        long now = SystemClock.uptimeMillis();
+        float sx = layer.getScaleX();
+        float sy = layer.getScaleY();
+        float alpha = layer.getAlpha();
+        long elapsed = now - bounceStartMs;
+        boolean newBounce = bounceIndex != index
+                || now - bounceLastCallMs > 900L
+                || (elapsed > 80L
+                        && sx < bouncePrevNativeScale - 0.05f)
+                || (elapsed > BOUNCE_NATIVE_MS
+                        && sx < 0.93f
+                        && bouncePrevNativeScale >= 0.97f);
+        if (newBounce) {
+            bounceIndex = index;
+            bounceStartMs = now;
+            elapsed = 0L;
+            bounceMinScale = 1f;
+            bounceReplayLogged = false;
+            BOUNCE_SAMPLES.clear();
+        }
+        bounceLastCallMs = now;
+        bouncePrevNativeScale = sx;
+        if (sx < bounceMinScale) bounceMinScale = sx;
+        if (elapsed <= BOUNCE_NATIVE_MS + 60L
+                && BOUNCE_SAMPLES.size() < 96
+                && (BOUNCE_SAMPLES.isEmpty()
+                        || elapsed - BOUNCE_SAMPLES
+                                .get(BOUNCE_SAMPLES.size() - 1)[0]
+                                >= 4L)) {
+            BOUNCE_SAMPLES.add(new float[] {
+                    elapsed, sx, sy, alpha });
+        }
+        if (elapsed < BOUNCE_REPLAY_DELAY_MS
+                || elapsed >= BOUNCE_REPLAY_DELAY_MS
+                        + BOUNCE_REPLAY_MS) {
+            return null;
+        }
+        if (bounceMinScale >= 0.97f || BOUNCE_SAMPLES.isEmpty()) {
+            return null;
+        }
+        if (!bounceReplayLogged) {
+            bounceReplayLogged = true;
+            Glass.log("百度贴吧:动画弹跳重播 格" + index
+                    + " 已记录样本=" + BOUNCE_SAMPLES.size()
+                    + " 原生最小scale=" + bounceMinScale
+                    + " 延时=" + BOUNCE_REPLAY_DELAY_MS + "ms"
+                    + " 拉伸=" + BOUNCE_REPLAY_MS + "ms"
+                    + " 幅度照原生记录不放大");
+        }
+        float nativeT = (elapsed - BOUNCE_REPLAY_DELAY_MS)
+                * (float) BOUNCE_NATIVE_MS / BOUNCE_REPLAY_MS;
+        return sampleBounce(nativeT);
+    }
+
+    /** 按原生时间轴在记录曲线上插值，段外钳到端点/落定值。 */
+    private static float[] sampleBounce(float nativeT) {
+        float[] first = BOUNCE_SAMPLES.get(0);
+        if (nativeT <= first[0]) {
+            return clampBounce(first[1], first[2], first[3]);
+        }
+        for (int i = 1; i < BOUNCE_SAMPLES.size(); i++) {
+            float[] cur = BOUNCE_SAMPLES.get(i);
+            if (nativeT <= cur[0]) {
+                float[] prev = BOUNCE_SAMPLES.get(i - 1);
+                float span = Math.max(1f, cur[0] - prev[0]);
+                float r = (nativeT - prev[0]) / span;
+                return clampBounce(
+                        prev[1] + (cur[1] - prev[1]) * r,
+                        prev[2] + (cur[2] - prev[2]) * r,
+                        prev[3] + (cur[3] - prev[3]) * r);
+            }
+        }
+        float[] last = BOUNCE_SAMPLES.get(BOUNCE_SAMPLES.size() - 1);
+        if (last[0] < BOUNCE_NATIVE_MS) {
+            // 记录尾巴没采满（跟随帧稀）：向落定值 1 插值，
+            // 不把尾巴冻在半截 scale 上跳回原生。
+            float span = Math.max(1f, BOUNCE_NATIVE_MS - last[0]);
+            float r = Math.min(1f, (nativeT - last[0]) / span);
+            return clampBounce(
+                    last[1] + (1f - last[1]) * r,
+                    last[2] + (1f - last[2]) * r,
+                    last[3] + (1f - last[3]) * r);
+        }
+        return clampBounce(last[1], last[2], last[3]);
+    }
+
+    private static float[] clampBounce(float sx, float sy,
+                                       float alpha) {
+        return new float[] {
+                Math.max(0.5f, Math.min(1.15f, sx)),
+                Math.max(0.5f, Math.min(1.15f, sy)),
+                Math.max(0f, Math.min(1f, alpha)) };
     }
 
     /**
@@ -562,6 +711,19 @@ public final class TiebaIcons {
 
     /** 直画动图层当帧：48dp 画布同两态口径，缩放变换带上。 */
     private static Bitmap drawAnimLayer(View layer, View cell) {
+        return drawAnimLayer(layer, cell, layer.getScaleX(),
+                layer.getScaleY(), layer.getAlpha());
+    }
+
+    /**
+     * 直画动图层并套指定 scale/alpha：弱弹跳重播用记录
+     * 曲线的值，pivot 照原生层；原生当帧路传层自身值，
+     * 与旧口径一字不变。view.draw 不带自身 scale/alpha，
+     * 两样都得手动套，少一样动画就少一半。
+     */
+    private static Bitmap drawAnimLayer(View layer, View cell,
+                                        float sx, float sy,
+                                        float alpha) {
         float d = cell.getResources().getDisplayMetrics().density;
         int px = (int) (48 * d);
         int w = layer.getWidth();
@@ -573,15 +735,12 @@ public final class TiebaIcons {
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
         canvas.scale(scale, scale);
-        float sx = layer.getScaleX();
-        float sy = layer.getScaleY();
         if (sx != 1f || sy != 1f) {
             canvas.scale(sx, sy,
                     layer.getPivotX(), layer.getPivotY());
         }
         // 弹跳 alpha 0.8→1 也带上：view.draw 不带自身 alpha
         // （父层合成时才乘），不乘就只剩缩放、动画少一半。
-        float alpha = layer.getAlpha();
         if (alpha < 0.999f) {
             android.graphics.Paint paint =
                     new android.graphics.Paint();

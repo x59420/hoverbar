@@ -157,6 +157,7 @@ public final class MomoBaseColor {
         // 右下悬浮层 -> [原 translationY, 上次写 translationY]
         final Map<View, float[]> floatSaved = new WeakHashMap<>();
         int lastFloatScanFrame;
+        String floatNote = "";
     }
 
     private static final Map<View, State> STATES =
@@ -792,14 +793,30 @@ public final class MomoBaseColor {
     }
 
     /**
-     * 右下悬浮层抬高到 Dock 上方（山口 2026-12-30 截图：
-     * 首页/直播/消息/小宇宙右下角都有差不多的运营悬浮
-     * 条，底截被 Dock 玻璃盖住）。认法：tabcontent 里
-     * 可见、宽 18%~70% 屏宽、高 24~110dp、右贴屏右、
-     * 底压进 Dock 带、可点或带图的小层；列表项（滚动层
-     * 后代）和原生栏子树不认。translationY 抬到层底停
-     * Dock 顶边上方 4dp，原值记账拆除还原；宿主滑动
-     * 动画改过 translationY 就按新原值重算，不打架。
+     * 右下悬浮层抬高到 Dock 上方 4dp（山口 2026-12-30
+     * 截图四格右下运营悬浮底截被 Dock 盖；2026-12-31
+     * 0.2.215 主屏直播悬浮没了、小宇宙悬浮太高）。
+     * 代码审计出的旧版缺陷，一并修在本家：
+     * ①只抬不降：共享悬浮层切格后旧 translationY 还在，
+     *   本格原生位置本来对的也被旧抬量顶高（小宇宙）；
+     *   改每轮按原 translationY 重算，不需要抬就降回原位。
+     * ②抬完下一轮认层门 bottom>目标 不成立，扫描钻进
+     *   悬浮子层再认一层抬第二次，祖先/子层双抬；
+     *   改已记账层整层认、不钻子层，含记账层的祖先不认。
+     * ③认到外层容器、可见内容底内缩一截（小宇宙蓝钮
+     *   底比容器底高约 54px，虚拟屏像素实测）时按容器
+     *   底抬，可见内容被多抬内缩量；改按主导子层可见底算。
+     * ④认层门 bottom<=屏底+2：铺底把悬浮所在壳伸到
+     *   屏底后，底锚悬浮被壳带到屏底以下就认不到、
+     *   整条留在 Dock/导航区后面（直播没了的候选路）；
+     *   改底边放宽到屏底+导航区+76dp、顶边还在屏内才认，
+     *   藏屏下的引导层顶边在屏外仍不认。
+     * ⑤translationY 抬出父层 bounds 时父层 clipChildren
+     *   会把悬浮裁掉；改只打开真会裁到抬后矩形的祖先
+     *   clip（记账拆除还原，同铺底 clip 口径）。
+     * 目标底与共用 Dock 几何同口径：可见底与屏底扣
+     * 导航区取小，再扣 76dp（Dock 高 64+离底 8+间隔 4），
+     * 不另算一份导航区防双扣/漏扣。
      */
     private static void raiseFloats(View bar, ViewGroup decor,
                                     State state) {
@@ -809,58 +826,212 @@ public final class MomoBaseColor {
             ViewGroup host = wrapper != null
                     && wrapper.getParent() instanceof ViewGroup
                     ? (ViewGroup) wrapper.getParent() : null;
-            if (host == null) return;
+            if (host == null) {
+                state.floatNote = "悬浮=没认到宿主层";
+                return;
+            }
             float density = decor.getResources()
                     .getDisplayMetrics().density;
             int[] dloc = new int[2];
             decor.getLocationInWindow(dloc);
             int decorBottom = dloc[1] + decor.getHeight();
-            // Dock 坐在导航区上方，目标底要扣导航区：
-            // 旧版只扣 76dp，虚拟屏没导航区看着对，
-            // 主屏目标底落在 Dock 里面，悬浮条抬了
-            // 还被 Dock 盖一截。
-            int targetBottom = decorBottom - navInset(decor)
-                    - Math.round(76f * density);
+            int targetBottom = floatTargetBottom(decor, decorBottom,
+                    density);
             List<View> floats = new ArrayList<>();
             collectFloats(host, wrapper, decor, dloc, density,
-                    state, 0, floats);
+                    targetBottom, state, 0, floats);
+            // 已记账但本轮没扫到（切格藏起/换层/脱离）：
+            // 还原原 translationY 并销账，下一格出现时按
+            // 原生位置重新认，不带着上一格的抬量。
+            List<View> stale = new ArrayList<>();
+            for (Map.Entry<View, float[]> e
+                    : state.floatSaved.entrySet()) {
+                View v = e.getKey();
+                if (!floats.contains(v)
+                        && (!v.isAttachedToWindow() || !v.isShown())) {
+                    stale.add(v);
+                }
+            }
+            for (View v : stale) {
+                float[] rec = state.floatSaved.remove(v);
+                if (rec != null
+                        && v.getTranslationY() == rec[1]) {
+                    v.setTranslationY(rec[0]);
+                }
+            }
+            if (floats.isEmpty()) {
+                state.floatNote = "悬浮=没认到 目标底=" + targetBottom;
+                return;
+            }
+            StringBuilder note = new StringBuilder("悬浮=");
             for (View v : floats) {
-                int[] loc = new int[2];
-                v.getLocationInWindow(loc);
-                int bottom = loc[1] + v.getHeight();
-                int diff = bottom - targetBottom;
-                if (diff <= 2) continue;
                 float[] rec = state.floatSaved.get(v);
                 if (rec == null) {
                     rec = new float[]{v.getTranslationY(),
                             v.getTranslationY()};
                     state.floatSaved.put(v, rec);
                 } else if (v.getTranslationY() != rec[1]) {
-                    // 宿主动画/重定位改过：按新原值算。
+                    // 宿主动画/重定位改过：按新原值算，
+                    // 不和宿主抢 translationY。
                     rec[0] = v.getTranslationY();
+                    rec[1] = v.getTranslationY();
                 }
-                float want = v.getTranslationY() - diff;
-                v.setTranslationY(want);
+                int effBottom = effectiveFloatBottom(v, 0);
+                // 原生可见底 = 当前可见底减掉我们已写的抬量。
+                int nativeBottom = effBottom
+                        - Math.round(rec[1] - rec[0]);
+                int diff = nativeBottom - targetBottom;
+                float want = diff <= 2 ? rec[0] : rec[0] - diff;
+                if (note.length() > 3) note.append(';');
+                note.append(layerName(v)).append(' ')
+                        .append(v.getWidth()).append('x')
+                        .append(v.getHeight())
+                        .append(" 可见底=").append(nativeBottom)
+                        .append("->").append(targetBottom);
+                if (Math.abs(v.getTranslationY() - want) > 1f) {
+                    openFloatClips(state, v, decor,
+                            want - v.getTranslationY());
+                    v.setTranslationY(want);
+                    Glass.log("陌陌:右下悬浮"
+                            + (diff <= 2 ? "降回原位" : "抬高")
+                            + " 格=" + state.selectedCell
+                            + " 层=" + layerName(v)
+                            + " " + v.getWidth() + "x"
+                            + v.getHeight()
+                            + " 可见底=" + nativeBottom
+                            + "->" + targetBottom
+                            + " translationY=" + want);
+                }
                 rec[1] = want;
-                Glass.log("陌陌:右下悬浮抬高 格="
-                        + state.selectedCell + " 层=" + layerName(v)
-                        + " " + v.getWidth() + "x" + v.getHeight()
-                        + " 底=" + bottom + "->" + targetBottom);
             }
+            state.floatNote = note.toString();
         } catch (Throwable t) {
+            state.floatNote = "悬浮=异常" + t;
             Glass.warnOnce("momo-float-ex",
                     "陌陌:右下悬浮抬高异常 " + t + "，本轮不抬");
         }
     }
 
+    /** 悬浮目标底：与共用 Dock 几何同口径取可见底。 */
+    private static int floatTargetBottom(ViewGroup decor,
+                                         int decorBottom,
+                                         float density) {
+        int hard = decorBottom - navInset(decor);
+        int base = hard;
+        try {
+            android.graphics.Rect visible =
+                    new android.graphics.Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            if (visible.bottom > 0 && visible.bottom < base) {
+                base = visible.bottom;
+            }
+        } catch (Throwable ignored) {}
+        if (base <= 0) base = decorBottom;
+        return base - Math.round(76f * density);
+    }
+
+    /**
+     * 悬浮可见底：外层容器里主导子层（宽≥容器六成、
+     * 高≥容器五成、右贴容器右）的底才是画面上悬浮的
+     * 底，容器底内缩那截是透明的，抬它只会多抬。
+     */
+    private static int effectiveFloatBottom(View v, int depth) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int bottom = loc[1] + v.getHeight();
+        if (depth >= 3 || !(v instanceof ViewGroup)) return bottom;
+        ViewGroup g = (ViewGroup) v;
+        View best = null;
+        long bestArea = 0;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c == null || c.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            if (c.getWidth() < v.getWidth() * 0.6f
+                    || c.getHeight() < v.getHeight() * 0.5f) {
+                continue;
+            }
+            int[] cloc = new int[2];
+            c.getLocationInWindow(cloc);
+            int cBottom = cloc[1] + c.getHeight();
+            int cRight = cloc[0] + c.getWidth();
+            if (cBottom > bottom + 4
+                    || cBottom < bottom - v.getHeight() * 0.6f
+                    || cRight < loc[0] + v.getWidth() - 4) {
+                continue;
+            }
+            long area = (long) c.getWidth() * c.getHeight();
+            if (area > bestArea) {
+                bestArea = area;
+                best = c;
+            }
+        }
+        return best == null ? bottom
+                : effectiveFloatBottom(best, depth + 1);
+    }
+
+    /** 只打开真会裁到抬后悬浮矩形的祖先 clip。 */
+    private static void openFloatClips(State state, View v,
+                                       ViewGroup decor,
+                                       float deltaY) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int top = loc[1] + Math.round(deltaY);
+        int bottom = top + v.getHeight();
+        Object p = v.getParent();
+        for (int i = 0; i < 16 && p instanceof ViewGroup; i++) {
+            ViewGroup parent = (ViewGroup) p;
+            int[] ploc = new int[2];
+            parent.getLocationInWindow(ploc);
+            android.graphics.Rect cb = parent.getClipBounds();
+            boolean clips = parent.getClipChildren()
+                    && (ploc[1] > top
+                        || ploc[1] + parent.getHeight() < bottom);
+            boolean boundsClip = cb != null
+                    && (ploc[1] + cb.top > top
+                        || ploc[1] + cb.bottom < bottom);
+            if (clips || boundsClip) {
+                if (!state.clipSaved.containsKey(parent)) {
+                    state.clipSaved.put(parent, new int[]{
+                            parent.getClipChildren() ? 1 : 0,
+                            parent.getClipToPadding() ? 1 : 0});
+                }
+                if (parent.getClipChildren()) {
+                    parent.setClipChildren(false);
+                }
+                if (parent.getClipBounds() != null) {
+                    parent.setClipBounds(null);
+                }
+            }
+            if (parent == decor) break;
+            p = parent.getParent();
+        }
+    }
+
     private static void collectFloats(View v, View wrapper,
                                       ViewGroup decor, int[] dloc,
-                                      float density, State state,
-                                      int depth, List<View> out) {
+                                      float density, int targetBottom,
+                                      State state, int depth,
+                                      List<View> out) {
         if (v == null || depth > 14 || out.size() >= 4
                 || v == wrapper
                 || v.getVisibility() != View.VISIBLE) return;
-        if (depth > 0 && v.getWidth() >= decor.getWidth() * 0.18f
+        // 已记账层整层认、不钻子层，防祖先子层双抬；
+        // 本轮位置对不对由 raiseFloats 按原值重算降回。
+        if (depth > 0 && state.floatSaved.containsKey(v)) {
+            out.add(v);
+            return;
+        }
+        boolean hasSavedDescendant = false;
+        for (View saved : state.floatSaved.keySet()) {
+            if (saved != v && isDescendant(saved, v)) {
+                hasSavedDescendant = true;
+                break;
+            }
+        }
+        if (!hasSavedDescendant && depth > 0
+                && v.getWidth() >= decor.getWidth() * 0.18f
                 && v.getWidth() <= decor.getWidth() * 0.70f
                 && v.getHeight() >= 24f * density
                 && v.getHeight() <= 110f * density
@@ -870,12 +1041,18 @@ public final class MomoBaseColor {
             int right = loc[0] + v.getWidth();
             int bottom = loc[1] + v.getHeight();
             int decorBottom = dloc[1] + decor.getHeight();
+            // 底边放宽：铺底伸壳会把底锚悬浮带到屏底
+            // 以下，旧门 bottom<=屏底+2 就认不到整条没了；
+            // 顶边还在屏内才认，藏屏下引导层顶在屏外不认。
             if (right >= decor.getWidth() * 0.85f
                     && loc[0] >= decor.getWidth() * 0.30f
-                    && bottom > decorBottom - navInset(decor)
-                            - Math.round(76f * density)
-                    && bottom <= decorBottom + 2
-                    && (v.isClickable() || hasClickableOrImage(v, 0))) {
+                    && bottom > targetBottom
+                    && bottom <= decorBottom + navInset(decor)
+                            + Math.round(76f * density)
+                    && loc[1] < decorBottom
+                            - Math.round(12f * density)
+                    && (v.isClickable()
+                        || hasClickableOrImage(v, 0))) {
                 out.add(v);
                 return;
             }
@@ -884,7 +1061,7 @@ public final class MomoBaseColor {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
                 collectFloats(g.getChildAt(i), wrapper, decor, dloc,
-                        density, state, depth + 1, out);
+                        density, targetBottom, state, depth + 1, out);
             }
         }
     }
@@ -1535,6 +1712,7 @@ public final class MomoBaseColor {
                     + " 导航栏=" + ((nav >>> 24) == 0 ? "透明"
                             : "未透明(0x" + Integer.toHexString(nav) + ")")
                     + " " + state.paveNote
+                    + " " + state.floatNote
                     + (state.applyError.isEmpty() ? ""
                             : " " + state.applyError);
             if (clean && bar.getAlpha() <= 0.01f) {

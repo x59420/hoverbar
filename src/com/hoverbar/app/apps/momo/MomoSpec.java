@@ -22,6 +22,18 @@ public final class MomoSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "android.widget.LinearLayout"; }
     @Override public String anchorId() { return "tabwidget"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 导航栏底色偶尔蹦出来（2026-12-31 山口报告，未指明
+    // 哪家；陌陌代码审计）：本家守卫每帧绘制前试压导航栏
+    // 色，但共用层 reapplyTransparentNavExternal 和导航栏
+    // 写回拦截在原生栏藏着时直接返回不压，滑动/切格过渡
+    // 栏短暂隐藏那几帧宿主写回的色就停在画面上，栏回来
+    // 才压掉，就是偶尔蹦出来。开本家开关后 Dock 活着期间
+    // 宿主写导航栏色一律改透明，不看原生栏显隐（同拼多多/
+    // 支付宝口径，其它家默认关不变）。二级页原生栏藏着时
+    // 导航栏也透明，真机验二级页底边别露异色。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     @Override public boolean collapseOnHide() { return false; }
     // 文字色不推单对两态色：陌陌每格选中色不同（青/粉/橙/红/绿），
     // 单对色表达不了，日志实测两态都读到黑色从没成功；文字跟
