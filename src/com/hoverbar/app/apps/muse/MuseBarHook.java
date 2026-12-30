@@ -145,6 +145,7 @@ public final class MuseBarHook {
         hookExtraBackgroundPaths(cl);
         hookComposerBox(cl);
         hookApprovalBanner(cl);
+        hookFileStatusRow(cl);
         hookStatusPillScope(cl);
         hookComposerChain(cl);
         hookScrollArrow(cl);
@@ -1085,6 +1086,143 @@ public final class MuseBarHook {
         }
     }
 
+    // 文件三选项状态行跟随抬高（2026-12-30 12:50 山口截图：
+    // 文件分享/保存到 Google 云端硬盘/下载三个选项都会出现
+    // 对话框下面那一行，也要跟随抬高）。官方包
+    // 21.0.0.28.138 拆包定准：状态行组件
+    // X/1YO.A01(Composer,Modifier,状态X/0Ie,II)，状态枚举
+    // X/1QL 五种文案（正在准备分享/正在保存到 Google
+    // 云端硬盘/正在下载/正在准备 PDF/正在下载为 HTML），
+    // 三个选项共用同一行。唯一真调用处在对话屏 X/1RY：
+    // modifier=align BottomCenter+padding bottom=
+    // $composerHeight+8dp，原生贴在对话框顶边上方，是
+    // 对话框的兄弟覆盖层、不在对话框整框里面。对话框被
+    // 本模块 offset 抬到 Dock 顶边上方 4dp，状态行没人
+    // 抬，还停在原生对话框顶边位置，正好落到 Dock 顶边
+    // 被盖住只透出一行字（截图 Dock 后面那行）。
+    // 改法只 Muse 分类：钩 X/1YO.A01，把同一份对话框
+    // offset 放 modifier 链最外层，状态行跟随对话框抬高、
+    // 相对位置照原生，整行在 Dock 上面。本体见 $default
+    // args[4] bit1 就把 modifier 换回空链，只换 modifier
+    // 不清默认位 offset 会被丢掉，必须同时清 bit1。
+    // 状态为空时容器本来不显示，照样抬不记日志；状态
+    // 非空才记「文件状态行跟随对话框抬高」坐实。arg30
+    // 底色代码不动，对话框 offset 算法不动。
+    private static final AtomicInteger FILE_STATUS_RAISED =
+            new AtomicInteger();
+    private static volatile boolean fileStatusGuardTripped;
+    private static volatile long fileStatusGuardTrippedAtMs;
+    private static volatile int fileStatusGuardTripCount;
+    private static volatile float fileStatusLoggedOffsetDp = Float.NaN;
+
+    private static void hookFileStatusRow(final ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("X.1YO", false, cl);
+            Method target = null;
+            for (Method m : c.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if ("A01".equals(m.getName()) && pt.length == 5
+                        && pt[1].getName().equals("X.3du")
+                        && pt[2].getName().equals("X.0Ie")) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target == null) {
+                Glass.warnOnce("muse-file-status-nomethod",
+                        "Muse:文件状态行跟随抬高钩子 找不到A01 类=X.1YO"
+                                + " 分享/保存/下载那一行可能还露在Dock后面");
+                return;
+            }
+            target.setAccessible(true);
+            Hooks.hook(target).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                Object[] orig = args == null ? null : args.clone();
+                boolean mutated = false;
+                try {
+                    if (!guardCoolingDown(fileStatusGuardTripped,
+                                    fileStatusGuardTrippedAtMs)
+                            && args != null && args.length > 4
+                            && MuseDockController.suppressNative()) {
+                        float offDp = composerOffsetDp();
+                        Object raised = offsetOuter(args[1], cl, offDp);
+                        if (raised != null) {
+                            args[1] = raised;
+                            if (args[4] instanceof Integer) {
+                                args[4] = Integer.valueOf(
+                                        ((Integer) args[4]).intValue()
+                                                & ~2);
+                            }
+                            mutated = true;
+                            if (args[2] != null) {
+                                composerLastComposeMs =
+                                        android.os.SystemClock
+                                                .uptimeMillis();
+                                int n = FILE_STATUS_RAISED
+                                        .incrementAndGet();
+                                if (n == 1 || Float.isNaN(
+                                                fileStatusLoggedOffsetDp)
+                                        || Math.abs(offDp
+                                                - fileStatusLoggedOffsetDp)
+                                                > 2f) {
+                                    fileStatusLoggedOffsetDp = offDp;
+                                    Glass.log("Muse:文件状态行跟随"
+                                            + "对话框抬高 offset=" + offDp
+                                            + "dp 状态=" + args[2]
+                                            .getClass().getSimpleName()
+                                            + " Dock顶边="
+                                            + MuseDockController
+                                                    .dockTopPx()
+                                            + " 防护命中次数="
+                                            + fileStatusGuardTripCount
+                                            + "（同一份对话框offset放"
+                                            + "modifier最外层并清默认位，"
+                                            + "相对位置照原生贴对话框"
+                                            + "顶边上方，整行在Dock上面；"
+                                            + "第30参未动）");
+                                }
+                            }
+                        } else if (args[2] != null) {
+                            Glass.warnOnce("muse-file-status-offset",
+                                    "Muse:文件状态行跟随抬高 offset构造失败"
+                                            + " 那一行可能还露在Dock后面");
+                        }
+                    }
+                } catch (Throwable t) {
+                    fileStatusGuardTripped = true;
+                    fileStatusGuardTrippedAtMs =
+                            android.os.SystemClock.uptimeMillis();
+                    fileStatusGuardTripCount++;
+                    Glass.log("Muse:闪退防护命中 文件状态行跟随抬高"
+                            + "停用10秒退回原生 第"
+                            + fileStatusGuardTripCount + "次 " + t);
+                    args = orig;
+                    mutated = false;
+                }
+                try {
+                    return chain.proceed(args);
+                } catch (Throwable t) {
+                    if (mutated && orig != null) {
+                        fileStatusGuardTripped = true;
+                        fileStatusGuardTrippedAtMs =
+                                android.os.SystemClock.uptimeMillis();
+                        fileStatusGuardTripCount++;
+                        Glass.log("Muse:闪退防护命中 文件状态行跟随抬高"
+                                + "proceed抛错 停用10秒并用原生参数重试 第"
+                                + fileStatusGuardTripCount + "次 " + t);
+                        return chain.proceed(orig);
+                    }
+                    throw t;
+                }
+            });
+            Glass.log("Muse:文件状态行跟随对话框抬高钩子 已挂 类=X.1YO");
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-file-status-hook",
+                    "Muse:文件状态行跟随抬高钩子挂不上 " + t
+                            + " 分享/保存/下载那一行可能还露在Dock后面");
+        }
+    }
+
     /** Box 内容是不是对话框：直接是 X/1E0/X/1E7，或被 X/84W 包装（A01 字段）。 */
     private static boolean isComposerContent(Object content) {
         try {
@@ -1511,8 +1649,79 @@ public final class MuseBarHook {
      * bottomPadding 本就跟着变，箭头照原生在整体上方走，本
      * 模块只补同步抬高这一份。第 30 参不动，对话框+审批卡
      * 连在一起 90% 不透明、消息停整体上方保持。
+     *
+     * 2026-12-30 山口真机：箭头抬太高、也会回到低高度不稳定。
+     * 拆包定准根因：A0B 的 restart lambda X/2I0 捕获的是
+     * A0B 本次收到的 modifier，也就是已被本模块追加过固定
+     * offset 的链；滚动让 A0B 自身状态失效 restart 时，宿主
+     * 把这条旧链原样再传进 A0B，旧版钩子又无条件追加一份，
+     * 箭头一截一截往上叠。父层 X/1Rb 重新组合传回原生链时
+     * 又回到只加一份的低高度，所以太高和回低是同一件事。
+     * 改法：追加前先剥掉链里本模块以前追加的固定 offset
+     * 元素 X/3SF（X/3SE.A01 建的，x=0、y<=0、A02=true；
+     * 原生箭头 offset 是 lambda 元素 X/3SD，不会被剥），
+     * 再追加当前一份，链里永远只有一份。防护冷却或不压
+     * 原生时也先剥旧份再 proceed，真退回原生，不把已叠的
+     * 份数留着。日志记剥掉几份、最终几份，下次截图还高
+     * 能直接分清是叠加没清还是原生 bottomPadding 变了。
      */
     private static volatile float scrollArrowLoggedOffsetDp = Float.NaN;
+    private static volatile int scrollArrowStripCount = 0;
+    private static volatile int scrollArrowLoggedRemoved = -1;
+
+    /** 按 CombinedModifier X/3dw 的外层 A00、内层 A01 顺序展开链。 */
+    private static void collectArrowElements(Object mod,
+                                             java.util.List<Object> out,
+                                             int depth) throws Exception {
+        if (mod == null || depth > 64) return;
+        if ("X.3dw".equals(mod.getClass().getName())) {
+            collectArrowElements(fieldOf(mod, "A00"), out, depth + 1);
+            collectArrowElements(fieldOf(mod, "A01"), out, depth + 1);
+            return;
+        }
+        out.add(mod);
+    }
+
+    /**
+     * 剥掉箭头链里本模块以前追加的固定 offset X/3SF，返回
+     * 原生链；没剥到原样返回入参（不重建，免得无谓改
+     * equals 让宿主多重组）。removed[0] 回报剥掉份数。
+     */
+    private static Object stripArrowFixedOffsets(Object modifier,
+                                                 ClassLoader cl,
+                                                 int[] removed)
+            throws Exception {
+        removed[0] = 0;
+        if (modifier == null) return null;
+        java.util.List<Object> elements = new java.util.ArrayList<Object>();
+        collectArrowElements(modifier, elements, 0);
+        java.util.List<Object> keep = new java.util.ArrayList<Object>();
+        for (Object e : elements) {
+            boolean ours = false;
+            if (e != null && "X.3SF".equals(e.getClass().getName())) {
+                Object x = fieldOf(e, "A00");
+                Object y = fieldOf(e, "A01");
+                Object rtlAware = fieldOf(e, "A02");
+                ours = x instanceof Float
+                        && ((Float) x).floatValue() == 0f
+                        && y instanceof Float
+                        && ((Float) y).floatValue() <= 0f
+                        && Boolean.TRUE.equals(rtlAware);
+            }
+            if (ours) {
+                removed[0]++;
+            } else if (e != null) {
+                keep.add(e);
+            }
+        }
+        if (removed[0] == 0) return modifier;
+        Class<?> mod = Class.forName("X.3du", false, cl);
+        Object result = mod.getField("A00").get(null);
+        Method then = mod.getMethod("B0u", mod);
+        then.setAccessible(true);
+        for (Object e : keep) result = then.invoke(result, e);
+        return result;
+    }
 
     private static void hookScrollArrow(final ClassLoader cl) {
         try {
@@ -1545,52 +1754,81 @@ public final class MuseBarHook {
             Hooks.hook(target).intercept(chain -> {
                 Object[] args = chain.getArgs().toArray();
                 Object[] orig = args == null ? null : args.clone();
+                Object[] nativeArgs = orig;
                 boolean mutated = false;
                 try {
-                    if (!guardCoolingDown(arrowGuardTripped,
-                                    arrowGuardTrippedAtMs)
-                            && args != null
-                            && args.length == 9
-                            && MuseDockController.suppressNative()) {
-                        // 箭头跟对话框实际已应用的 offset 走，不跟
-                        // 刚算出的新值走：对话框还没重组到新值时
-                        // 箭头先跑就是相对位置飘。
-                        float offDp = COMPOSER_RAISED.get() > 0
-                                ? composerAppliedOffsetDp
-                                : composerOffsetDp();
-                        Object off = fixedOffsetModifier(cl, offDp);
-                        if (off != null) {
-                            Class<?> mod = Class.forName("X.3du",
-                                    false, cl);
-                            Object empty = mod.getField("A00").get(null);
-                            Method then = mod.getMethod("B0u", mod);
-                            then.setAccessible(true);
-                            Object base = args[2] == null
-                                    ? empty : args[2];
-                            args[2] = then.invoke(base, off);
-                            mutated = true;
-                            if (Float.isNaN(scrollArrowLoggedOffsetDp)
-                                    || Math.abs(offDp
-                                            - scrollArrowLoggedOffsetDp)
-                                            > 0.5f) {
-                                scrollArrowLoggedOffsetDp = offDp;
-                                Glass.log("Muse:回到底部箭头已认到"
-                                        + " HatchConversationScrollingKt.A0B"
-                                        + " 同步抬高 offset=" + offDp + "dp"
-                                        + "（原生align BottomCenter+offset"
-                                        + " -bottomPadding不动，相对对话框"
-                                        + "位置照原生，跟着对话框+审批卡"
-                                        + "整体同步抬高，底边停Dock顶边"
-                                        + "上方4dp那套一起走；对话框顶边="
-                                        + composerTopPx + " Dock顶边="
-                                        + MuseDockController.dockTopPx()
-                                        + "；第30参未动）");
+                    if (args != null && args.length == 9) {
+                        // 先剥旧份：restart 拿的是已追加过 offset
+                        // 的旧链，不剥就一份一份往上叠（2026-12-30
+                        // 箭头太高又回低的根因）。防护冷却/不压原生
+                        // 时也剥，退回的是真原生链。
+                        int[] removed = new int[1];
+                        Object base = stripArrowFixedOffsets(
+                                args[2], cl, removed);
+                        args[2] = base;
+                        nativeArgs = args.clone();
+                        if (removed[0] > 0) {
+                            int stripCount = ++scrollArrowStripCount;
+                            if (stripCount == 1
+                                    || removed[0]
+                                            != scrollArrowLoggedRemoved
+                                    || stripCount % 50 == 0) {
+                                scrollArrowLoggedRemoved = removed[0];
+                                Glass.log("Muse:回到底部箭头剥掉旧"
+                                        + "offset " + removed[0] + "份"
+                                        + " 第" + stripCount + "次剥"
+                                        + "（restart旧链带回的本模块"
+                                        + "固定offset已清，原生align+"
+                                        + "lambda offset不动）");
                             }
-                        } else {
-                            Glass.warnOnce("muse-scroll-arrow-offset",
-                                    "Muse:回到底部箭头同步抬高"
-                                            + " offset构造失败"
-                                            + " 箭头可能仍被挡一截");
+                        }
+                        if (!guardCoolingDown(arrowGuardTripped,
+                                        arrowGuardTrippedAtMs)
+                                && MuseDockController.suppressNative()) {
+                            // 箭头跟对话框实际已应用的 offset 走，不跟
+                            // 刚算出的新值走：对话框还没重组到新值时
+                            // 箭头先跑就是相对位置飘。
+                            float offDp = COMPOSER_RAISED.get() > 0
+                                    ? composerAppliedOffsetDp
+                                    : composerOffsetDp();
+                            Object off = fixedOffsetModifier(cl, offDp);
+                            if (off != null) {
+                                Class<?> mod = Class.forName("X.3du",
+                                        false, cl);
+                                Object empty = mod.getField("A00")
+                                        .get(null);
+                                Method then = mod.getMethod("B0u", mod);
+                                then.setAccessible(true);
+                                args[2] = then.invoke(
+                                        base == null ? empty : base, off);
+                                mutated = true;
+                                if (Float.isNaN(
+                                            scrollArrowLoggedOffsetDp)
+                                        || Math.abs(offDp
+                                                - scrollArrowLoggedOffsetDp)
+                                                > 0.5f) {
+                                    scrollArrowLoggedOffsetDp = offDp;
+                                    Glass.log("Muse:回到底部箭头已认到"
+                                            + " HatchConversationScrollingKt.A0B"
+                                            + " 同步抬高 offset=" + offDp
+                                            + "dp 剥掉旧offset="
+                                            + removed[0] + "份 最终=1份"
+                                            + "（原生align BottomCenter+offset"
+                                            + " -bottomPadding不动，相对对话框"
+                                            + "位置照原生，跟着对话框+审批卡"
+                                            + "整体同步抬高，底边停Dock顶边"
+                                            + "上方4dp那套一起走；对话框顶边="
+                                            + composerTopPx + " Dock顶边="
+                                            + MuseDockController.dockTopPx()
+                                            + "；第30参未动）");
+                                }
+                            } else {
+                                Glass.warnOnce("muse-scroll-arrow-offset",
+                                        "Muse:回到底部箭头同步抬高"
+                                                + " offset构造失败"
+                                                + " 已剥旧份退回原生链"
+                                                + " 箭头可能仍被挡一截");
+                            }
                         }
                     }
                 } catch (Throwable t) {
@@ -1601,13 +1839,14 @@ public final class MuseBarHook {
                     Glass.log("Muse:闪退防护命中 回到底部箭头同步"
                             + "抬高停用10秒退回原生 第"
                             + arrowGuardTripCount + "次 " + t);
-                    args = orig;
+                    args = nativeArgs;
                     mutated = false;
                 }
                 try {
                     return chain.proceed(args);
                 } catch (Throwable t) {
-                    if (mutated && orig != null) {
+                    if (mutated && nativeArgs != null
+                            && args != nativeArgs) {
                         arrowGuardTripped = true;
                         arrowGuardTrippedAtMs =
                                 android.os.SystemClock.uptimeMillis();
@@ -1615,7 +1854,7 @@ public final class MuseBarHook {
                         Glass.log("Muse:闪退防护命中 箭头同步抬高"
                                 + "proceed抛错 停用10秒并用原生参数重试 第"
                                 + arrowGuardTripCount + "次 " + t);
-                        return chain.proceed(orig);
+                        return chain.proceed(nativeArgs);
                     }
                     throw t;
                 }

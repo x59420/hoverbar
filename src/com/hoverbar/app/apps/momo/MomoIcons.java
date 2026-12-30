@@ -50,6 +50,28 @@ import java.util.Map;
  * 156x156 满幅图 [0,0-154,154] 污染，和 SVGA 墨迹框
  * 对不齐，半程/落定残影就是双轮廓重影）。
  * 取不到如实记警告（哪一层、哪个方法、帧数多少），不冒充。
+ *
+ * <p>小宇宙拖动高亮图标不对（2026-12-30 山口真机
+ * 0.2.211，官方包 assets 实测）：小宇宙有两套资产，
+ * 未选中 item_universe_nor_dark（150 帧序列图）/
+ * item_universe_nor_light（与选中 light 同文件），
+ * 选中 item_universe_dark/light。深色页未选中时 iv_tab
+ * 装的是 nor 资产，它的末帧还是未选中图，旧版把末帧
+ * 当实心学进缓存，拖动高亮露的就是这张错图；点过
+ * 小宇宙后选中资产加载、dynamicFillIcon 重问才换对，
+ * 没点过就一直错。改法：url 带 _nor 时不从这份资产
+ * 学实心，实心用同主题已学到的选中资产末帧保留图，
+ * 没有就主动用宿主 SVGA 视图加载去掉 _nor 的选中
+ * 资产、轮询 drawable 就绪后抓末帧；都取不到先用
+ * 线框顶高亮（同字形，不露错图）并标 stale 3 秒重试。
+ * 独立审计补：宿主 loadSVGA 只拼 svga/+路径、不补后缀，
+ * 主动加载兜底路径必须带 .svga，映射表真实类名是混淆名
+ * usecase.d 字段 c（TabBottomHelper/a 是 Kotlin 别名，
+ * 反射不到）；默认配置小宇宙选中资产是 dark（未选中
+ * nor_light 的同后缀 light 不是选中套），nor 期实心优先
+ * 同主题保留图、其次另一主题、主动加载 dark；url 翻转
+ * 与 drawable 换图不同步，缓存键带 drawable 身份、保留图
+ * 稳定 800ms 才晋升，防旧资产末帧学进新主题。
  */
 public final class MomoIcons {
 
@@ -64,6 +86,27 @@ public final class MomoIcons {
     }
 
     private static final Map<Integer, Entry> CACHE = new HashMap<>();
+
+    // 同主题已学到的选中资产末帧（格+dark/light），nor
+    // 资产期间实心用它，不拿 nor 末帧冒充。
+    private static final Map<String, Bitmap> RETAINED_FILL =
+            new HashMap<>();
+
+    private static final class Pending {
+        String name;
+        ImageView view;
+        long startMs;
+    }
+
+    // 保留图候选：[图, 缓存键, 抓到时刻]，同键稳定
+    // 800ms 后才晋升，防 url 已翻新值、drawable 还是
+    // 旧资产时把旧末帧学进新主题保留图。
+    private static final Map<String, Object[]> RETAINED_CANDIDATE =
+            new HashMap<>();
+
+    // 主动加载选中资产的离屏 SVGA 视图（格 -> 待抓）。
+    private static final Map<Integer, Pending> PENDING =
+            new HashMap<>();
 
     /** 线框图：iv_tab 帧0。取不到返回 null，通用取图兜底。 */
     public static Bitmap lineIcon(int index, View cell) {
@@ -137,14 +180,19 @@ public final class MomoIcons {
         }
         float density = cell.getResources().getDisplayMetrics().density;
         int px = Math.round(48f * density);
+        // 键带 drawable 身份：url 同步翻新值、SVGA 异步
+        // parse 期间 drawable 还是旧资产，身份不变就一直
+        // 命中旧资产抓的图，新资产加载完也没人重抓。
         String key = url + "|" + frames + "|" + iv.getWidth()
-                + "x" + iv.getHeight() + "|" + px;
+                + "x" + iv.getHeight() + "|" + px
+                + "|dr" + System.identityHashCode(dr);
         synchronized (CACHE) {
             Entry e = CACHE.get(index);
             if (e != null && key.equals(e.key)
                     && (e.line != null || e.fill != null)
                     && (!e.stale || SystemClock.uptimeMillis()
                             - e.lastTryMs < 3000L)) {
+                promoteRetained(index, url, key);
                 return e;
             }
             if (e != null && key.equals(e.key)
@@ -153,6 +201,37 @@ public final class MomoIcons {
             }
         }
         Entry fresh = capture(index, iv, dr, url, frames, px, key);
+        // nor 资产（小宇宙未选中套）末帧还是未选中图，
+        // 不许当实心：用同主题保留的选中末帧，没有就
+        // 主动加载选中资产抓末帧，再没有先用线框顶
+        // 高亮并标 stale 重试，不露错图。
+        if (url.contains("_nor")) {
+            Bitmap retained = retainedFill(index, url);
+            if (retained == null) {
+                retained = pendingFill(index, cell, url, px);
+            }
+            if (retained != null) {
+                fresh.fill = retained;
+            } else {
+                fresh.fill = fresh.line;
+                fresh.stale = true;
+                Glass.logOnce("momo-icons-nor-" + index + "-" + url,
+                        "陌陌:两态直取 格" + index + " url=" + url
+                                + " 是未选中 nor 资产，末帧不学实心，"
+                                + "选中资产末帧还没取到，高亮先用线框");
+            }
+        } else if (fresh.fill != null) {
+            synchronized (RETAINED_CANDIDATE) {
+                Object[] cand = RETAINED_CANDIDATE.get(
+                        themeKey(index, url));
+                if (cand == null || !key.equals(cand[1])) {
+                    RETAINED_CANDIDATE.put(themeKey(index, url),
+                            new Object[]{fresh.fill, key,
+                                    SystemClock.uptimeMillis()});
+                }
+            }
+            promoteRetained(index, url, key);
+        }
         synchronized (CACHE) {
             Entry old = CACHE.get(index);
             // 换深浅资产抓到空图（小宇宙 item_universe_dark/light
@@ -162,13 +241,219 @@ public final class MomoIcons {
                 if (fresh.line == null && old.line != null) {
                     fresh.line = old.line; fresh.stale = true;
                 }
-                if (fresh.fill == null && old.fill != null) {
+                // 旧实心只在同主题时保留：换深浅资产抓空时
+                // 拿另一主题实心顶，高亮颜色就是错的。
+                if (fresh.fill == null && old.fill != null
+                        && themeKey(index, url).equals(themeKey(index,
+                                old.key == null ? ""
+                                        : old.key.split("\\|")[0]))) {
                     fresh.fill = old.fill; fresh.stale = true;
                 }
             }
             CACHE.put(index, fresh);
         }
         return fresh;
+    }
+
+    private static String themeKey(int index, String url) {
+        String theme = url.endsWith("_dark") ? "dark"
+                : url.endsWith("_light") ? "light" : "";
+        return index + "|" + theme;
+    }
+
+    private static Bitmap retainedFill(int index, String url) {
+        synchronized (RETAINED_FILL) {
+            Bitmap exact = RETAINED_FILL.get(themeKey(index, url));
+            if (exact != null) return exact;
+            // 默认配置小宇宙选中资产是 dark、未选中是
+            // nor_light，同后缀配对配不上；同主题没有就用
+            // 另一主题已学到的选中末帧，总比 nor 末帧对。
+            String other = themeKey(index, url).endsWith("dark")
+                    ? index + "|light" : index + "|dark";
+            return RETAINED_FILL.get(other);
+        }
+    }
+
+    /** 候选保留图同键稳定 800ms 才晋升正式保留图。 */
+    private static void promoteRetained(int index, String url,
+                                        String key) {
+        if (url.contains("_nor")) return;
+        String tk = themeKey(index, url);
+        synchronized (RETAINED_CANDIDATE) {
+            Object[] cand = RETAINED_CANDIDATE.get(tk);
+            if (cand == null || !key.equals(cand[1])) return;
+            if (SystemClock.uptimeMillis()
+                    - (Long) cand[2] < 800L) return;
+            synchronized (RETAINED_FILL) {
+                RETAINED_FILL.put(tk, (Bitmap) cand[0]);
+            }
+            RETAINED_CANDIDATE.remove(tk);
+        }
+    }
+
+    /**
+     * 主动加载选中资产（url 去掉 _nor）抓末帧：离屏建
+     * 一个宿主 SVGA 视图调 loadSVGAAnimWithListener，
+     * dynamicFillIcon 每轮重问时轮询 drawable 就绪，
+     * 就绪推末帧抓图。加载失败/超时记警告退线框顶
+     * 高亮，不假装学到。路径先查宿主 TabBottomHelper
+     * 映射表（TabItemView.c 同路），查不到用资产名。
+     */
+    private static Bitmap pendingFill(int index, View cell,
+                                      String url, int px) {
+        // 小宇宙默认配置选中资产是 dark，未选中 nor_light
+        // 同后缀 light 不是选中套，主动加载 dark；其它
+        // nor 资产去掉 _nor 就是选中套。
+        String counter = url.startsWith("item_universe_nor")
+                ? "item_universe_dark" : url.replace("_nor", "");
+        if (counter.equals(url) || cell == null) return null;
+        // 顺手清过期离屏视图，静态表不长期拽 Activity。
+        synchronized (PENDING) {
+            PENDING.values().removeIf(pn ->
+                    SystemClock.uptimeMillis() - pn.startMs
+                            > 15000L);
+        }
+        Pending pending;
+        synchronized (PENDING) {
+            pending = PENDING.get(index);
+            if (pending != null
+                    && (!counter.equals(pending.name)
+                            || SystemClock.uptimeMillis()
+                                    - pending.startMs > 15000L)) {
+                PENDING.remove(index);
+                pending = null;
+            }
+        }
+        if (pending == null) {
+            pending = startPending(index, cell, counter);
+            if (pending == null) return null;
+            synchronized (PENDING) { PENDING.put(index, pending); }
+            return null;
+        }
+        try {
+            Drawable dr = pending.view.getDrawable();
+            if (dr == null) return null;
+            Object item = dr.getClass().getMethod("getVideoItem")
+                    .invoke(dr);
+            if (item == null) return null;
+            int frames = ((Number) item.getClass()
+                    .getMethod("getFrames").invoke(item)).intValue();
+            if (frames <= 0) return null;
+            Method setFrame = dr.getClass().getMethod(
+                    "setCurrentFrame$svgalibrary_release", int.class);
+            setFrame.invoke(dr, frames - 1);
+            Bitmap fill = drawFrame(pending.view, dr, px);
+            synchronized (PENDING) { PENDING.remove(index); }
+            if (fill != null && hasInk(fill)) {
+                synchronized (RETAINED_FILL) {
+                    // 按选中资产自己的主题记，不污染 nor 主题键。
+                    RETAINED_FILL.put(themeKey(index, counter), fill);
+                }
+                Glass.log("陌陌:选中资产末帧已抓 格" + index
+                        + " 资产=" + counter + " 总帧=" + frames
+                        + " 主色=" + mainColor(fill)
+                        + "，小宇宙高亮用这张");
+                return fill;
+            }
+            Glass.warnOnce("momo-icons-pending-empty-" + counter,
+                    "陌陌:选中资产加载完抓末帧是空图 格" + index
+                            + " 资产=" + counter
+                            + "，高亮先用线框，3 秒后重试");
+        } catch (Throwable t) {
+            Glass.warnOnce("momo-icons-pending-ex-" + counter,
+                    "陌陌:选中资产末帧抓取异常 格" + index
+                            + " 资产=" + counter + " " + t
+                            + "，高亮先用线框");
+            synchronized (PENDING) { PENDING.remove(index); }
+        }
+        return null;
+    }
+
+    private static Pending startPending(int index, View cell,
+                                        String counter) {
+        try {
+            ImageView iv = findSvga(cell);
+            if (iv == null) return null;
+            Object view = iv.getClass()
+                    .getConstructor(android.content.Context.class)
+                    .newInstance(cell.getContext());
+            if (!(view instanceof ImageView)) return null;
+            String path = resolveSvgaPath(cell, counter);
+            Method load = null;
+            for (Method m : view.getClass().getMethods()) {
+                if (!"loadSVGAAnimWithListener".equals(m.getName())) {
+                    continue;
+                }
+                Class<?>[] params = m.getParameterTypes();
+                if (params.length == 4
+                        && params[0] == String.class
+                        && params[1] == int.class
+                        && params[3] == boolean.class) {
+                    load = m;
+                    break;
+                }
+            }
+            if (load == null) {
+                Glass.warnOnce("momo-icons-pending-noload",
+                        "陌陌:宿主 SVGA 视图没有"
+                                + " loadSVGAAnimWithListener(String,int,*,boolean)，"
+                                + "选中资产主动加载不了，高亮先用线框");
+                return null;
+            }
+            // 监听传宿主空实现实例，不传 null 防宿主回调空指针。
+            Object listener = null;
+            try {
+                listener = load.getParameterTypes()[2]
+                        .getConstructor().newInstance();
+            } catch (Throwable ignored) {}
+            load.invoke(view, path, 0, listener, false);
+            Pending pending = new Pending();
+            pending.name = counter;
+            pending.view = (ImageView) view;
+            pending.startMs = SystemClock.uptimeMillis();
+            Glass.logOnce("momo-icons-pending-start-" + counter,
+                    "陌陌:主动加载选中资产 格" + index
+                            + " 资产=" + counter + " 路径=" + path
+                            + "，就绪后抓末帧作高亮");
+            return pending;
+        } catch (Throwable t) {
+            Glass.warnOnce("momo-icons-pending-start-ex-" + counter,
+                    "陌陌:选中资产主动加载失败 格" + index
+                            + " 资产=" + counter + " " + t
+                            + "，高亮先用线框，点过该格后"
+                            + "选中资产自然加载再学");
+            return null;
+        }
+    }
+
+    /**
+     * TabItemView.c 同路查宿主映射表。审计 dex 实测：
+     * TabBottomHelper 是 Kotlin 别名，真实类名混淆为
+     * maintab.usecase.d、映射字段 c；两个名字都试。
+     * 查不到兜底资产名补 .svga——宿主 loadSVGA 只拼
+     * svga/+路径不补后缀，无后缀永远加载不到。
+     */
+    private static String resolveSvgaPath(View cell, String name) {
+        String[][] tries = {
+                {"com.immomo.momo.maintab.usecase.d", "c"},
+                {"com.immomo.momo.maintab.usecase.TabBottomHelper",
+                        "a"}};
+        for (String[] t : tries) {
+            try {
+                Class<?> helper = Class.forName(t[0], false,
+                        cell.getClass().getClassLoader());
+                Object map = helper.getField(t[1]).get(null);
+                if (map instanceof Map) {
+                    Object path = ((Map<?, ?>) map).get(name);
+                    if (path != null) {
+                        String p = String.valueOf(path);
+                        return p.endsWith(".svga") || p.contains("/")
+                                ? p : p + ".svga";
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return name.endsWith(".svga") ? name : name + ".svga";
     }
 
     /** 失败也占一个条目节流 3 秒，免得每帧刷新都重抓刷日志。 */
@@ -253,13 +538,14 @@ public final class MomoIcons {
                     + " 取图=" + px + "px"
                     + " 线框主色=" + mainColor(line)
                     + " 实心主色=" + mainColor(fill);
+            String logKey = key.split("\\|dr")[0];
             if (e.line != null && e.fill != null) {
-                Glass.logOnce("momo-icons-" + index + "-" + key,
+                Glass.logOnce("momo-icons-" + index + "-" + logKey,
                         "陌陌:两态直取 " + detail
                                 + " 线框/实心都学到（同一 iv_tab"
                                 + " 同尺寸，拖动不用先点）");
             } else {
-                Glass.warnOnce("momo-icons-part-" + index + "-" + key,
+                Glass.warnOnce("momo-icons-part-" + index + "-" + logKey,
                         "陌陌:两态直取没学全 " + detail
                                 + " 线框=" + (e.line != null
                                         ? "学到" : "没学到")

@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class XhsBaseColor {
     private XhsBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,int[]> paveSaved=new WeakHashMap<>(); }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,int[]> paveSaved=new WeakHashMap<>(); final Map<View,Integer> paveTries=new WeakHashMap<>(); java.lang.ref.WeakReference<View> pavedScroll; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -28,8 +28,8 @@ public final class XhsBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.paveNote=""; st.paveGap=-1; st.seen.clear();
-        recheck(bar, decor, selected, st, ++st.generation, 60);
+        st.cleared = 0; st.note = ""; st.paveNote=""; st.paveGap=-1; st.seen.clear(); st.paveTries.clear();
+        recheck(bar, decor, selected, st, ++st.generation, 240);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
@@ -39,10 +39,13 @@ public final class XhsBaseColor {
                 View v = e.getKey(); int[] orig = e.getValue();
                 try {
                     ViewGroup.LayoutParams lp = v.getLayoutParams();
+                    if (lp != null && orig.length > 4 && orig[4] != Integer.MIN_VALUE) {
+                        lp.height = orig[4];
+                    }
                     if (lp instanceof ViewGroup.MarginLayoutParams) {
                         ((ViewGroup.MarginLayoutParams) lp).bottomMargin = orig[0];
-                        v.setLayoutParams(lp);
                     }
+                    if (lp != null) v.setLayoutParams(lp);
                     v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
                             v.getPaddingRight(), orig[1]);
                     if (v instanceof ViewGroup) {
@@ -150,16 +153,50 @@ public final class XhsBaseColor {
         paveContent(bar, decor, st);
     }
 
-    // 内容铺屏底（山口 2026-12-30：底色未去除）。旧版只清
-    // 整宽矮兄弟/祖先，内容停在原生栏上沿，Dock 条带那截
-    // 露出整屏祖先/窗口黑底，判定还把整屏祖先免判。
-    // 改法：祖先链每层找整宽高内容兄弟（不进原生栏子树），
-    // 负下边距伸到屏底、下内边距补同量保末项原生位；
-    // 祖先壳底短于屏底的同法伸长免裁，clip 开放记账还原。
-    // 没认到/没铺满如实警告，判定量内容底到屏底差。
+    // 内容铺屏底（山口 2026-12-30 两报底色未去除）。整屏内容壳
+    // 底边本就到屏底，真列表在壳里面；先认内层真滚动层铺底，
+    // 认不到再退回祖先链整宽高内容兄弟老路。没认到/没铺满
+    // 如实警告，判定量滚动层底到屏底差。
     private static void paveContent(View bar, ViewGroup decor, State st) {
         int screenH = decor.getHeight();
         if (screenH <= 0) { st.paveGap = -1; st.paveNote = "铺底=屏高量不到"; return; }
+        // 真内容层在整屏内容壳里面（旧日志：ConstraintLayout/IndexView
+        // 都是 1280x2772 整屏，内容壳底边本就到屏底）。上一批只找
+        // 原生栏祖先的整宽高兄弟且要求底差>2px，整屏壳 gap=0 被
+        // 排除、内层列表又不在兄弟里，铺底从来没认到过，Dock 条带
+        // 露的是列表下内边距那截页面底色。改法：进原生栏父层子树
+        // （不进原生栏自己）找当前页真竖向滚动层，底差含 0 都认，
+        // 伸到屏底+关 clipToPadding 让条目填进条带。
+        View scroll = st.pavedScroll == null ? null : st.pavedScroll.get();
+        if (scroll != null && (!scroll.isShown()
+                || scroll.getWidth() < decor.getWidth() * 0.9f)) {
+            scroll = null;
+            st.pavedScroll = null;
+        }
+        if (scroll == null) {
+            scroll = findInnerScroll(bar, decor, screenH);
+            if (scroll != null) {
+                st.pavedScroll = new java.lang.ref.WeakReference<>(scroll);
+            }
+        }
+        if (scroll != null) {
+            int gap0 = Math.max(0, screenH - bottomInDecor(scroll, decor));
+            int pad0 = scroll.getPaddingBottom();
+            boolean clip0 = scroll instanceof ViewGroup
+                    && ((ViewGroup) scroll).getClipToPadding();
+            extendScrollToBottom(scroll, decor, st, screenH);
+            // 外层整屏壳/IndexView 背景不动（官方包实测内容外框
+            // 本就满屏、clip 已关），只动内层滚动层本身。
+            int bottom = bottomInDecor(scroll, decor);
+            st.paveGap = Math.max(0, screenH - bottom);
+            st.paveNote = "铺底=内层 " + simple(scroll)
+                    + (idName(scroll) == null ? "" : "#" + idName(scroll))
+                    + " 底=" + bottom + "/" + screenH
+                    + " 原底差=" + gap0 + "px 原下内边距=" + pad0
+                    + "px 原clipToPadding=" + clip0
+                    + " 露出底条=" + st.paveGap + "px";
+            return;
+        }
         View content = null;
         View cur = bar;
         StringBuilder cand = new StringBuilder();
@@ -186,11 +223,11 @@ public final class XhsBaseColor {
         }
         if (content == null) {
             st.paveGap = -1;
-            st.paveNote = "铺底=没认到内容层 父链=" + chain(bar) + " 整宽候选=" + cand;
+            st.paveNote = "铺底=没认到内层滚动层和内容层 父链=" + chain(bar)
+                    + " 整宽候选=" + cand;
             return;
         }
         extendToBottom(content, decor, st, screenH);
-        // 祖先壳底短的同法伸长，不然父层裁掉伸进条带那截。
         View a = content.getParent() instanceof View ? (View) content.getParent() : null;
         while (a != null && a != decor && a.getHeight() >= screenH * 0.4f) {
             int gap = screenH - bottomInDecor(a, decor);
@@ -203,6 +240,136 @@ public final class XhsBaseColor {
         st.paveNote = "铺底=" + simple(content) + "底=" + bottom + "/" + screenH
                 + " 露出底条=" + st.paveGap + "px"
                 + (st.paveGap > 2 ? " 已负下边距伸屏底下内边距补同量" : "");
+    }
+
+    // 当前页真竖向滚动层：原生栏父层子树限深限量找，整宽高、
+    // 显示中、横向在屏内（分页器邻页/隐藏页不认）、底差在栏高
+    // 2.5 倍内（含已到屏底 gap=0）。横向分页器自己的 RecyclerView
+    // 不认（竖向不可滚），横向小轨道高不够不认。
+    private static View findInnerScroll(View bar, ViewGroup decor, int screenH) {
+        Object p = bar.getParent();
+        if (!(p instanceof ViewGroup)) return null;
+        ViewGroup root = (ViewGroup) p;
+        java.util.ArrayDeque<View> q = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Integer> dq = new java.util.ArrayDeque<>();
+        q.add(root); dq.add(0);
+        View best = null;
+        int bestDepth = -1;
+        View pageRoot = null;
+        int pageRootDepth = -1;
+        int budget = 1500;
+        while (!q.isEmpty() && budget-- > 0) {
+            View v = q.poll();
+            int depth = dq.poll();
+            if (v == null || v == bar) continue;
+            if (v != root && !v.isShown()) continue;
+            if (v != root
+                    && v.getWidth() >= decor.getWidth() * 0.9f
+                    && v.getHeight() >= screenH * 0.4f) {
+                int[] loc = new int[2]; int[] dloc = new int[2];
+                v.getLocationInWindow(loc); decor.getLocationInWindow(dloc);
+                int left = loc[0] - dloc[0];
+                int gap = screenH - (loc[1] - dloc[1] + v.getHeight());
+                if (left > -decor.getWidth() / 2 && left < decor.getWidth() / 2
+                        && gap <= barH(bar) * 2.5f && gap >= -barH(bar)) {
+                    if (isVerticalScroll(v)) {
+                        if (best == null || v.getHeight() > best.getHeight()
+                                || (v.getHeight() == best.getHeight()
+                                        && depth > bestDepth)) {
+                            best = v; bestDepth = depth;
+                        }
+                    } else if (depth <= 6 && gap >= barH(bar) * 0.5f
+                            && gap <= barH(bar) * 1.5f
+                            && (pageRoot == null
+                                    || depth > pageRootDepth)) {
+                        // 页根底边停在原生栏上沿（非滚动层）：
+                        // 没认到真滚动层时才用它负边距伸屏底。
+                        pageRoot = v; pageRootDepth = depth;
+                    }
+                }
+            }
+            if (v instanceof ViewGroup && depth < 10) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    if (c == bar) continue;
+                    q.add(c); dq.add(depth + 1);
+                }
+            }
+        }
+        return best != null ? best : pageRoot;
+    }
+
+    private static boolean isVerticalScroll(View v) {
+        String n = v.getClass().getName();
+        if (n.contains("NestedScrollView") || n.endsWith("ScrollView")
+                || n.contains("ListView") || n.contains("WebView")) {
+            return true;
+        }
+        if (!n.contains("RecyclerView")) return false;
+        try {
+            Object lm = v.getClass().getMethod("getLayoutManager").invoke(v);
+            if (lm != null) {
+                Object can = lm.getClass()
+                        .getMethod("canScrollVertically").invoke(lm);
+                if (can instanceof Boolean) return (Boolean) can;
+            }
+        } catch (Throwable ignored) {}
+        return v.canScrollVertically(1) || v.canScrollVertically(-1);
+    }
+
+    // 滚动层伸屏底：底差>2 负下边距伸（不补下内边距，见下）；
+    // 父布局忽略负边距时（底差还在、边距已是目标值）改显式高度
+    // 长高，ConstraintLayout 垂直偏置压 0 保顶边不动。底差=0
+    // 只关 clipToPadding 让条目填进下内边距条带。
+    private static void extendScrollToBottom(View v, ViewGroup decor,
+                                             State st, int screenH) {
+        saveOrig(v, st);
+        int[] orig = st.paveSaved.get(v);
+        int gap = screenH - bottomInDecor(v, decor);
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        boolean changed = false;
+        if (gap > 2 && lp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams) lp;
+            int wantMargin = orig[0] - gap;
+            if (mlp.bottomMargin != wantMargin) {
+                mlp.bottomMargin = wantMargin;
+                changed = true;
+            } else if (!marginIgnoredLongEnough(v, st)) {
+                // 边距刚写下还没布局，底差暂时还在不算被忽略，
+                // 等几帧再判，免边距+显式高度双重伸长。
+            } else if (lp.height >= 0) {
+                int wantH = v.getHeight() + gap;
+                if (lp.height != wantH) { lp.height = wantH; changed = true; }
+            } else {
+                // 高 0 约束撑满且负边距被忽略：显式高度长高，
+                // 垂直偏置压 0 保顶边原生位。
+                lp.height = v.getHeight() + gap;
+                try {
+                    java.lang.reflect.Field f =
+                            lp.getClass().getField("verticalBias");
+                    f.setFloat(lp, 0f);
+                } catch (Throwable ignored) {}
+                changed = true;
+            }
+        }
+        // 下内边距一律不动：内层页本来就用 paddingBottom 给
+        // 原生栏留位，关 clipToPadding 后条目填进条带、末项
+        // 停位照原生；补内边距会把 match_parent 子页缩回去
+        // 抵消伸长（审计官方包结构判读）。
+        if (changed && lp != null) v.setLayoutParams(lp);
+        if (v instanceof ViewGroup) {
+            try { ((ViewGroup) v).setClipToPadding(false); }
+            catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean marginIgnoredLongEnough(View v, State st) {
+        Integer n = st.paveTries.get(v);
+        int tries = (n == null ? 0 : n) + 1;
+        st.paveTries.put(v, tries);
+        return tries >= 8;
     }
 
     private static int bottomInDecor(View v, ViewGroup decor) {
@@ -223,7 +390,8 @@ public final class XhsBaseColor {
             clipPad = ((ViewGroup) v).getClipToPadding() ? 1 : 0;
             clipChild = ((ViewGroup) v).getClipChildren() ? 1 : 0;
         }
-        st.paveSaved.put(v, new int[]{margin, v.getPaddingBottom(), clipPad, clipChild});
+        st.paveSaved.put(v, new int[]{margin, v.getPaddingBottom(), clipPad, clipChild,
+                lp == null ? Integer.MIN_VALUE : lp.height});
     }
 
     private static void openClip(View v, State st) {

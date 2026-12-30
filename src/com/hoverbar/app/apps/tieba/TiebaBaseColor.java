@@ -56,6 +56,8 @@ public final class TiebaBaseColor {
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
+        // 发布覆盖层 alpha 还原（TiebaIcons 藏的中间蓝按钮）。
+        TiebaIcons.restorePublishOverlay();
         State st = STATES.remove(bar);
         if (st != null) {
             st.generation++;
@@ -323,6 +325,10 @@ public final class TiebaBaseColor {
 
 
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
+        // 中间蓝按钮在栏外发布覆盖层，复查每帧补藏防宿主
+        // 重建/写回（取图在 TiebaIcons.plusIcon，draw 不带
+        // 容器 alpha，藏了照样取得到）。
+        TiebaIcons.hidePublishOverlay(bar);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
         pave(bar, decor, st);

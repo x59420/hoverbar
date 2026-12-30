@@ -45,12 +45,13 @@ public final class MomoSpec implements UnifiedDock.Spec {
     // 首页/小宇宙拖动高亮图标不对（2026-12-30 山口真机）：
     // 冷启动首页就是选中格，SVGA 还没加载完时本家实心取不到，
     // 通用选中捕获先把格内 bubble_temp_img 满幅图学进实心
-    // 缓存（旧日志格0 实心=选中捕获）；小宇宙切深浅资产
-    // url 翻转、两态抓空时同理。共用层实心门排除选中捕获
-    // 来源，本家实心之后再也不被问，错图锁死在拖动高亮里，
-    // 其它格实心先由本家学到所以正常。这两格每轮刷新重问
-    // 本家实心（MomoIcons 有缓存，命中只是查表），SVGA
-    // 加载完就把错图换成本家末帧；取不到返回 null 保留旧图。
+    // 缓存（旧日志格0 实心=选中捕获）。小宇宙 0.2.211 后
+    // 还不对是另一层：小宇宙未选中是 nor 资产
+    // （item_universe_nor_dark 序列图），末帧还是未选中图，
+    // 旧版当实心学了；MomoIcons 已改 nor 不学实心、用
+    // 保留/主动加载的选中资产末帧。这两格每轮刷新重问
+    // 本家实心（MomoIcons 有缓存，命中只是查表），资产
+    // 加载完就把错图换成本家末帧。
     @Override public boolean dynamicFillIcon(int index) {
         return index == 0 || index == 3;
     }

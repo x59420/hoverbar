@@ -5,12 +5,14 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -53,6 +55,24 @@ import java.util.WeakHashMap;
  * 没填满条带时采样采到页真背景而不是透明空层，玻璃
  * 不再整条纯色发白；衬底不冒充内容铺满，判定仍量
  * 滚动层底。
+ *
+ * 更多底色还在+其它界面底色/导航栏底色复现又消失+
+ * 更多底部被 Dock 挡（2026-12-30 山口真机 0.2.211，
+ * 官方包 9.23.9 拆包实测）：更多页是 MyInfoLuaFragment，
+ * Lua 页内容异步挂上，常在切格复查窗（头 12 帧+60 帧
+ * 判定）之后才出现，旧版复查结束就没人再铺底；宿主
+ * MaintabActivity 帧配置也是异步应用（mmutil 任务里
+ * a(FrameConfig) 写包装层 tabbarColor 背景+窗口导航栏
+ * 黑/白），包装层旧版只在当时正画背景时才登记写回
+ * 拦截，当时透明就没登记，宿主后写回底色就复现，
+ * 下次切格复查才消失。改法：包装层无条件登记压透明
+ * （宿主写回直接吞）；加绘制前守卫，导航栏色/包装层
+ * 背景被写回当帧绘制前压回，页根签名变（Lua 内容
+ * 挂上）或切格后 3600 帧内稀疏复查就重跑铺底，写只写
+ * 差值。铺底边距写了底还不动（父层忽略边距）逐级
+ * 升级定高、再往祖先伸，不再一帧帧写同一个边距
+ * 干等。更多格下内边距补量至少 Dock 让开量 76dp，
+ * 末项停 Dock 上方，不再只补原生栏高被挡一截。
  */
 public final class MomoBaseColor {
 
@@ -71,6 +91,25 @@ public final class MomoBaseColor {
         Drawable substrateOrig;
         String substrateKey = "";
         String substrateNote = "";
+        // 伸层升级阶段：1=负边距已写 2=定高已写，底还不动
+        // 说明父层忽略这一手，下一轮换下一手/往祖先伸。
+        final Map<View, Integer> extendStage = new WeakHashMap<>();
+        // 绘制前守卫：宿主异步写回导航栏色/包装层背景、
+        // Lua 内容异步挂上，都在切格复查窗之后发生。
+        // 弱引用：STATES 值强拽视图链会让 WeakHashMap 键
+        // 永远清不掉，teardown 没跑就泄漏整个旧 Activity。
+        WeakReference<ViewGroup> decorRef;
+        WeakReference<View> wrapperRef;
+        WeakReference<View> tabcontentRef;
+        ViewTreeObserver.OnPreDrawListener guard;
+        int selectedCell = -1;
+        int guardFrames;
+        int selectFrame;
+        int lastApplyFrame = -1000;
+        int guardRepress;
+        int navRetryFrame;
+        int sigRetries;
+        String pageSignature = "";
     }
 
     private static final Map<View, State> STATES =
@@ -89,6 +128,9 @@ public final class MomoBaseColor {
         }
         final int gen = ++state.generation;
         state.applyError = "";
+        state.selectedCell = selected;
+        state.selectFrame = state.guardFrames;
+        installGuard(bar, decor, state);
         apply(bar, decor, state);
         // 当帧量到干净也至少再验一帧：切格通知到时新页可能
         // 还没换上，量到的是旧页已铺满，当帧停了新页底色
@@ -101,6 +143,7 @@ public final class MomoBaseColor {
         synchronized (STATES) { state = STATES.remove(bar); }
         if (state == null) return;
         state.generation++;
+        removeGuard(state);
         for (Map.Entry<View, int[]> e : state.saved.entrySet()) {
             View v = e.getKey();
             int[] o = e.getValue();
@@ -144,6 +187,7 @@ public final class MomoBaseColor {
             } catch (Throwable ignored) {}
         }
         state.heightSaved.clear();
+        state.extendStage.clear();
         if (state.substrateHost != null) {
             try {
                 state.substrateHost.setBackground(
@@ -153,6 +197,177 @@ public final class MomoBaseColor {
             state.substrateOrig = null;
             state.substrateKey = "";
         }
+    }
+
+    /**
+     * 绘制前守卫（只陌陌）：宿主帧配置异步应用写回导航栏
+     * 黑/白和包装层 tabbarColor、更多 Lua 内容异步挂上，
+     * 都可能在切格复查窗结束后发生，旧版没人再压/再铺，
+     * 就是底色复现又消失、更多底色一直都在。每帧只做
+     * 廉价检查：导航栏色非透明当帧绘制前压回，包装层
+     * 背景在画就清（已登记写回拦截，这里兜底），页根
+     * 签名变了（子层换/挂上）或切格后 3600 帧内每 300 帧
+     * 稀疏复查，才重跑全量 apply，写只写差值不闪屏。
+     */
+    private static void installGuard(View bar, ViewGroup decor,
+                                     State state) {
+        if (state.guard != null && state.decorRef != null
+                && state.decorRef.get() == decor) return;
+        removeGuard(state);
+        state.decorRef = new WeakReference<>(decor);
+        // 弱引用捕获：守卫挂在 decor 观察者上强捕获 bar
+        // 会拽住整个旧 Activity，teardown 没跑也不释放。
+        WeakReference<View> barRef = new WeakReference<>(bar);
+        WeakReference<ViewGroup> decorRef =
+                new WeakReference<>(decor);
+        ViewTreeObserver.OnPreDrawListener[] self =
+                new ViewTreeObserver.OnPreDrawListener[1];
+        self[0] = () -> {
+            try {
+                View barNow = barRef.get();
+                ViewGroup decorNow = decorRef.get();
+                if (barNow == null) {
+                    // bar 已回收，守卫自摘不留空转监听。
+                    if (decorNow != null) {
+                        try {
+                            ViewTreeObserver o =
+                                    decorNow.getViewTreeObserver();
+                            if (o.isAlive()) {
+                                o.removeOnPreDrawListener(self[0]);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    if (state.guard == self[0]) state.guard = null;
+                    return true;
+                }
+                if (decorNow == null
+                        || !barNow.isAttachedToWindow()) return true;
+                state.guardFrames++;
+                if ((navColor(barNow) >>> 24) != 0
+                        && state.guardFrames >= state.navRetryFrame) {
+                    int after = UnifiedDock
+                            .reapplyTransparentNavExternal(barNow);
+                    if ((after >>> 24) != 0) {
+                        // 压不掉（栏隐藏等）退避 60 帧再试，
+                        // 不每帧重试。
+                        state.navRetryFrame = state.guardFrames + 60;
+                    }
+                    // 验真再计数：原生栏隐藏时共用层不压，
+                    // 不许每帧计数刷日志冒充压回成功。
+                    if ((after >>> 24) == 0) {
+                        state.guardRepress++;
+                        if (state.guardRepress == 1
+                                || state.guardRepress % 50 == 0) {
+                            Glass.log("陌陌:守卫压回导航栏色 第"
+                                    + state.guardRepress + "次"
+                                    + "（宿主异步写回，绘制前压透明）");
+                        }
+                    }
+                }
+                View wrapper = state.wrapperRef == null ? null
+                        : state.wrapperRef.get();
+                if (wrapper != null
+                        && painting(wrapper.getBackground())) {
+                    UnifiedDock.pressTransparentExternal(
+                            barNow, wrapper);
+                }
+                String sig = pageSignature(state);
+                boolean sigChanged = sig != null
+                        && !sig.equals(state.pageSignature);
+                if (sigChanged) {
+                    state.pageSignature = sig;
+                    state.sigRetries = 0;
+                }
+                boolean sparse = state.guardFrames - state.selectFrame
+                        <= 3600
+                        && state.guardFrames - state.lastApplyFrame
+                        >= 300;
+                if ((sigChanged || sparse)
+                        && state.guardFrames - state.lastApplyFrame
+                        >= 20) {
+                    state.lastApplyFrame = state.guardFrames;
+                    final boolean fromSig = sigChanged;
+                    decorNow.postOnAnimation(() -> {
+                        // teardown 后已 post 的 apply 不许再跑，
+                        // 把刚还原的边距/背景又压回去。
+                        synchronized (STATES) {
+                            if (STATES.get(barNow) != state) return;
+                        }
+                        if (!barNow.isAttachedToWindow()) return;
+                        if (!apply(barNow, decorNow, state)
+                                && fromSig && state.sigRetries < 30) {
+                            // Lua 层还没布局完认不到滚动层时
+                            // 签名不再变就没人补：清签名让守卫
+                            // 20 帧后重试，最多 30 次不无限扫。
+                            state.sigRetries++;
+                            state.pageSignature = "";
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                Glass.warnOnce("momo-guard-ex",
+                        "陌陌:底色守卫异常 " + t
+                                + "，本帧不压，复查照旧");
+            }
+            return true;
+        };
+        state.guard = self[0];
+        try {
+            ViewTreeObserver observer = decor.getViewTreeObserver();
+            if (observer.isAlive()) {
+                observer.addOnPreDrawListener(state.guard);
+            } else {
+                Glass.warn("陌陌:底色守卫没挂上，decor 观察者"
+                        + "已失效，异步写回只能靠切格复查");
+                state.guard = null;
+            }
+        } catch (Throwable t) {
+            Glass.warn("陌陌:底色守卫没挂上 " + t
+                    + "，异步写回只能靠切格复查");
+            state.guard = null;
+        }
+    }
+
+    private static void removeGuard(State state) {
+        ViewGroup decor = state.decorRef == null ? null
+                : state.decorRef.get();
+        if (state.guard != null && decor != null) {
+            try {
+                ViewTreeObserver observer =
+                        decor.getViewTreeObserver();
+                if (observer.isAlive()) {
+                    observer.removeOnPreDrawListener(state.guard);
+                }
+            } catch (Throwable ignored) {}
+        }
+        state.guard = null;
+        state.decorRef = null;
+    }
+
+    /** 页根签名：tabcontent 里最大可见子层身份+子层数。 */
+    private static String pageSignature(State state) {
+        View tc = state.tabcontentRef == null ? null
+                : state.tabcontentRef.get();
+        if (!(tc instanceof ViewGroup) || !tc.isAttachedToWindow()) {
+            return null;
+        }
+        ViewGroup group = (ViewGroup) tc;
+        View page = null;
+        long bestArea = 0;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View c = group.getChildAt(i);
+            if (c == null || c.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            long area = (long) c.getWidth() * c.getHeight();
+            if (area > bestArea) { bestArea = area; page = c; }
+        }
+        if (page == null) return "empty:" + group.getChildCount();
+        int childCount = page instanceof ViewGroup
+                ? ((ViewGroup) page).getChildCount() : 0;
+        return System.identityHashCode(page) + ":"
+                + group.getChildCount() + ":" + childCount + ":"
+                + page.getWidth() + "x" + page.getHeight();
     }
 
     // 头 12 帧验点间隔（累计 1/2/3/5/8/12 帧）：新页布局
@@ -214,9 +429,17 @@ public final class MomoBaseColor {
             // 只清包装层：分隔线 view_bottom_div 共享层已清并登记
             // 写回拦截，不再几何扫矮子层重复清；DecorView 背景不
             // 清，内容铺到屏底后露不出来，清它只让露出条变透明窗
-            // 切页闪屏。
+            // 切页闪屏。包装层无条件登记压透明：宿主帧配置异步
+            // 应用会 setBackgroundColor(tabbarColor) 写回，旧版
+            // 只在当时正画背景时登记，当时透明没登记，写回就
+            // 复现底色，下次切格才消失。
+            state.wrapperRef = wrapper == null ? null
+                    : new WeakReference<>(wrapper);
             if (wrapper != null
-                    && !clearIfPainting(bar, wrapper)) clean = false;
+                    && !UnifiedDock.pressTransparentExternal(
+                            bar, wrapper)) {
+                clean = false;
+            }
             if (!pave(bar, decor, state)) clean = false;
             int nav = navColor(bar);
             if ((nav >>> 24) != 0) {
@@ -228,13 +451,6 @@ public final class MomoBaseColor {
             clean = false;
         }
         return clean;
-    }
-
-    /** 背景还在画才清；已空/透明不碰，不逐帧失效整屏。 */
-    private static boolean clearIfPainting(View bar, View v) {
-        if (v == null || !painting(v.getBackground())) return true;
-        UnifiedDock.pressTransparentExternal(bar, v);
-        return !painting(v.getBackground());
     }
 
     private static boolean painting(Drawable d) {
@@ -268,6 +484,7 @@ public final class MomoBaseColor {
                     + (host == null ? "无" : describeChildren(host));
             return false;
         }
+        state.tabcontentRef = new WeakReference<>(tabcontent);
         int[] dloc = new int[2];
         decor.getLocationInWindow(dloc);
         int decorBottom = dloc[1] + decor.getHeight();
@@ -275,12 +492,31 @@ public final class MomoBaseColor {
                 bar.getHeight());
         List<View> scrolls = new ArrayList<>();
         collectScrolls(tabcontent, decor, dloc, barH, 0, scrolls);
+        // 大页滚动层里面的内层卡片列表不认：认法放宽后
+        // 首页/小宇宙卡片里嵌的竖向列表也会入选，只留
+        // 最深层会把真列表漏掉、卡片列表被拉伸。祖先候选
+        // 是整页量级（高≥半屏宽≥85%）时内层全丢，铺外层。
+        List<View> filtered = new ArrayList<>();
+        for (View v : scrolls) {
+            boolean innerOfPage = false;
+            for (View other : scrolls) {
+                if (other != v && isDescendant(v, other)
+                        && other.getHeight()
+                                >= decor.getHeight() * 0.5f
+                        && other.getWidth()
+                                >= decor.getWidth() * 0.85f) {
+                    innerOfPage = true;
+                    break;
+                }
+            }
+            if (!innerOfPage) filtered.add(v);
+        }
         // 只留最深层：外层滚动套内层列表时铺内层，
         // 两层都补内边距末项会抬双份。
         List<View> deepest = new ArrayList<>();
-        for (View v : scrolls) {
+        for (View v : filtered) {
             boolean hasInner = false;
-            for (View other : scrolls) {
+            for (View other : filtered) {
                 if (other != v && isDescendant(other, v)) {
                     hasInner = true;
                     break;
@@ -300,6 +536,7 @@ public final class MomoBaseColor {
             return false;
         }
         boolean allAtBottom = true;
+        boolean extendFailed = false;
         StringBuilder names = new StringBuilder();
         for (View target : deepest) {
             int[] loc = new int[2];
@@ -308,7 +545,26 @@ public final class MomoBaseColor {
             int gap = decorBottom - bottom;
             if (names.length() > 0) names.append(';');
             names.append(layerName(target)).append('@').append(bottom);
-            if (gap <= 2) continue;
+            // 更多格末项让开量：下内边距补量至少 76dp
+            // （Dock 高 64+离底 8+间隔 4），只补原生栏高
+            // 约 55dp 时末项停 Dock 顶边下方约 17dp，
+            // 就是更多底部有一点被 Dock 挡住。其它格照旧
+            // 只补露出条，没点名不动。
+            int dockClear = state.selectedCell == 4
+                    ? Math.round(76f * target.getResources()
+                            .getDisplayMetrics().density)
+                    : 0;
+            if (gap <= 2) {
+                if (dockClear > 0) {
+                    writePadding(state, target, dockClear);
+                    if (target instanceof ViewGroup) {
+                        ((ViewGroup) target).setClipToPadding(false);
+                    }
+                    openClips(state, target, decor);
+                    names.append(" 更多让开=").append(dockClear);
+                }
+                continue;
+            }
             allAtBottom = false;
             // 下拉刷新壳按自己尺寸量列表、忽略列表边距
             // （直播页 MoliveBubblePullRefreshLayout 包
@@ -329,11 +585,12 @@ public final class MomoBaseColor {
             extend.getLocationInWindow(eloc);
             int extendGap = decorBottom
                     - (eloc[1] + extend.getHeight());
-            if (extendGap > 2
-                    && !writeMargin(state, extend, extendGap)) {
-                state.paveNote = "铺底=伸层无边距参数 层="
-                        + layerName(extend);
-                return false;
+            if (extendGap > 2 && !extendLayer(
+                    state, extend, extendGap, decor, names)) {
+                // 一层伸不动不许跳过其余目标，每轮卡同一个。
+                extendFailed = true;
+                names.append(" 伸不动=").append(layerName(extend));
+                continue;
             }
             if (extend != target && extendGap <= 2) {
                 // 壳已到屏底、列表在壳里还短一截（高度不是
@@ -352,7 +609,7 @@ public final class MomoBaseColor {
                     names.append(" 列表定高+").append(gap);
                 }
             }
-            writePadding(state, target, gap);
+            writePadding(state, target, Math.max(gap, dockClear));
             if (target instanceof ViewGroup) {
                 ((ViewGroup) target).setClipToPadding(false);
             }
@@ -361,8 +618,9 @@ public final class MomoBaseColor {
         state.paveNote = "铺底=滚动层[" + names + "] 屏底="
                 + decorBottom + (allAtBottom ? " 已到屏底"
                         : " 负边距伸进露出条+内边距补末项")
+                + (extendFailed ? " 有层伸不动" : "")
                 + state.substrateNote;
-        return allAtBottom;
+        return allAtBottom && !extendFailed;
     }
 
     private static int[] record(State state, View v,
@@ -413,6 +671,115 @@ public final class MomoBaseColor {
                     v.getPaddingRight(), wantPad);
         }
         rec[3] = wantPad;
+    }
+
+    /**
+     * 把一层伸进露出条，逐级升级：先负下边距，下一轮底
+     * 还没动说明父层忽略边距（Lua 容器/约束布局常见），
+     * 改定高补满；定高还不动就往祖先层伸（最多 4 层，
+     * 不伸 tabcontent 本身，页内底锚控件不下沉）。旧版
+     * 只写边距，父层忽略时每轮写同一个值干等，底色
+     * 一直都在。原边距/原高记账，拆除还原。
+     */
+    private static boolean extendLayer(State state, View extend,
+                                       int gap, ViewGroup decor,
+                                       StringBuilder names) {
+        View tabcontent = state.tabcontentRef == null ? null
+                : state.tabcontentRef.get();
+        View layer = extend;
+        for (int level = 0; level < 4 && layer != null
+                && layer != tabcontent; level++) {
+            // 祖先层太窄是卡片不是页容器，不伸它。
+            if (level > 0
+                    && layer.getWidth() < decor.getWidth() * 0.7f) {
+                break;
+            }
+            int stage = state.extendStage.containsKey(layer)
+                    ? state.extendStage.get(layer) : 0;
+            if (stage < 1) {
+                if (writeMargin(state, layer, gap)) {
+                    state.extendStage.put(layer, 1);
+                    if (level > 0) {
+                        names.append(" 祖先伸边距=")
+                                .append(layerName(layer));
+                    }
+                    return true;
+                }
+                stage = 1;
+                state.extendStage.put(layer, 1);
+            }
+            // 宿主重建/重置过边距（不是我们上次写的值）就
+            // 先重写边距，不因阶段记录跳过。
+            int[] rec = state.saved.get(layer);
+            if (rec != null && layer.getLayoutParams()
+                    instanceof ViewGroup.MarginLayoutParams
+                    && ((ViewGroup.MarginLayoutParams)
+                            layer.getLayoutParams()).bottomMargin
+                            != rec[1]) {
+                if (writeMargin(state, layer, gap)) {
+                    // 阶段退回 1：下一轮底还不动照样定高，
+                    // 不因旧阶段记录跳过定高直接爬祖先。
+                    state.extendStage.put(layer, 1);
+                    return true;
+                }
+            }
+            if (stage < 3) {
+                ViewGroup.LayoutParams lp = layer.getLayoutParams();
+                // 底锚定层定高向上长、底不动，只会顶移内容：
+                // FrameLayout gravity=BOTTOM、RelativeLayout
+                // ALIGN_PARENT_BOTTOM、ConstraintLayout 底约束
+                // 都跳过定高往祖先伸。stage 2 是定高已写底
+                // 还差一截，再补一次定高（最多两次封顶），
+                // 不直接爬祖先把页根改显式高。
+                if (lp != null && !bottomAnchored(lp)) {
+                    if (!state.heightSaved.containsKey(layer)) {
+                        state.heightSaved.put(layer, lp.height);
+                    }
+                    int wantH = layer.getHeight() + gap;
+                    if (lp.height != wantH) {
+                        lp.height = wantH;
+                        layer.setLayoutParams(lp);
+                    }
+                    state.extendStage.put(layer, stage + 1);
+                    names.append(" 边距被忽略定高+").append(gap)
+                            .append(" 层=").append(layerName(layer));
+                    return true;
+                }
+                state.extendStage.put(layer, 3);
+            }
+            Object parent = layer.getParent();
+            layer = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    /** 底锚定判据：定高只向上长、底不动的层。 */
+    private static boolean bottomAnchored(
+            ViewGroup.LayoutParams lp) {
+        if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+            int gravity = ((android.widget.FrameLayout.LayoutParams)
+                    lp).gravity;
+            return (gravity
+                    & android.view.Gravity.VERTICAL_GRAVITY_MASK)
+                    == android.view.Gravity.BOTTOM;
+        }
+        if (lp instanceof android.widget.RelativeLayout
+                .LayoutParams) {
+            int[] rules = ((android.widget.RelativeLayout
+                    .LayoutParams) lp).getRules();
+            // ALIGN_PARENT_BOTTOM = 12。
+            return rules.length > 12 && rules[12] != 0;
+        }
+        // ConstraintLayout 底约束反射认字段，不引依赖。
+        try {
+            java.lang.reflect.Field btb = lp.getClass()
+                    .getField("bottomToBottom");
+            java.lang.reflect.Field btt = lp.getClass()
+                    .getField("bottomToTop");
+            return btb.getInt(lp) != -1 || btt.getInt(lp) != -1;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /**
@@ -546,7 +913,7 @@ public final class MomoBaseColor {
     private static void collectScrolls(View v, ViewGroup decor,
                                        int[] dloc, int barH,
                                        int depth, List<View> out) {
-        if (v == null || depth > 12
+        if (v == null || depth > 16
                 || v.getVisibility() != View.VISIBLE) return;
         String cn = v.getClass().getName();
         boolean scroll = (cn.contains("RecyclerView")
@@ -555,12 +922,16 @@ public final class MomoBaseColor {
                 || cn.contains("NestedScrollView")
                 || cn.endsWith("ScrollView"))
                 && !cn.contains("ViewPager")
-                && !cn.contains("ScrollViewPager");
+                && !cn.contains("ScrollViewPager")
+                && !cn.contains("HorizontalScrollView");
         // 不要求当前可滚动：更多页列表内容短、不可滚动
         // 也是真内容层，旧门把它挡掉底色就去不净。
         // 横向列表按 LayoutManager 方向排除，不铺横条。
-        if (scroll && v.getWidth() >= decor.getWidth() * 0.75f
-                && v.getHeight() >= decor.getHeight() * 0.18f
+        // 更多 Lua 页列表嵌得深、内容短时高度不到屏高
+        // 18%，旧门认不到就没人铺底；宽 70%/高 12% 仍
+        // 排除横条和子 tab 条（横向按 LayoutManager 排）。
+        if (scroll && v.getWidth() >= decor.getWidth() * 0.70f
+                && v.getHeight() >= decor.getHeight() * 0.12f
                 && !horizontalList(v)) {
             int[] loc = new int[2];
             v.getLocationInWindow(loc);
@@ -570,7 +941,7 @@ public final class MomoBaseColor {
             if (loc[0] > -v.getWidth() / 2
                     && loc[0] < decor.getWidth() / 2
                     && bottom <= decorBottom + 2
-                    && decorBottom - bottom <= barH * 2) {
+                    && decorBottom - bottom <= barH * 3) {
                 out.add(v);
             }
         }

@@ -137,6 +137,9 @@ public final class SimuBaseColor {
                     Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
     private static volatile String lastHomeCardDiag = "未量";
     private static volatile String lastTopDiag = "未量";
+    // 内容顶界抬升来源层（哪层兄弟被认成浮顶栏）：顶栏多出
+    // 一大块时日志一帧定案是哪层抬的界。
+    private static volatile String lastBoundarySrc = "无";
     // 滚动层顶边裁剪原 clipBounds 记账（值可为 null=原无裁剪，
     // containsKey 区分没记过）：clipChildren/clipToPadding 全关
     // 是为让内容进 Dock 条带，但上下一起放行，滚动内容越过
@@ -367,6 +370,7 @@ public final class SimuBaseColor {
     private static int contentTopBoundary(ViewGroup decor, View page,
             View target, int barH, boolean includeHeader) {
         int boundary = statusBarBottom(decor);
+        lastBoundarySrc = "状态栏底";
         if (!includeHeader) return boundary;
         int targetLeft = leftInDecor(target, decor);
         int targetRight = targetLeft + target.getWidth();
@@ -383,6 +387,28 @@ public final class SimuBaseColor {
                 if (isAncestor(sib, target) || isAncestor(target, sib)) {
                     continue;
                 }
+                // AppBarLayout/CollapsingToolbarLayout 是可折叠
+                // 内容区（直播页横幅区），不是浮顶栏：上下滑动
+                // 时它折叠/展开、顶边上移穿过状态栏底，旧版
+                // 把它误认成顶栏，内容顶界被抬到它底边，祖先
+                // 裁剪线跟着下移，顶栏下面就带出一大块深色
+                // 空区（2026-12-30 山口真机直播页截图+纠正：
+                // 横幅没问题，是偶发、上下滑动时带出来一块，
+                // 空区约 44dp）。横幅本身不动，只是不许它
+                // 抬高裁剪界。
+                // 沿超类链认，宿主自定义子类也排除，不只认
+                // 原类名后缀。
+                boolean collapsible = false;
+                for (Class<?> c = sib.getClass(); c != null;
+                        c = c.getSuperclass()) {
+                    String cn = c.getName();
+                    if (cn.endsWith("AppBarLayout")
+                            || cn.endsWith("CollapsingToolbarLayout")) {
+                        collapsible = true;
+                        break;
+                    }
+                }
+                if (collapsible) continue;
                 int sibTop = topInDecor(sib, decor);
                 int sibBottom = bottomInDecor(sib, decor);
                 int sibLeft = leftInDecor(sib, decor);
@@ -394,8 +420,13 @@ public final class SimuBaseColor {
                         && sib.getHeight() <= barH * 5 / 2
                         && sibTop <= boundary + 2
                         && sibBottom > boundary) {
-                    boundary = Math.min(sibBottom,
+                    int raised = Math.min(sibBottom,
                             bottomInDecor(target, decor));
+                    if (raised > boundary) {
+                        boundary = raised;
+                        lastBoundarySrc = nameOf(sib)
+                                + " 顶=" + sibTop + " 底=" + sibBottom;
+                    }
                 }
             }
             if (cur == page) break;
@@ -405,9 +436,10 @@ public final class SimuBaseColor {
     }
 
     /** 非我的页顶裁整条链：目标滚动/背景层必裁到内容顶界，
-     *  祖先壳层只在自身顶边越过顶界时裁（SwipeRefresh 等
-     *  壳内指示器/子层不透顶），顶边已在顶界下的层不套裁
-     *  免切原生探出。底边放行照进 Dock 条带。 */
+     *  祖先壳层顶边越过顶界时裁到顶界、顶边已在顶界下时
+     *  原生 clipChildren 开着的裁回自身顶边（滑动折叠时
+     *  内容不越壳顶画到顶栏上，顶界回落也不留旧裁剪），
+     *  原生就关的还原原样保探出。底边放行照进 Dock 条带。 */
     private static void clipChainTop(ViewGroup decor, View page,
             View target, int barH, boolean includeHeader) {
         if (target == null) return;
@@ -435,11 +467,35 @@ public final class SimuBaseColor {
                         Math.max(barH, decor.getHeight()
                                 - bottomInDecor(cur, decor)));
                 clipped++;
+            } else {
+                // 祖先顶边已在内容顶界以下（直播页 Coordinator
+                // 顶边正贴排行榜顶栏底边就是这档）：也要裁回
+                // 自身顶边。unclipAncestors 为让内容进 Dock
+                // 条带把祖先 clipChildren 关了，只关不裁的话
+                // 上下滑动折叠横幅区时，横幅/列表会越过壳层
+                // 顶边画到顶栏上；旧版这档只在早先套过裁剪
+                // 时才更新，顶界瞬时抬高套上的裁剪在顶界
+                // 回落后永久留着、顶栏下面那块不自愈（同上
+                // 截图，复查窗 300 帧后更没人更新）。原
+                // clipChildren 开着的层裁回自身顶边（原生
+                // 效果，底边放行不变）；原本就关的还原原
+                // clipBounds 保原生探出，不新加裁剪。
+                int[] clipOrig = CLIP_SAVED.get(cur);
+                if (clipOrig == null || clipOrig[0] != 0) {
+                    clipTopOnly(cur, 0,
+                            Math.max(barH, decor.getHeight()
+                                    - bottomInDecor(cur, decor)));
+                    clipped++;
+                } else if (CLIP_BOUNDS_SAVED.containsKey(cur)) {
+                    restoreClipBounds(cur);
+                    clipped++;
+                }
             }
             cur = cur.getParent() instanceof View
                     ? (View) cur.getParent() : null;
         }
         lastTopDiag = "状态栏底=" + status + " 内容顶界=" + boundary
+                + " 顶界来源=" + lastBoundarySrc
                 + " 目标=" + nameOf(target) + " 顶="
                 + topInDecor(target, decor) + " 裁层=" + clipped;
     }

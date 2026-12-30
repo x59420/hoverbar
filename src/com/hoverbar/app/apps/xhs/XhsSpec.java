@@ -38,10 +38,10 @@ public final class XhsSpec implements UnifiedDock.Spec {
     @Override public String cellLabel(int index, View cell) {
         return index == 2 ? "" : null;
     }
-    // 中间原生宽圆角按钮比普通图标宽（原生截图约 40dp 宽），
-    // 显示框照原生宽，普通格照旧 24dp，其它图标照旧。
+    // 中间原生宽圆角按钮红底官方矢量实测 46x36dp，
+    // 显示框 48dp 方框、存图红底占框内 46x36dp，普通格照旧 24dp。
     @Override public float iconDisplayDp(int index, int count) {
-        return index == 2 && count >= 5 ? 40f : 24f;
+        return index == 2 && count >= 5 ? 48f : 24f;
     }
 
     // 小红书存图标两态直喂（山口 2026-12-29 定换上以前存的图）：

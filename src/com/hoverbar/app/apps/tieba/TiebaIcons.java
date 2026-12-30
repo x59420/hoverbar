@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 
 import com.hoverbar.app.Glass;
@@ -32,13 +33,23 @@ import java.util.WeakHashMap;
  * （含 night 变体）。日志记原图主色/皮肤色/重染后主色。
  *
  * 中间 +：山口 2026-12-30 原生截图看清，原生是蓝底圆角
- * 按钮+白加号。旧判读只看了 icon_tabbar_add_n 白字形
- * （80x80 画布 36x36 白加号、无底），漏了格内蓝底按钮层
- * （模板引擎拼的层，字段 e 只是白字形），所以 Dock 里
- * 一直是染皮肤色的黑细加号、和原生完全两样。改法：整格
- * 直画，按饱和蓝像素范围裁出原生蓝按钮（含白加号）原样
- * 用；裁不到蓝底才退旧路（原生层/官方字形染皮肤色）并
- * 记警告，日志记格内层清单供下次定位蓝底是哪层。两态同图。
+ * 按钮+白加号。0.2.211 真机两处都没生效（原生按钮还在、
+ * Dock 中间没蓝底），拆官方包 23.0.1.0 定准真层：中间格
+ * 是控制器 owf.E() 建的空 indicator owf$i 插进原生栏
+ * index2，格子里根本没有蓝按钮，整格直画裁不到蓝；蓝
+ * 按钮是 Activity 布局里原生栏外的覆盖层——
+ * FragmentTabHost 直接子层 FrameLayout（id 0x7f09106a，
+ * alignParentBottom+centerHorizontal+translationZ 10dp），
+ * 子层 TBLottieAnimationView（id 0x7f09106c，publish_btn_
+ * view，src drawable 0x7f080b05，发布入口迁移模式换
+ * 0x7f080b06、尺寸 40x29.3dp）和 TbImageView（id
+ * 0x7f09106b，动态图）。它不在原生栏子树里，栏 alpha=0
+ * 和拦栏 setAlpha 写回都盖不住它。改法只贴吧：从格子
+ * 祖先链找 TabHost 直接子层覆盖层，直画覆盖层按饱和蓝
+ * 范围裁原生蓝按钮（含白加号）原样喂 Dock，容器 alpha
+ * 压 0 藏原生那颗（拆除还原，底色复查每帧补藏防宿主
+ * 写回）；覆盖层认不到/裁不到才退旧路并记警告，日志记
+ * 覆盖层类名/id/尺寸/子层可见。两态同图。
  */
 public final class TiebaIcons {
     private TiebaIcons() {}
@@ -51,31 +62,66 @@ public final class TiebaIcons {
 
     public static Bitmap plusIcon(View cell) {
         if (cell == null) return null;
-        // 原生蓝底圆角按钮优先：整格直画裁蓝底范围，原样用。
-        Bitmap button = nativePlusButton(cell);
-        if (button != null) {
+        // 原生蓝底按钮在栏外覆盖层（见类头）：直画覆盖层裁
+        // 蓝底原样用，取完把原生覆盖层藏掉，Dock 里有蓝底、
+        // 原生那颗不再露头。覆盖层 draw 不带自身 alpha，
+        // 藏了之后每轮刷新照样能取图（动态图/换肤跟上）。
+        View overlay = publishOverlay(cell);
+        if (overlay != null) {
+            Bitmap button = nativePlusButton(overlay, true);
+            hidePublishOverlay(overlay);
+            if (button != null) {
+                String sig = "publish-overlay-"
+                        + button.getWidth() + "x" + button.getHeight()
+                        + "-" + dominantInk(button)
+                        + "-" + overlayChildSig(overlay);
+                if (plusCache != null && !plusCache.isRecycled()
+                        && sig.equals(plusCacheSig)) {
+                    button.recycle();
+                    return plusCache;
+                }
+                plusCache = button;
+                plusCacheTint = dominantInk(button);
+                plusCacheSig = sig;
+                Glass.logOnce("tieba-plus-" + sig,
+                        "百度贴吧:中间+ 路=原生发布覆盖层直画裁蓝底"
+                                + " 取图=" + button.getWidth() + "x"
+                                + button.getHeight()
+                                + " 主色=" + hex(dominantInk(button))
+                                + " 覆盖层=" + layerList(overlay));
+                return button;
+            }
+            Glass.warnOnce("tieba-plus-overlay-no-blue",
+                    "百度贴吧:中间+ 发布覆盖层认到了但没裁到蓝底"
+                            + "（子层没显形/尺寸未就绪），退旧路"
+                            + " 覆盖层=" + layerList(overlay));
+        } else {
+            Glass.warnOnce("tieba-plus-no-overlay",
+                    "百度贴吧:中间+ 发布覆盖层没认到，退旧路"
+                            + " 格内层=" + layerList(cell));
+        }
+        // 退路一：整格直画裁蓝（覆盖层认不到时的旧路）。
+        Bitmap cellButton = nativePlusButton(cell, false);
+        if (cellButton != null) {
             String sig = "native-blue-button-"
-                    + button.getWidth() + "x" + button.getHeight()
-                    + "-" + dominantInk(button);
+                    + cellButton.getWidth() + "x"
+                    + cellButton.getHeight()
+                    + "-" + dominantInk(cellButton);
             if (plusCache != null && !plusCache.isRecycled()
                     && sig.equals(plusCacheSig)) {
-                button.recycle();
+                cellButton.recycle();
                 return plusCache;
             }
-            plusCache = button;
-            plusCacheTint = dominantInk(button);
+            plusCache = cellButton;
+            plusCacheTint = dominantInk(cellButton);
             plusCacheSig = sig;
             Glass.logOnce("tieba-plus-" + sig,
-                    "百度贴吧:中间+ 路=原生蓝底圆角按钮整格直画裁蓝底"
-                            + " 取图=" + button.getWidth() + "x"
-                            + button.getHeight()
-                            + " 主色=" + hex(dominantInk(button))
-                            + " 格内层=" + layerList(cell));
-            return button;
+                    "百度贴吧:中间+ 路=整格直画裁蓝底"
+                            + " 取图=" + cellButton.getWidth() + "x"
+                            + cellButton.getHeight()
+                            + " 主色=" + hex(dominantInk(cellButton)));
+            return cellButton;
         }
-        Glass.warnOnce("tieba-plus-no-blue",
-                "百度贴吧:中间+ 整格直画没裁到蓝底按钮，退旧路"
-                        + " 格内层=" + layerList(cell));
         // 退路：图标层字段 e 当前 drawable 原样直取。
         Bitmap nativeBmp = nativePlusLayer(cell);
         if (nativeBmp != null) {
@@ -126,12 +172,133 @@ public final class TiebaIcons {
         return bmp;
     }
 
+    // 发布覆盖层原 alpha（藏之前记，拆除还原）。弱引用键，
+    // 宿主重建覆盖层旧记录自己掉。
+    private static final Map<View, Float> OVERLAY_ALPHA =
+            Collections.synchronizedMap(new WeakHashMap<View, Float>());
+
     /**
-     * 原生蓝底按钮：整格直画（栏 alpha=0 不影响格子自己画），
-     * 按饱和蓝像素（蓝按钮底色）范围裁剪，白加号在蓝底内
-     * 一起裁进来。蓝范围太小/太扁不算，返回空退旧路。
+     * 发布覆盖层认层：从格子/原生栏沿祖先逐层查直接子层，
+     * id 0x7f09106a（官方包 23.0.1.0 实测，id 名已混淆
+     * 按名查不到）或结构（FrameLayout 直接子层含
+     * TBLottieAnimationView+TbImageView 两子层）。只查直接
+     * 子层，不扫内容子树。容器 GONE 是 retail 模式（中间
+     * 是真格子、覆盖层不用），返回空退整格旧路，不画不藏。
      */
-    private static Bitmap nativePlusButton(View cell) {
+    static View publishOverlay(View from) {
+        try {
+            View cur = from;
+            for (int depth = 0; cur != null && depth < 8; depth++) {
+                if (isPublishOverlay(cur)) {
+                    return cur.getVisibility() == View.GONE
+                            ? null : cur;
+                }
+                if (cur instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) cur;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View child = g.getChildAt(i);
+                        if (isPublishOverlay(child)) {
+                            return child.getVisibility() == View.GONE
+                                    ? null : child;
+                        }
+                    }
+                }
+                android.view.ViewParent p = cur.getParent();
+                cur = p instanceof View ? (View) p : null;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static boolean isPublishOverlay(View v) {
+        if (v == null) return false;
+        if (v.getId() == 0x7f09106a) return true;
+        if (!(v instanceof android.widget.FrameLayout)) return false;
+        ViewGroup g = (ViewGroup) v;
+        boolean lottie = false, image = false;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            String name = g.getChildAt(i).getClass().getName();
+            if (name.endsWith("TBLottieAnimationView")) lottie = true;
+            if (name.endsWith("TbImageView")) image = true;
+        }
+        return lottie && image;
+    }
+
+    /**
+     * 藏原生发布覆盖层：容器 alpha 压 0（不用 GONE——宿主
+     * 话题气泡引导判容器 visibility，alpha 不误伤；宿主从
+     * 不写容器 alpha，子层显隐切换不会让它复活）。底色
+     * 复查每帧补调，防宿主重建/写回。拆除还原原 alpha。
+     */
+    public static void hidePublishOverlay(View from) {
+        try {
+            View overlay = from != null
+                    && isPublishOverlay(from) ? from
+                    : publishOverlay(from);
+            if (overlay == null) return;
+            if (!OVERLAY_ALPHA.containsKey(overlay)) {
+                OVERLAY_ALPHA.put(overlay, overlay.getAlpha());
+            }
+            if (overlay.getAlpha() != 0f) {
+                overlay.setAlpha(0f);
+                Glass.logOnce("tieba-plus-overlay-hide",
+                        "百度贴吧:中间+ 原生发布覆盖层已藏"
+                                + "（容器 alpha 压0，Dock 显示"
+                                + "覆盖层直画的蓝底按钮）"
+                                + " 覆盖层=" + layerList(overlay));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 拆除还原发布覆盖层原 alpha。 */
+    public static void restorePublishOverlay() {
+        try {
+            synchronized (OVERLAY_ALPHA) {
+                for (Map.Entry<View, Float> e
+                        : OVERLAY_ALPHA.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        e.getKey().setAlpha(e.getValue());
+                    }
+                }
+                OVERLAY_ALPHA.clear();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 可见子层签名：类名+drawable 身份+尺寸，换图/换肤变签名。 */
+    private static String overlayChildSig(View overlay) {
+        try {
+            if (overlay instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) overlay;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View child = g.getChildAt(i);
+                    if (child.getVisibility() != View.VISIBLE) continue;
+                    String name = child.getClass().getName();
+                    int drawableId = 0;
+                    if (child instanceof ImageView) {
+                        Drawable dr = ((ImageView) child).getDrawable();
+                        drawableId = dr == null ? 0
+                                : System.identityHashCode(dr);
+                    }
+                    return name.substring(name.lastIndexOf('.') + 1)
+                            + "-" + drawableId + "-"
+                            + child.getWidth() + "x"
+                            + child.getHeight();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "none";
+    }
+
+    /**
+     * 原生蓝底按钮：直画覆盖层（或退路整格），按饱和蓝
+     * 像素（蓝按钮底色）范围裁剪，白加号在蓝底内一起裁
+     * 进来，容器下边距透明带裁掉不占位。动态图模式按钮
+     * 未必是蓝的，裁不到蓝退墨迹包围盒裁（当前可见子层
+     * 真图原样）。范围太小/太扁不算，返回空退旧路。
+     */
+    private static Bitmap nativePlusButton(View cell,
+                                           boolean allowInk) {
         try {
             int w = cell.getWidth();
             int h = cell.getHeight();
@@ -142,9 +309,15 @@ public final class TiebaIcons {
             int[] px = new int[w * h];
             full.getPixels(px, 0, w, 0, 0, w, h);
             int minX = w, minY = h, maxX = -1, maxY = -1;
+            int inkMinX = w, inkMinY = h, inkMaxX = -1, inkMaxY = -1;
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
                     int p = px[y * w + x];
+                    if (Color.alpha(p) <= 32) continue;
+                    if (x < inkMinX) inkMinX = x;
+                    if (x > inkMaxX) inkMaxX = x;
+                    if (y < inkMinY) inkMinY = y;
+                    if (y > inkMaxY) inkMaxY = y;
                     int r = Color.red(p), g = Color.green(p);
                     int b = Color.blue(p);
                     if (Color.alpha(p) > 200 && b > 120
@@ -159,8 +332,17 @@ public final class TiebaIcons {
             float d = cell.getResources().getDisplayMetrics().density;
             if (maxX < 0 || maxX - minX < 20 * d
                     || maxY - minY < 10 * d) {
-                full.recycle();
-                return null;
+                // 动态图未必蓝：墨迹包围盒够大就按真图裁。
+                if (allowInk && inkMaxX >= 0 && inkMaxX - inkMinX >= 20 * d
+                        && inkMaxY - inkMinY >= 10 * d) {
+                    minX = inkMinX;
+                    minY = inkMinY;
+                    maxX = inkMaxX;
+                    maxY = inkMaxY;
+                } else {
+                    full.recycle();
+                    return null;
+                }
             }
             int pad = Math.max(1, (int) d);
             minX = Math.max(0, minX - pad);
