@@ -30,6 +30,15 @@ public final class XianyuSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return "indicator_itmes"; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 首页/同城/消息导航栏白色底色(山口 2026-12-31 主屏 0.2.217):
+    // 切格/滑动过渡原生栏短暂藏着时宿主写回白色导航栏色,共用层
+    // 重压和写回拦截在栏藏时直接返回不压,白底停在画面上;本家
+    // 常驻守卫调重压也压不掉。开此钩子 Dock 活着期间写回一律改
+    // 透明(同小红书/陌陌/支付宝/拼多多口径)。代价:同窗口二级页
+    // 导航栏也会透明,真机验二级页底边别露异色。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         XianyuBaseColor.onSelectedChanged(bar, decor, selected);

@@ -180,7 +180,10 @@ public final class XianyuBaseColor {
     }
 
     private static void installGuard(View bar, ViewGroup decor, State st) {
-        if (st.guard != null && st.guardDecor == decor) return;
+        // decor 换过/观察者死了(窗口重建)旧守卫挂在死树上不再跑,
+        // 白底写回没人压;每次切格验活,死了重挂。
+        if (st.guard != null && st.guardDecor == decor
+                && decor.getViewTreeObserver().isAlive()) return;
         removeGuard(st);
         st.guardDecor = decor;
         st.guardWindow = windowOf(decor);
@@ -217,8 +220,15 @@ public final class XianyuBaseColor {
      */
     private static void guardTick(View bar, ViewGroup decor, State st) {
         if (STATES.get(bar) != st || !bar.isAttachedToWindow()) return;
-        if (bar.getVisibility() != View.VISIBLE) return;
-        if (st.shell != null && !st.shell.isShown()) return;
+        // 门控认外壳不认原生栏本身:过渡时原生栏短暂藏着但外壳
+        // 还显示、Dock 还在,旧版按栏可见放行,宿主这几帧写回的
+        // 白色导航栏色停在画面上(首页/同城/消息)。外壳藏着才是
+        // 二级页,放行不碰;外壳没认到时才退回看原生栏。
+        if (st.shell != null) {
+            if (!st.shell.isShown()) return;
+        } else if (bar.getVisibility() != View.VISIBLE) {
+            return;
+        }
         StringBuilder fix = null;
         if (st.shell != null && st.shell.getAlpha() > 0.01f) {
             fix = appendFix(fix, "外壳alpha=" + st.shell.getAlpha());
@@ -235,7 +245,10 @@ public final class XianyuBaseColor {
             }
         }
         android.view.Window w = st.guardWindow;
-        if (w == null) { w = windowOf(decor); st.guardWindow = w; }
+        if (w == null || w.getDecorView() != decor) {
+            w = windowOf(decor);
+            st.guardWindow = w;
+        }
         if (w != null) {
             int nav = w.getNavigationBarColor();
             int divider = android.os.Build.VERSION.SDK_INT >= 28
@@ -243,11 +256,37 @@ public final class XianyuBaseColor {
             boolean contrast = android.os.Build.VERSION.SDK_INT >= 29
                     && w.isNavigationBarContrastEnforced();
             if (nav != 0 || divider != 0 || contrast) {
-                fix = appendFix(fix, "导航栏色=0x"
-                        + Integer.toHexString(nav) + " 分隔线=0x"
-                        + Integer.toHexString(divider)
-                        + " 对比度保护=" + contrast);
+                // 先走共用层重压(原色记账在它那里),压完量清后;
+                // 还脏说明共用层这帧没压(栏藏口径),本家直接压
+                // 三项,不让白色导航栏底色停在画面上。日志报
+                // 清前→清后实测,压不掉明说,不冒充纠正成功。
                 UnifiedDock.reapplyTransparentNavExternal(bar);
+                String route = "共用重压";
+                if (w.getNavigationBarColor() != 0
+                        || (android.os.Build.VERSION.SDK_INT >= 28
+                                && w.getNavigationBarDividerColor() != 0)
+                        || (android.os.Build.VERSION.SDK_INT >= 29
+                                && w.isNavigationBarContrastEnforced())) {
+                    route = "本家直压";
+                    w.setNavigationBarColor(
+                            android.graphics.Color.TRANSPARENT);
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        w.setNavigationBarDividerColor(
+                                android.graphics.Color.TRANSPARENT);
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        w.setNavigationBarContrastEnforced(false);
+                    }
+                }
+                int navAfter = w.getNavigationBarColor();
+                fix = appendFix(fix, "导航栏色清前0x"
+                        + Integer.toHexString(nav) + "→清后"
+                        + (navAfter == 0 ? "透明"
+                                : "0x" + Integer.toHexString(navAfter)
+                                        + "(没压掉)")
+                        + " 分隔线清前0x" + Integer.toHexString(divider)
+                        + " 对比度保护清前=" + contrast
+                        + " 路=" + route);
             }
         }
         if (++st.guardFrames >= 180) {

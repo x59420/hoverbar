@@ -263,6 +263,9 @@ public final class XhsBaseColor {
                 + " 守卫纠正=" + st.guardFixes + "次"
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " " + st.paveNote
+                + " 画面底带=" + (st.paveGap >= 0
+                        ? st.paveGap + "px(最内层有效底到屏底,白带同量)"
+                        : "没量到(认层失败,不报干净)")
                 + " " + truth;
         // 判定只认最内层滚动层有效底差（2026-12-31 审计：整屏
         // 内容壳露出恒 0，拿它判干净是假话，44dp 条带照在；
@@ -509,9 +512,19 @@ public final class XhsBaseColor {
     // 不认（竖向不可滚），横向小轨道高不够不认。含原生栏的壳
     // 不认（整屏壳底差恒 0，认它判定假干净）。
     private static java.util.List<View> findScrollLayers(View bar, ViewGroup decor, int screenH) {
-        Object p = bar.getParent();
-        if (!(p instanceof ViewGroup)) return new java.util.ArrayList<>();
-        ViewGroup root = (ViewGroup) p;
+        // 搜根放宽到原生栏祖父层（2026-12-31 山口主屏白色底色：
+        // 真列表在 DrawerLayout/ViewPager 里、底停 2626 露 IndexView
+        // 白底 146px，旧版只搜原生栏父层 ConstraintLayout 子树，
+        // 列表不在里面 22/22 没认到、没铺，白带照在）。
+        View root = null;
+        View cur = bar;
+        for (int i = 0; i < 3; i++) {
+            Object p = cur.getParent();
+            if (!(p instanceof ViewGroup) || p == decor) break;
+            root = (ViewGroup) p;
+            cur = root;
+        }
+        if (root == null) return new java.util.ArrayList<>();
         java.util.ArrayDeque<View> q = new java.util.ArrayDeque<>();
         java.util.ArrayDeque<Integer> dq = new java.util.ArrayDeque<>();
         q.add(root); dq.add(0);
@@ -519,7 +532,7 @@ public final class XhsBaseColor {
         java.util.List<Integer> foundDepth = new java.util.ArrayList<>();
         View pageRoot = null;
         int pageRootDepth = -1;
-        int budget = 4000;
+        int budget = 8000;
         while (!q.isEmpty() && budget-- > 0) {
             View v = q.poll();
             int depth = dq.poll();
@@ -545,10 +558,10 @@ public final class XhsBaseColor {
                     }
                 }
             }
-            if (v instanceof ViewGroup && depth < 16) {
+            if (v instanceof ViewGroup && depth < 24) {
                 // 剪枝：整宽横向完全在屏外的分页器邻页不下降；
-                // 深处小层不在内容链上不下降。真列表 depth≈10，
-                // RN 树更深，旧限深 14 压线放宽到 16。
+                // 深处小层不在内容链上不下降。真列表在抽屉/
+                // 分页器里 depth≈20（层级实测），限深放宽到 24。
                 if (v != root && depth >= 2 && v.getWidth() >= decor.getWidth() * 0.5f
                         && Math.abs(leftInDecor(v, decor)) > decor.getWidth() / 2) continue;
                 if (depth >= 3 && (v.getWidth() < decor.getWidth() * 0.5f
