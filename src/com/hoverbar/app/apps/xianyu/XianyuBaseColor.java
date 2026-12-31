@@ -53,7 +53,7 @@ import java.util.WeakHashMap;
  * 只压外壳像素、内容停在栏上沿，Dock 后面透出窗口色就是
  * 底色未去除（山口 2026-12-28 真机）。老办法 pager 子树
  * 限深 3：下边距=reserve 归零、下内边距=reserve 归零、
- * 消息页 FlutterSplashView 视口下边距=-reserve、首页
+ * 消息页 FlutterSplashView 视口下边距=-外壳高、首页
  * home_container/home_swipe_refresh 边界在系统栏高度内
  * 延到屏底。原值记账、拆除还原，内容位置原生、只延边界。
  */
@@ -680,7 +680,23 @@ public final class XianyuBaseColor {
                         android.view.WindowInsets.Type.navigationBars()).bottom;
             }
         } catch (Throwable ignored) {}
-        releaseXy(st.pager, 0, reserve, screenBottom, gestureReserve, st);
+        // Flutter 视口拉长量是整个外壳高、不是容器高
+        // (LiquidTab XianyuPageChrome: extra=nativeShell.height;
+        // 山口 2027-01-01 0.2.219 消息界面导航栏底色还在)。
+        // 消息页占位画在 Flutter 纹理里,占位高=外壳
+        // id_indicator 高(日志实测 234px),旧路只拉容器
+        // indicator_item_container 高 reserve(163px),差
+        // 71px 占位还留在屏内底部,就是导航区那截白带;
+        // 守卫每帧压的是窗口导航栏色,压不掉纹理里这截。
+        // 且旧 gap 逻辑量视口底边:底边已到屏底 gap<=0
+        // 就不再拉,永远补不上这 71px。外壳没认到退
+        // home_indicator_root 高(同 234px),再退 reserve。
+        int shellExtra = st.shell != null && st.shell.getHeight() > 0
+                ? st.shell.getHeight()
+                : st.homeRoot != null && st.homeRoot.getHeight() > 0
+                        ? st.homeRoot.getHeight() : reserve;
+        releaseXy(st.pager, 0, reserve, shellExtra, screenBottom,
+                gestureReserve, st);
         int[] loc = new int[2];
         st.pager.getLocationInWindow(loc);
         st.pagerDesc = "id_pager=" + simple(st.pager) + " "
@@ -692,7 +708,8 @@ public final class XianyuBaseColor {
     }
 
     private static void releaseXy(View view, int depth, int reserve,
-            int screenBottom, int gestureReserve, State st) {
+            int shellExtra, int screenBottom, int gestureReserve,
+            State st) {
         if (view == null || reserve <= 0) return;
         ViewGroup.LayoutParams lp0 = view.getLayoutParams();
         ViewGroup.MarginLayoutParams lp =
@@ -702,7 +719,7 @@ public final class XianyuBaseColor {
         // pager 直接子层(depth==1),视口外面多包一层就认不到、
         // 占位没人放;放宽到限深内任意层,认到记实测底边。
         // 放完底边还短于屏底就按短缺再拉(父层边距口径不同时
-        // -reserve 不够),上限三倍 reserve 防拉过头。
+        // -外壳高不够),上限三倍外壳高防拉过头。
         if (depth >= 1 && lp != null
                 && view.getClass().getName().equals(
                         "io.flutter.embedding.android.FlutterSplashView")
@@ -712,11 +729,11 @@ public final class XianyuBaseColor {
             int fBottom = floc[1] + view.getHeight();
             int gap = screenBottom - fBottom;
             int target = lp.bottomMargin;
-            if (target > -reserve) {
-                target = -reserve;
+            if (target > -shellExtra) {
+                target = -shellExtra;
             } else if (gap > 2 && view.isLaidOut()
-                    && target > -reserve * 3) {
-                target = Math.max(-reserve * 3, target - gap);
+                    && target > -shellExtra * 3) {
+                target = Math.max(-shellExtra * 3, target - gap);
             }
             if (lp.bottomMargin != target) {
                 saveMargin(view, lp, st);
@@ -728,7 +745,8 @@ public final class XianyuBaseColor {
                     + view.getWidth() + "x" + view.getHeight()
                     + "@" + floc[1] + " 底=" + fBottom
                     + " 屏底=" + screenBottom
-                    + " 下边距=" + lp.bottomMargin;
+                    + " 下边距=" + lp.bottomMargin
+                    + " 外壳拉长=" + shellExtra + " reserve=" + reserve;
         }
         // 页面根把 reserve 当下内边距留着。
         if (depth == 1 && Math.abs(view.getPaddingBottom() - reserve) <= 2
@@ -784,7 +802,7 @@ public final class XianyuBaseColor {
             ViewGroup g = (ViewGroup) view;
             for (int i = 0; i < g.getChildCount(); i++) {
                 releaseXy(g.getChildAt(i), depth + 1, reserve,
-                        screenBottom, gestureReserve, st);
+                        shellExtra, screenBottom, gestureReserve, st);
             }
         }
     }

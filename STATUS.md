@@ -1,3 +1,75 @@
+## 0.2.220（2027-01-01 山口批准先发版，真机未验）小红书/得物/拼多多/QQ/闲鱼/微信
+
+- 山口批准（2027-01-01 06:50）：先发版吧。版本 0.2.220 / versionCode 420，叠在 0.2.219 之上直推 main。不自测，山口自己检查，不画勾。
+- 本批：小红书顶栏按钮挡板平移；得物代码整理黑底闪；拼多多多多视频选中色/收圆/领券视频采样；QQ图标大小固定/侧边聊天真层级；闲鱼消息导航底色；微信进聊天真层级。细节见下方各节。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）微信进聊天Dock在下面真层级不藏
+
+- 山口真机（2027-01-01 06:46）：微信进聊天也改 QQ 真层级方式。只改微信分类 WechatSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动（只开已有默认钩子 dockParent/shieldByTranslation/keepDockUnderOverlay），不画勾。叠在同日 QQ进聊天/闲鱼消息导航/QQ侧边/拼多多收圆采样/QQ图标大小/多多视频选中色/得物整理/小红书顶栏本地批之上。
+- 改法同 QQ：WechatSpec.dockParent 认原生栏祖先链——抽屉容器（DrawerLayout/SlidingPaneLayout）子支优先，否则有后位兄弟层的最高整屏支，Dock 挂内容支后位层自然盖住、未盖部分照常在，认不到退 decor 并日志记链；shieldByTranslation 开挡板平移落 Dock 带免落顶部吃点按；keepDockUnderOverlay 开，原生栏藏时不全藏 Dock、不还原导航栏色，Dock 一直展开留在下面，返回不用重新出现就没有隐藏/出现慢一拍。日志「微信:真层级(聊天) 内容支=/抽屉容器= 链=」+「微信:真层级 Dock留在下面不藏」坐实。
+- 如实：微信聊天本身是独立 Activity（官方包 8.0.81 清单 com.tencent.mm.ui.chatting.ChattingUI），聊天窗口本就盖主窗口；本批真层级管同窗口藏栏/后位层口径。代价同 QQ：微信其它同窗口二级页原生栏藏时 Dock 同样留在下面，页面没盖满底部处 Dock 会露，露了再按页收窄不猜。
+- 验证：Java 桩编译（jdk21+android.jar）18 个缺 libxposed 既有错误、WechatSpec 零错误，git diff --check 通过。没装机真机未验；发版后看微信进聊天 Dock 被盖住、聊天底部输入区照旧、返回 Dock 立刻在不慢一拍、顶栏按钮点得动、其它二级页有没有露 Dock，日志真层级行坐实挂在哪支。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）QQ进聊天Dock在下面真层级不藏
+
+- 山口真机（2027-01-01 06:44）：QQ 进聊天的时候 dock 也要在下面的层级，就和刚刚侧边那个差不多；这样没用隐藏又出现是不是就没有以前那种慢一拍。本地改不推送不发版，版本号不动，不画勾。叠在同日闲鱼消息导航底色/QQ侧边/拼多多收圆采样/QQ图标大小/多多视频选中色/得物整理/小红书顶栏本地批之上。
+- 改法：Dock 已挂内容支（上一批 dockParent），聊天层后位自然盖住；新增共用默认关钩子 keepDockUnderOverlay 只 QQ 开——原生栏藏时不全藏 Dock、不还原导航栏色，Dock 一直展开留在下面，返回不用重新出现就没有隐藏/出现那一拍。其它家跟原生全藏口径不变。日志「QQ:真层级 Dock留在下面不藏 原生栏=藏 挂载父层=」坐实，dockParent 日志改「QQ:真层级(侧边/聊天)」。
+- 代价如实：QQ 其它二级页原生栏藏时 Dock 同样留在下面，页面没盖满底部处 Dock 会露（聊天/侧边盖满没事）；发版后看进聊天 Dock 被盖住、聊天底部输入区照旧、返回 Dock 立刻在不慢一拍、其它二级页有没有露 Dock，露了再按页收窄不猜。
+- 验证：git diff --check 通过、括号配平（本机无 javac 没桩编译）。没装机真机未验。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）闲鱼消息界面导航栏底色还在
+
+- 山口真机（2027-01-01 06:43）：闲鱼的消息界面怎么还是有导航栏底色。只改闲鱼分类 XianyuBaseColor.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在同日 QQ侧边/拼多多收圆采样/QQ图标大小/多多视频选中色/得物整理/小红书顶栏本地批之上。
+- 为何守卫没压住（LiquidTab 对照+日志几何实证）：守卫每帧压的是窗口导航栏色/分隔线/对比度，消息页那截白不是窗口色，是 Flutter 纹理里画的底栏占位，窗口色压透明也压不掉它。占位靠把 FlutterSplashView 视口往下拉长推出屏外，LiquidTab XianyuPageChrome 拉长量=整个外壳 id_indicator 高（nativeShell.height，日志实测 home_indicator_root 1280x234），旧路只拉容器 indicator_item_container 高 reserve（1280x163），差 71px 占位还留在屏内底部，就是导航区那截白带；且旧 gap 补拉逻辑量视口底边，底边已到屏底 gap<=0 就不再拉，永远补不上这 71px。0.2.218/0.2.219 两轮改守卫时序（门控/帧回调）都没碰拉长量，所以老样子。
+- 改法只闲鱼：releasePager 算 shellExtra=外壳高（没认到退 home_indicator_root 高，再退 reserve），Flutter 视口下边距目标改 -shellExtra，gap 补拉上限三倍 shellExtra；其它页 reserve 口径（页根下边距/下内边距归零、首页边界）一字不动。日志 Flutter视口行加「外壳拉长=N reserve=M」坐实拉了多少。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，XianyuBaseColor）通过、git diff --check 通过。没装机真机未验；发版后看闲鱼消息界面静止/滑动导航区白带还在不在、消息列表底部位置照旧不移，日志「Flutter视口=…下边距=-234 外壳拉长=234 reserve=163」坐实；若拉满外壳高白带还在，下一轮按日志量白带高再认层，不猜。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）QQ侧边层盖Dock真层级
+
+- 山口真机（2027-01-01 06:42）：QQ 右滑或者点击左上角头像的时候会从侧边出现一个新一层界面，dock 要在下面。只改 QQ 分类 QqSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动（只开已有默认钩子 dockParent/shieldByTranslation），不画勾。叠在同日拼多多收圆采样/QQ图标大小/多多视频选中色/得物整理/小红书顶栏本地批之上。
+- 原因：Dock 挂 decor 顶层，侧边层在内容支里，Dock 整条压在侧边层上面。
+- 改法只 QQ（同小红书菜单真层级口径）：QqSpec.dockParent 认原生栏祖先链——抽屉容器（DrawerLayout/SlidingPaneLayout）的子支优先，否则有后位兄弟层（侧边层）的最高整屏支，Dock 挂内容支里侧边滑动自然盖住、未盖部分照常在，不隐藏 Dock 不裁剪；认不到退 decor。shieldByTranslation 开，挡板平移落 Dock 带免落顶部吃点按。日志「QQ:侧边真层级 内容支=/抽屉容器= 链=」坐实挂在哪支，链不对下一轮按链改认法不猜。
+- 验证：桩编译+git diff --check（见下）。没装机真机未验；发版后看 QQ 右滑/点头像侧边层盖不盖 Dock、未盖右边 Dock 在不在、关侧边 Dock 点格拖动照旧、顶栏头像点得动，日志侧边真层级行坐实。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）拼多多多多视频收圆+领券采样改LiquidTab方式
+
+- 山口真机（2027-01-01 06:34-06:37）：多多视频上滑能收圆、下滑没展开、手动点不开、30 秒自动收不知有没有；切到视频展开不收圆；中间领券界面又没有采样；LiquidTab 仓库应该有拼多多看方法，找到多多视频也改方式。本地改不推送不发版，版本号不动，不画勾。叠在同日多多视频选中色/得物整理/小红书顶栏本地批之上。
+- LiquidTab v3.0.2 拼多多实证（~/workspace/projects/liquidtab-v3.0.2/.../adapters/pdd/）：有拼多多，无收圆机制；领券采样 PddPromotionBackdrop——领券页是 Meco WebView，软件重放绘制采不到/自激闪，把唯一整页 WebView 挂硬件层、帧提交后采已提交硬件层（mRenderNode），领券格禁软件采样（allowsSoftwareBackdropCapture=false），整家 retainsExistingBackdropRenderNode。旧路条带采样手动递归子层，WebView 是 ViewGroup 被拆逐子层画、本体绘制从没调用，就是又没采样。
+- 采样改法只拼多多：新增 PddSampling（进领券格找唯一整页 WebView、进多多视频格找唯一整页 WebView/TextureView，宽≥90%高≥70%有界遍历，挂硬件层本家挂的离开/拆除还原，250ms 一探最多约 5 秒，找不到/不唯一警告不猜，帧提交日志「采样硬件层已提交」）；条带采样扩到视频格（1/2 格 33ms）；共用条带画师遇 WebView/TextureView/SurfaceView/meco.webkit.WebView 整层 draw 不拆子层（硬件画布采已提交层）。SurfaceView 内容在独立 surface 画布采不到，视频若是 SurfaceView 日志会报没认到，不冒充。
+- 收圆改法只拼多多：旧路只跟原生栏藏收圆（collapseOnHide+collapseTab=1），上滑宿主藏栏收圆、下滑原生栏不回来没人展开、点圆被藏栏判据压回、30 秒自动收没开（scrollSurfaceAutoCollapseMs 默认 0）。改滑动方向机制（同 Instagram Reels 入口）：新增 PddVideoSwipe 本家触摸旁观只看不拦喂方向；PddSpec 开 swipeDirectionCollapseTab+scrollSurfaceAutoCollapseMs=30000；共用层默认关钩子 swipeCollapseNativeBarMayHide 只拼多多开——原生栏在视频页本身会藏，方向受理/收圆判定/30 秒计时/离开恢复不要求原生栏显示，Instagram 二级页全藏口径不变。切到视频清状态先展开，上滑收圆，下滑/点圆展开，停留 30 秒自动收，滑动/点圆重新计时。收圆日志「Reels」字样改「收圆格」免拼多多日志说假话。残留：视频页点进二级页 Dock 跟视频页状态（旧路 collapseOnHide 同样露圆），真机看。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批文件零错误，git diff --check 通过，build.sh 白名单补 PddVideoSwipe/PddSampling，CODEMAP 补两文件+PddIcons。没装机真机未验；发版后看切多多视频展开、上滑收圆、下滑展开、点圆展开、停 30 秒自动收、回首页 Dock 在；领券/视频玻璃有没有采样跟滚动还闪不闪，日志「采样源认到/硬件层已提交/收圆格上滑下滑/停留30秒自动收圆」坐实。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）QQ图标大小没固定
+
+- 山口真机（2027-01-01 06:39 截图，联系人选中）：QQ 这个图标大小可以，但是没有固定啊，刚打开都是小的，消息的选中态是小的拖动也是。只改 QQ 分类 QqIcons.java+QqSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在同日拼多多多多视频/得物整理/小红书顶栏本地批之上。
+- 量测（截图 945x2048 底部 Dock）：未选中三格字形宽约 49px，选中联系人约 68px，大小确实不固定。
+- 原因三处同源（代码审计）：①裁框按每次抓图的墨迹算（边长=墨迹长边/0.82），抓图时机不同裁框就不同，塞进同一 24dp 显示框字形大小跟着漂；②刚打开 Lottie 没加载完/停在动画起始帧时抓到小字形图，判据只看有无墨迹和翻反态同图，小图照样进本家缓存把错的大小固定住；③消息格刚打开本家实心直取失败时，通用选中捕获的小图进实心缓存占住（来源=选中捕获），共用层之后不再问本家实心，消息选中和拖动露的实心一直是那张小图（线框每轮重问能自愈，实心不能）。
+- 改法只 QQ：QqIcons.drawLayer 裁框固定死（边长=层高 48.5% 约 84px、中心层宽中点/层高 36%，照实测落定字形 69x63px/中心位置，字形占框约 82% 和现在大小一致），线框/实心/动画帧/基线四路同一裁框，删落定裁框缓存，缓存键 ink82→fixed485；抓图字形占框小于 60%（落定约 82%）判没学到不进缓存、日志记「字形太小未落定」等下一轮重抓；QqSpec 开 dynamicFillIcon 全格每轮重问本家实心，本家图抓到就替换通用小图（本家有缓存命中直接返回）。日志直取行记「固定裁框48.5%层高」+墨迹框坐实。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock/QqBaseColor 桩，QQ 两文件）通过，git diff --check 通过。没装机真机未验；发版后看 QQ 刚打开四格大小、消息选中/拖动大小、切格来回四格两态是不是同大，日志墨迹框占框应约 82%、不应再有字形太小长期没学到。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）拼多多多多视频选中态原生不是红色+拖动也要改
+
+- 山口真机（2027-01-01 06:32）：多多视频的选中态原生不是红色，拖动也要改过来。只改拼多多分类 PddIcons.java+PddSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在同日得物整理/小红书顶栏本地批之上。
+- 原因（官方包 8.37.0 PddTabView/HomeDataManager/SkinConfig 拆包实证）：选中色是整栏皮肤随当前页变的，不是每格写死红。当前格 group 有选中皮肤时宿主整栏换皮肤——图标走 HomeDataManager.getSelectedModeImageUrl(当前组,格组) 皮肤图（bizSetImage 非空顶皮肤图，选中未选中同图靠文字色分），文字色走 SkinConfig color_selected/color；多多视频页就是这套皮肤，选中原生不是红。旧路只取 image_selected 红图、文字跟图标主色（红），视频页静止选中和拖动胶囊露的选中一套都是红。
+- 改法只拼多多：PddIcons 判皮肤模式（当前选中格 group 的 getSelectedTabSkinByGroup 非空，400ms 复用判定），皮肤页两态图都照宿主口径直取皮肤图（同缓存/资源路，取不到如实 miss 不拿红图冒充），本家缓存按皮肤模式分开皮肤来去不拿旧图；文字两态色 labelColors 读原生格标签 TextView 当前色实测推送（普通页红/灰照旧，皮肤页照原生），选中静止与拖动露字同口径；PddSpec 开 dynamicFillIcon 全格每轮重问实心，皮肤切换实心缓存跟着换。日志「拼多多:原生文字色 选中格=N 选中色=0x… 未选中色=0x…」+学图行「皮肤=开(当前组=N)/关 字段=皮肤图」坐实。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock/PddBaseColor 桩，拼多多两文件）通过；全量源编译 18 个缺 libxposed 既有错误、拼多多文件零错误；git diff --check 通过。没装机真机未验；发版后看多多视频页选中图标/文字是不是原生色（不是红）、在视频页拖胶囊露的选中一套同色、回首页选中恢复红、切格来回不串色，日志原生文字色/皮肤行坐实。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）得物还是老样子代码整理
+
+- 山口真机（2027-01-01 06:23）：得物怎么还是老样子，你把代码整理一下。审计得物分类全部四文件（DewuEntry/DewuSpec/DewuBaseColor/DewuIcons），只改得物分类+CODEMAP.md 补漏 DewuIcons+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在同日小红书顶栏本地批之上。
+- 0.2.219 为何没生效（代码审计，无新日志，下一轮日志坐实）：上批三招都只在窗口内/抢帧——①守卫只压具名层 alpha+导航栏，铺底不在守卫里，60 帧复查窗过期后晚建页/宿主写回边距没人补铺，条带露父链/窗口黑底就是黑底老样子；②具名层 alpha 靠守卫每帧压回，宿主 DarkThemeView 每帧抬、我们每帧压，invalidate 抢帧就是 Dock 周围闪，背景写入钩子只吞背景不吞 alpha；③守卫每帧调共用导航重压（含 insets/systemUi 写），和宿主打架也闪；④判定不量具名层 alpha/背景，日志可能报干净画面黑。条带采样本身接线实证在（pushTabsStable 开 33ms+paintHostStrip），闪不全是采样。
+- 整理删（无效/重复/堆叠）：DewuBaseColor 删 seen/names/cleared/alphaRepressed 记账、namedIds/contentId 整数缓存改引用缓存、ancestorsDoneFor、press() 通用层；DewuIcons 删 hiddenDiag 诊断重活（每轮 miss 白跑第二遍 16 图比对）、drawViewScaled 强制显形（setVisibility 被共用钩子认成角标变化自激全量 refresh，活动图分支还不进缓存，每帧一轮停不下来）、Entry.key+按 key 查缓存冗余段；诊断串改 verbose 门控；CODEMAP 补 DewuIcons 漏项。
+- 整理留（生效口径一字不动）：具名三层认法、铺底认层/伸屏底/高度模式、16 图验真 8% 阈值+墨迹阈值、两态同本地套、快路缓存、Spec 全部开关（pressTransparentBase/keepNativeBarAlphaZero/keepNavTransparentWhenBarHidden/stripSamplingOnTab 全格）、iconDisplayDp 30 待山口拍板不擅改、labelColors 无实测值不删（等一轮详细日志看两态色实测行）。
+- 改法只得物：DewuEntry 新增 setAlpha 精确钩子，具名三层抬 alpha 同帧吞（DewuBaseColor.shouldBlockAlpha 登记判据，拆除还原放行），不再抢帧；守卫改差值纠正+每 30 帧补铺底/补压导航、认不到滚动层每 120 帧重扫，晚建页黑底有人管；判定量具名层 alpha/背景+滚动底边+导航+父链真话，日志「具名层alpha写回已拦第N次/底色守卫纠正/底色复查没去净 原因=」坐实哪层还在画；DewuIcons 活动图只画 drawable 本体并进缓存、raster 复制 drawable 不改活 bounds（取图不闪宿主图标）、线框/实心共享比对结果、diffRatio 超阈值早退。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、得物四文件零错误，git diff --check 通过。改后没装机真机未验；发版后看得物四格黑底还在不在、静止滑动 Dock 周围还闪不闪、活动图期图标完整不完整、二级页底边，日志具名层/铺底滚动层/alpha写回拦行坐实。
+
+## 未发版（叠在 0.2.219 之上，版本号仍 0.2.219/419，真机未验）小红书顶栏按钮还是没反应
+
+- 山口真机（2027-01-01 06:18）：小红书顶部那一排的按钮还是点击没反应，问没改。改过 passTouchOutsideDock 没生效，本地改不推送不发版，版本号不动，不画勾。
+- 为何没生效（层级实证）：hb217-check/xhs-ui.xml 顶部整宽可点层 [0,0][1280,260] 高 260px 正好=挡板高（Dock 64dp+上下各 8dp，密度 3.25 共 260px），不是玻璃覆盖层。挡板挂抽屉内容层靠 topMargin 定位，父层不认上边距，挡板落在顶部压顶栏吃点按；覆盖层穿透放行后点按先被挡板吃掉，轮不到顶栏。0.2.219 包内 passTouchOutsideDock 方法实证在包里，穿透本身没丢。
+- 改法点到点小红书：Spec 默认钩子 shieldByTranslation（默认关其它家不变）只小红书开，挡板上边距清零、改 translationY 按实际布局顶重算平移到 Dock 带，重复调用同值不漂；日志「小红书:挡板平移定位 父层=…布局顶=…平移=…挡板带=…」坐实挡板真落在哪。
+- 验证：桩编译（jdk21+android.jar）改动文件零错误（缺 libxposed 既有错误无关）、git diff --check 通过。主屏实测没做成：电脑中继通（主机名对、密钥已换），手机 altdb 无 mDNS 入口、adb 无设备，顶栏点按没实测。发版后看小红书顶栏一排按钮点不点得动、Dock 点格拖动照旧、菜单层级照旧，日志挡板带应在 Dock 附近不在顶部。
+
 ## 0.2.219（2026-12-31 山口批准先发，真机未验）小红书/闲鱼/京东/QQ/联通/淘宝/拼多多/得物
 
 - 山口批准（2026-12-31 23:21）：先发吧。版本 0.2.219 / versionCode 419，叠在 0.2.218 之上直推 main。不自测，山口自己检查，不画勾（小红书底色去净已确认画勾除外）。

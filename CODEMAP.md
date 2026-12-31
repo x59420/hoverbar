@@ -47,6 +47,7 @@
 - `src/com/hoverbar/app/apps/aliyun/AliyunSpec.java`
 - `src/com/hoverbar/app/apps/dewu/DewuBaseColor.java`
 - `src/com/hoverbar/app/apps/dewu/DewuEntry.java`
+- `src/com/hoverbar/app/apps/dewu/DewuIcons.java`
 - `src/com/hoverbar/app/apps/dewu/DewuSpec.java`
 - `src/com/hoverbar/app/apps/douyin/DouyinBaseColor.java`
 - `src/com/hoverbar/app/apps/douyin/DouyinEntry.java`
@@ -73,7 +74,10 @@
 - `src/com/hoverbar/app/apps/muse/MuseSpec.java`
 - `src/com/hoverbar/app/apps/pdd/PddBaseColor.java`
 - `src/com/hoverbar/app/apps/pdd/PddEntry.java`
+- `src/com/hoverbar/app/apps/pdd/PddIcons.java`
+- `src/com/hoverbar/app/apps/pdd/PddSampling.java`
 - `src/com/hoverbar/app/apps/pdd/PddSpec.java`
+- `src/com/hoverbar/app/apps/pdd/PddVideoSwipe.java`
 - `src/com/hoverbar/app/apps/qq/QqBaseColor.java`
 - `src/com/hoverbar/app/apps/qq/QqEntry.java`
 - `src/com/hoverbar/app/apps/qq/QqSpec.java`

@@ -84,6 +84,14 @@ public final class UnifiedDock {
          */
         default boolean swipeDirectionCollapseTab() { return false; }
         /**
+         * 滑动方向收圆格的原生栏在视频页本身会藏（拼多多多多
+         * 视频：上滑宿主藏栏、下滑不回来，山口 2027-01-01）。
+         * 开了的家方向信号和收圆判定不要求原生栏显示，下滑/
+         * 点圆照样展开、离开收圆格照样恢复；默认关，Instagram
+         * Reels 原生栏藏=二级页全藏口径不变。
+         */
+        default boolean swipeCollapseNativeBarMayHide() { return false; }
+        /**
          * 本家原生栏 alpha 写回拦截（Instagram：宿主会把已压成 0 的
          * 原生栏 alpha 写回 1，展开 Dock 盖着看不见，Reels 收成圆
          * 后原生图标就跑出来；2026-12-26 日志实测原生栏 alpha=1.0）。
@@ -294,6 +302,15 @@ public final class UnifiedDock {
          */
         default boolean passTouchOutsideDock() { return false; }
         /**
+         * 挡板平移定位（小红书 2027-01-01 山口 0.2.219 真机：
+         * 顶栏一排按钮还是没反应）。挡板挂抽屉内容层，父层不认
+         * topMargin，挡板落在顶部整宽 260px（64+8*2dp）可点层
+         * 压顶栏吃点按，覆盖层穿透放行了也轮不到顶栏。开了的
+         * 家挡板上边距清零、改 translationY 平移到 Dock 带。
+         * 默认关，其它家不变。
+         */
+        default boolean shieldByTranslation() { return false; }
+        /**
          * 指定格条带采样（拼多多中间领券格 2026-12-31 山口
          * 真机：界面一直闪、记得是采样问题；冻结一帧被否
          * 不协调）。开了的家进该格采样只递归画与 Dock 条带
@@ -302,6 +319,16 @@ public final class UnifiedDock {
          * 整树 16ms。默认关，其它家采样一字不变。
          */
         default boolean stripSamplingOnTab(int selected) { return false; }
+        /**
+         * 真层级不藏 Dock（QQ 2027-01-01 山口：进聊天 Dock
+         * 要在下面层级、和侧边层差不多，不用隐藏又出现免慢
+         * 一拍）。开了的家 Dock 已挂内容支（dockParent），
+         * 聊天/侧边层在后位兄弟层自然盖住 Dock，原生栏藏
+         * 时不全藏 Dock、不还原导航栏色，Dock 一直展开留在
+         * 下面，返回时不用重新出现。默认关，其它家跟原生
+         * 全藏口径不变。
+         */
+        default boolean keepDockUnderOverlay() { return false; }
         default String category() { return "工具"; }
         default String shortName() { return "?"; }
         default String desc() { return ""; }
@@ -1134,7 +1161,7 @@ public final class UnifiedDock {
             if (spec != null && spec.swipeDirectionCollapseTab()
                     && isScrollCollapseTab(h)) {
                 h.tabCollapseLogged = "manual-expanded";
-                Glass.log(spec.label() + ":Reels点圆手动展开 Dock=展开"
+                Glass.log(spec.label() + ":收圆格点圆手动展开 Dock=展开"
                         + " 选中格=" + h.selected
                         + " 原生栏=" + (measuredHostVisible(h.bar) ? "显示" : "藏")
                         + " 上滑再收圆，下滑保持展开");
@@ -2289,8 +2316,9 @@ public final class UnifiedDock {
                             + " dy=" + dyPx + "px");
             return false;
         }
-        if (!isScrollCollapseTab(h) || !measuredHostVisible(h.bar)) {
-            Glass.log(spec.label() + ":Reels滑动方向未采用 方向="
+        if (!isScrollCollapseTab(h) || (!measuredHostVisible(h.bar)
+                && !spec.swipeCollapseNativeBarMayHide())) {
+            Glass.log(spec.label() + ":收圆格滑动方向未采用 方向="
                     + (up ? "上滑" : "下滑") + " dy=" + dyPx + "px 原因="
                     + (!isScrollCollapseTab(h) ? "不在Reels格"
                             : "原生栏藏着的二级页")
@@ -2305,7 +2333,7 @@ public final class UnifiedDock {
         h.autoCollapseResetReason = up ? "视频区上滑" : "视频区下滑展开";
         syncVisibility(h);
         if (before != up) {
-            Glass.log(spec.label() + ":Reels" + (up ? "上滑" : "下滑")
+            Glass.log(spec.label() + ":收圆格" + (up ? "上滑" : "下滑")
                     + " Dock=" + (h.collapsed ? "收成圆" : "展开")
                     + " dy=" + dyPx + "px 选中格=" + h.selected
                     + " 原生栏=" + (h.hostVisible ? "显示" : "藏"));
@@ -2752,12 +2780,14 @@ public final class UnifiedDock {
         if (ms <= 0) return;
         boolean surface = scrollSurfaceSignalVisible();
         boolean tabVideo = spec.swipeDirectionCollapseTab()
-                && isScrollCollapseTab(h) && measuredHostVisible(h.bar)
+                && isScrollCollapseTab(h)
+                && (measuredHostVisible(h.bar)
+                        || spec.swipeCollapseNativeBarMayHide())
                 && !h.tabSwipeCollapsed;
         boolean eligible = (surface || tabVideo)
                 && !h.scrollCollapsed && !h.collapsed
                 && h.layer.view().getVisibility() == View.VISIBLE;
-        String source = tabVideo ? "Reels格" : scrollSource(h, surface);
+        String source = tabVideo ? "收圆格" : scrollSource(h, surface);
         if (!eligible) {
             if (h.autoCollapseArmed) {
                 h.autoCollapseArmed = false;
@@ -2788,12 +2818,14 @@ public final class UnifiedDock {
             h.autoCollapseArmed = false;
             boolean stillSurface = scrollSurfaceSignalVisible();
             boolean stillTabVideo = spec.swipeDirectionCollapseTab()
-                    && isScrollCollapseTab(h) && measuredHostVisible(h.bar)
+                    && isScrollCollapseTab(h)
+                    && (measuredHostVisible(h.bar)
+                            || spec.swipeCollapseNativeBarMayHide())
                     && !h.tabSwipeCollapsed;
             if ((!stillSurface && !stillTabVideo)
                     || h.scrollCollapsed || h.collapsed) {
                 Glass.log(spec.label() + ":视频区自动收圆未触发 来源="
-                        + (stillTabVideo ? "Reels格" : scrollSource(h, stillSurface))
+                        + (stillTabVideo ? "收圆格" : scrollSource(h, stillSurface))
                         + " 原因=到时已不在视频区展开状态");
                 return;
             }
@@ -2809,7 +2841,7 @@ public final class UnifiedDock {
             }
             syncVisibility(h);
             Glass.log(spec.label() + ":视频区停留30秒自动收圆 来源="
-                    + (stillTabVideo ? "Reels格" : scrollSource(h, stillSurface))
+                    + (stillTabVideo ? "收圆格" : scrollSource(h, stillSurface))
                     + " 时刻uptime=" + SystemClock.uptimeMillis()
                     + " 选中格=" + h.selected
                     + " Dock=" + (h.collapsed ? "收成圆" : "展开"));
@@ -2882,26 +2914,27 @@ public final class UnifiedDock {
             }
             h.prevSelectedForTabCollapse = h.selected;
             if (onTab) {
-                if (!h.hostVisible) {
+                if (!h.hostVisible
+                        && !spec.swipeCollapseNativeBarMayHide()) {
                     // Reels 里点进二级页原生栏藏掉：Dock 跟原生全藏，
                     // 上滑收圆状态保留，返回 Reels 恢复圆或展开。
                     fullHideDock(h);
                     restoreNavOnly(h);
                     logTabCollapse(h, "hidden",
-                            "Reels二级页 Dock跟原生全藏");
+                            "收圆格二级页 Dock跟原生全藏");
                 } else if (h.tabSwipeCollapsed) {
                     // 收圆前把原生栏再藏一遍：只收 Dock 不藏原生栏，
                     // 宿主写回的 alpha/高度就会让原生图标跑出来。
                     hideNativeBar(h);
                     collapseDock(h);
                     logTabCollapse(h, "collapsed",
-                            "Reels上滑 Dock收成圆");
+                            "收圆格上滑 Dock收成圆");
                 } else {
                     expandDock(h);
                     logTabCollapse(h,
                             h.tabCollapseManualExpanded
                                     ? "manual-expanded" : "expanded",
-                            "Reels" + h.tabCollapseReason + " Dock展开");
+                            "收圆格" + h.tabCollapseReason + " Dock展开");
                 }
                 return;
             }
@@ -2909,14 +2942,17 @@ public final class UnifiedDock {
             h.tabCollapseManualExpanded = false;
             h.tabCollapseReason = "刚进入";
             if (wasOnTab) {
-                // 离开 Reels：原生栏在就展开恢复，藏着就跟原生全藏。
-                if (h.hostVisible) {
+                // 离开收圆格：原生栏在就展开恢复，藏着就跟原生
+                // 全藏；原生栏在视频页本身会藏的家（拼多多）
+                // 藏着离开也展开，免得回首页 Dock 没了。
+                if (h.hostVisible
+                        || spec.swipeCollapseNativeBarMayHide()) {
                     expandDock(h);
-                    logTabCollapse(h, "expanded", "离开Reels Dock恢复展开");
+                    logTabCollapse(h, "expanded", "离开收圆格 Dock恢复展开");
                 } else {
                     fullHideDock(h);
                     restoreNavOnly(h);
-                    logTabCollapse(h, "hidden", "离开Reels Dock跟原生全藏");
+                    logTabCollapse(h, "hidden", "离开收圆格 Dock跟原生全藏");
                 }
                 return;
             }
@@ -2924,6 +2960,21 @@ public final class UnifiedDock {
         if (h.hostVisible) {
             expandDock(h);
             logVisibilityState(h, "显示", surface);
+        } else if (spec != null && spec.keepDockUnderOverlay()) {
+            // 真层级：Dock 留在内容支展开，聊天/侧边层盖在
+            // 上面，不全藏不还原导航栏，返回不慢一拍。
+            h.collapsed = false;
+            h.layer.setFeedCollapsed(false);
+            showDock(h);
+            applyGeometry(h);
+            String sig = "underOverlay/" + h.selected;
+            if (!sig.equals(h.visibilityStateLogged)) {
+                h.visibilityStateLogged = sig;
+                Glass.log(spec.label()
+                        + ":真层级 Dock留在下面不藏 原生栏=藏 选中格="
+                        + h.selected + " 挂载父层="
+                        + viewName(h.dockParent));
+            }
         } else if (canCollapse(h)) {
             // 原生栏藏掉且在收圆格：Dock 收成左下角圆（动画在渲染层）。
             collapseDock(h);
@@ -5255,13 +5306,29 @@ public final class UnifiedDock {
                         (ViewGroup.MarginLayoutParams) h.shield.getLayoutParams();
                 int shTop = Math.max(0, top - gap);
                 int shHeight = Math.min(overlayH - shTop, pill + gap * 2);
+                boolean byTranslation = spec != null
+                        && spec.shieldByTranslation();
+                int wantMargin = byTranslation ? 0 : shTop;
                 if (lp.width != overlayW || lp.height != shHeight
-                        || lp.topMargin != shTop || lp.leftMargin != 0) {
+                        || lp.topMargin != wantMargin || lp.leftMargin != 0) {
                     lp.width = overlayW;
                     lp.height = shHeight;
-                    lp.topMargin = shTop;
+                    lp.topMargin = wantMargin;
                     lp.leftMargin = 0;
                     h.shield.setLayoutParams(lp);
+                }
+                if (byTranslation) {
+                    // 父层不认上边距时挡板布局顶在 0，平移补到
+                    // Dock 带；按实际布局顶重算，重复调用同值。
+                    float wantTy = shTop - h.shield.getTop();
+                    if (h.shield.getTranslationY() != wantTy) {
+                        h.shield.setTranslationY(wantTy);
+                        Glass.log(spec.label() + ":挡板平移定位 父层="
+                                + viewName(h.dockParent) + " 布局顶="
+                                + h.shield.getTop() + " 平移=" + (int) wantTy
+                                + " 挡板带=" + shTop + ".."
+                                + (shTop + shHeight));
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -5428,7 +5495,12 @@ public final class UnifiedDock {
                 || v.getVisibility() != View.VISIBLE) return;
         Rect own = new Rect(clip);
         if (!own.intersect(0, 0, v.getWidth(), v.getHeight())) return;
-        if (!(v instanceof ViewGroup)) {
+        if (!(v instanceof ViewGroup) || isSamplingLeaf(v)) {
+            // WebView/TextureView/SurfaceView 本体绘制才是内容
+            // （拼多多领券 Meco WebView 是 ViewGroup，旧路拆子层
+            // 逐层画、本体从没被调用就是没采样，LiquidTab 实证
+            // 走已提交硬件层）；整层 draw，硬件层在硬件画布上
+            // 采已提交层不重放子层绘制。
             try { v.draw(canvas); } catch (Throwable ignored) {}
             return;
         }
@@ -5486,6 +5558,14 @@ public final class UnifiedDock {
         } finally {
             canvas.restoreToCount(save);
         }
+    }
+
+    /** 采样叶子层：本体绘制即内容，不许拆子层递归。 */
+    private static boolean isSamplingLeaf(View v) {
+        if (v instanceof android.webkit.WebView
+                || v instanceof android.view.TextureView
+                || v instanceof android.view.SurfaceView) return true;
+        return "meco.webkit.WebView".equals(v.getClass().getName());
     }
 
     private static void paintHost(Holder h, Canvas canvas) {

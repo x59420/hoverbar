@@ -11,6 +11,8 @@ public final class PddEntry {
     public static void install(String pkg, ClassLoader cl) {
         // 本家导航栏守卫先装（首页上滑深色写回拦截，只拼多多）。
         PddBaseColor.installNavGuard();
+        // 多多视频滑动方向旁观（上滑收圆/下滑展开，只拼多多）。
+        PddVideoSwipe.install();
         UnifiedDock.install(pkg, cl, PddSpec.INSTANCE);
     }
 

@@ -70,6 +70,12 @@ public final class XhsSpec implements UnifiedDock.Spec {
     @Override public boolean followBarAncestors() { return true; }
     @Override public int mountVerifyFrames() { return 300; }
     @Override public boolean retryMountAfterFail() { return true; }
+    // 顶栏按钮没反应（山口 2026-12-31 0.2.218）：真层级挂载
+    // 整屏覆盖层压顶栏，Dock 外按下穿透放行菜单/搜索。
+    @Override public boolean passTouchOutsideDock() { return true; }
+    // 挡板父层不认上边距落在顶栏（2027-01-01 0.2.219 顶栏
+    // 按钮还是没反应）：挡板改平移定位到 Dock 带。
+    @Override public boolean shieldByTranslation() { return true; }
     // 导航栏底色偶尔蹦（2026-12-31 主屏导航行两侧 #19191f）：
     // 切格/滑动过渡原生栏短暂隐藏那几帧，共用层压色和写回拦截
     // 都不生效，宿主写回的导航栏色停在画面上。开了 Dock 活着

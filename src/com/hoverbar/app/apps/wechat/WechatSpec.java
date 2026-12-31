@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.view.View;
 import android.view.ViewGroup;
 
+import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
 /**
@@ -23,6 +24,78 @@ public final class WechatSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 进聊天真层级（山口 2027-01-01，同 QQ 方式）：Dock
+    // 在下面被聊天层盖住，不隐藏又出现、返回不慢一拍。
+    // Dock 挂 decor 顶层整条压同窗口后位层。改挂原生栏
+    // 所在内容支：祖先链里抽屉容器（DrawerLayout/
+    // SlidingPaneLayout）的子支，或有后位兄弟层的最高
+    // 整屏支，后位层自然盖 Dock、未盖部分照常在。聊天
+    // 本身是独立 Activity（官方包 8.0.81 清单
+    // ChattingUI），其窗口本就盖主窗口；同窗口藏栏时
+    // 靠 keepDockUnderOverlay 不全藏。认不到退 decor，
+    // 日志记祖先链坐实挂在哪支。
+    @Override public ViewGroup dockParent(View bar, ViewGroup decor) {
+        StringBuilder chain = new StringBuilder();
+        View child = bar;
+        View cur = bar;
+        ViewGroup best = null;
+        while (cur.getParent() instanceof View) {
+            View parent = (View) cur.getParent();
+            chain.append(parent.getClass().getSimpleName()).append('>');
+            if (hasSuper(parent, "DrawerLayout")
+                    || hasSuper(parent, "SlidingPaneLayout")) {
+                Glass.log("微信:真层级(聊天) 抽屉容器="
+                        + parent.getClass().getName()
+                        + " 内容支=" + child.getClass().getName()
+                        + " 链=" + chain);
+                return child instanceof ViewGroup
+                        ? (ViewGroup) child : null;
+            }
+            if (parent instanceof ViewGroup
+                    && child instanceof ViewGroup
+                    && fullScreen(child, decor)
+                    && hasLaterSibling((ViewGroup) parent, child)) {
+                best = (ViewGroup) child;
+            }
+            if (parent == decor) break;
+            child = parent;
+            cur = parent;
+        }
+        Glass.log("微信:真层级(聊天) 内容支="
+                + (best == null ? "没认到退decor"
+                        : best.getClass().getName())
+                + " 链=" + chain);
+        return best;
+    }
+    private static boolean fullScreen(View v, ViewGroup decor) {
+        int dw = decor.getWidth(), dh = decor.getHeight();
+        if (dw <= 0 || dh <= 0) return true;
+        return v.getWidth() >= dw * 0.9f
+                && v.getHeight() >= dh * 0.7f;
+    }
+    private static boolean hasLaterSibling(ViewGroup parent,
+                                           View child) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            if (parent.getChildAt(i) == child) {
+                return i < parent.getChildCount() - 1;
+            }
+        }
+        return false;
+    }
+    private static boolean hasSuper(View v, String name) {
+        Class<?> c = v.getClass();
+        while (c != null) {
+            if (c.getSimpleName().contains(name)) return true;
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+    // 内容支父层可能不认挡板上边距（小红书同坑实证），
+    // 挡板改平移落 Dock 带，免挡板落顶部吃顶栏点按。
+    @Override public boolean shieldByTranslation() { return true; }
+    // 原生栏藏时不全藏 Dock、不还原导航栏色，Dock 一直
+    // 展开留在下面被聊天/后位层盖，返回不用重新出现。
+    @Override public boolean keepDockUnderOverlay() { return true; }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动微信）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         WechatBaseColor.onSelectedChanged(bar, decor, selected);

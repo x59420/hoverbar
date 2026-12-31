@@ -35,10 +35,37 @@ public final class PddSpec implements UnifiedDock.Spec {
             int index, int count, View cell) {
         return PddIcons.lineIcon(index, cell);
     }
-    // 中间领券格条带采样：只画 Dock 条带相交层+降 33ms，
-    // 玻璃跟滚动不冻结（山口 2026-12-31 否冻结不协调）。
+    // 选中图每轮重问：多多视频页整栏换皮肤（选中图/文字色
+    // 都不是红色，山口 2027-01-01 真机），皮肤来去实心缓存
+    // 要跟着换，拖动露的选中一套同源。
+    @Override public boolean dynamicFillIcon(int index) {
+        return true;
+    }
+    // 文字两态色照原生实测：皮肤页选中色不是红，写死红或
+    // 跟图标主色都会错；读原生格标签当前色，选中/拖动同口径。
+    @Override public int[] labelColors(View bar,
+            java.util.List<View> cells, int selected) {
+        return PddIcons.labelColors(cells, selected);
+    }
+    // 领券格+多多视频格条带采样：只画 Dock 条带相交层+降
+    // 33ms，玻璃跟滚动不冻结（山口 2026-12-31 否冻结不协调；
+    // 2027-01-01 领券又没采样、多多视频也改方式：采样源走
+    // LiquidTab 硬件层直采，见 PddSampling）。
     @Override public boolean stripSamplingOnTab(int selected) {
-        return selected == 2;
+        return selected == 1 || selected == 2;
+    }
+    // 多多视频收圆总规则（山口 2027-01-01）：切到展开不收圆，
+    // 上滑收圆、下滑展开、点圆展开、停留 30 秒自动收。方向
+    // 信号本家 PddVideoSwipe 旁观喂入；原生栏在视频页本身会
+    // 藏且下滑不回来，判定不要求原生栏显示。
+    @Override public boolean swipeDirectionCollapseTab() {
+        return true;
+    }
+    @Override public boolean swipeCollapseNativeBarMayHide() {
+        return true;
+    }
+    @Override public long scrollSurfaceAutoCollapseMs() {
+        return 30_000L;
     }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
@@ -53,8 +80,10 @@ public final class PddSpec implements UnifiedDock.Spec {
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动拼多多）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         PddBaseColor.onSelectedChanged(bar, decor, selected);
+        PddSampling.onSelectedChanged(decor, selected);
     }
     @Override public void onTeardown(View bar) {
+        PddSampling.onTeardown();
         PddBaseColor.onTeardown(bar);
     }
     @Override public String category() { return "购物"; }

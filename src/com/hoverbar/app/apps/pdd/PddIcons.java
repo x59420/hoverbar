@@ -6,7 +6,9 @@ import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
@@ -72,6 +74,22 @@ public final class PddIcons {
     private static final long[] LINE_HIT_MS = new long[8];
     private static final long[] LINE_MISS_MS = new long[8];
     private static final String[] LINE_LAST_SIG = new String[8];
+    // 皮肤模式（2027-01-01 山口真机：多多视频选中态原生不是
+    // 红色，拖动也要改）。官方包 8.37.0 PddTabView 实证：
+    // 当前格 group 有选中皮肤时整栏换皮肤——图标走
+    // HomeDataManager.getSelectedModeImageUrl(当前组,格组)
+    // 的皮肤图（选中未选中同图，靠文字色分），文字色走
+    // SkinConfig color_selected/color。旧路只取 image_selected
+    // 红图+文字跟图标主色，视频页选中和拖动露的都是红。
+    // 缓存按皮肤模式分开，皮肤来去不拿旧模式的图。
+    private static final boolean[] HIT_SKIN = new boolean[8];
+    private static final boolean[] LINE_HIT_SKIN = new boolean[8];
+    private static final boolean[] MISS_SKIN = new boolean[8];
+    private static final boolean[] LINE_MISS_SKIN = new boolean[8];
+    private static volatile boolean skinMode;
+    private static volatile int skinCurrentGroup = Integer.MIN_VALUE;
+    private static volatile long skinCheckMs;
+    private static String lastLabelColorSig;
 
     public static Bitmap fillIcon(int index, View cell) {
         return fetch(index, cell, true);
@@ -92,14 +110,20 @@ public final class PddIcons {
         Bitmap[] hitCache = fill ? HIT_CACHE : LINE_HIT_CACHE;
         long[] hitMs = fill ? HIT_MS : LINE_HIT_MS;
         long[] missMs = fill ? MISS_MS : LINE_MISS_MS;
+        boolean[] hitSkin = fill ? HIT_SKIN : LINE_HIT_SKIN;
+        boolean[] missSkin = fill ? MISS_SKIN : LINE_MISS_SKIN;
+        boolean skin = skinModeFor(cell, index);
         long nowMs = android.os.SystemClock.uptimeMillis();
         if (index >= 0 && index < hitCache.length) {
             Bitmap cached = hitCache[index];
             if (cached != null && !cached.isRecycled()
+                    && hitSkin[index] == skin
                     && nowMs - hitMs[index] < 3000L) {
                 return cached;
             }
-            if (nowMs - missMs[index] < 2000L && missMs[index] != 0L) {
+            if (missSkin[index] == skin
+                    && nowMs - missMs[index] < 2000L
+                    && missMs[index] != 0L) {
                 return null;
             }
         }
@@ -111,22 +135,40 @@ public final class PddIcons {
                 return null;
             }
             Object tab = tabAt(bar, index);
-            // bizSetImage 平时是未选中皮肤图，只在选中字段全空
-            // 时才试，免得选中图没载入时拿未选中图冒充实心占
-            // 缓存（宿主选中模式下才用它当选中图）。
-            List<String> fields = new ArrayList<>();
-            for (String field : fill ? SELECTED_FIELDS : LINE_FIELDS) {
-                String v = stringField(tab, field);
-                if (v != null && !v.trim().isEmpty()) fields.add(field);
+            // 候选 {字段名, URL}：皮肤模式照宿主 a(tab,selected)
+            // 口径整栏走皮肤图（bizSetImage 非空时宿主拿它顶
+            // 皮肤图），选中未选中同图；皮肤图取不到不退红图
+            // 冒充，如实 miss 等宿主载入后下轮再问。非皮肤照旧。
+            List<String[]> candidates = new ArrayList<>();
+            String skinUrl = skin ? selectedModeUrl(bar, tab) : null;
+            if (skin && skinUrl != null && !skinUrl.trim().isEmpty()) {
+                candidates.add(new String[]{"皮肤图", skinUrl.trim()});
+            } else if (!skin) {
+                // bizSetImage 平时是未选中皮肤图，只在选中字段
+                // 全空时才试，免得选中图没载入时拿未选中图
+                // 冒充实心占缓存。
+                List<String> fields = new ArrayList<>();
+                for (String field
+                        : fill ? SELECTED_FIELDS : LINE_FIELDS) {
+                    String v = stringField(tab, field);
+                    if (v != null && !v.trim().isEmpty()) {
+                        fields.add(field);
+                    }
+                }
+                if (fill) {
+                    if (fields.isEmpty()) fields.add("bizSetImage");
+                    fields.add("gif_image_selected");
+                }
+                for (String field : fields) {
+                    String v = stringField(tab, field);
+                    if (v != null && !v.trim().isEmpty()) {
+                        candidates.add(new String[]{field, v.trim()});
+                    }
+                }
             }
-            if (fill) {
-                if (fields.isEmpty()) fields.add("bizSetImage");
-                fields.add("gif_image_selected");
-            }
-            for (String field : fields) {
-                String url = stringField(tab, field);
-                if (url == null || url.trim().isEmpty()) continue;
-                url = url.trim();
+            for (String[] candidate : candidates) {
+                String field = candidate[0];
+                String url = candidate[1];
                 String mapped = hostMapUrl(bar, url);
                 List<String> keys = keysOf(url, mapped);
                 Hit hit = fromCaches(bar, keys, url);
@@ -134,7 +176,10 @@ public final class PddIcons {
                 if (hit == null) hit = fromLocal(bar, url);
                 if (hit != null && hit.bitmap != null
                         && !hit.bitmap.isRecycled()) {
-                    logSig(index, fill, "格" + index + (fill ? " 实心直取" : " 线框直取") + " 字段=" + field
+                    logSig(index, fill, "格" + index + (fill ? " 实心直取" : " 线框直取")
+                            + " 皮肤=" + (skin ? "开(当前组="
+                                    + skinCurrentGroup + ")" : "关")
+                            + " 字段=" + field
                             + " url尾=" + tail(url)
                             + " 映射尾=" + (mapped == null
                                     ? "无" : tail(mapped))
@@ -144,6 +189,7 @@ public final class PddIcons {
                             + hit.bitmap.getHeight());
                     if (index >= 0 && index < hitCache.length) {
                         hitCache[index] = hit.bitmap;
+                        hitSkin[index] = skin;
                         hitMs[index] = android.os.SystemClock.uptimeMillis();
                         missMs[index] = 0L;
                     }
@@ -154,10 +200,14 @@ public final class PddIcons {
                         .append("->").append(mapped == null
                                 ? "无映射" : tail(mapped));
             }
-            logSig(index, fill, "格" + index + (fill ? " 选中图" : " 未选中图") + "未载入缓存 试过=["
-                    + tried + "] 缓存条目=" + cacheSizes(bar));
+            logSig(index, fill, "格" + index + (fill ? " 选中图" : " 未选中图")
+                    + "未载入缓存 皮肤=" + (skin ? "开(当前组="
+                            + skinCurrentGroup + ")" : "关")
+                    + " 试过=[" + tried + "] 缓存条目="
+                    + cacheSizes(bar));
             if (index >= 0 && index < missMs.length) {
                 missMs[index] = android.os.SystemClock.uptimeMillis();
+                missSkin[index] = skin;
             }
             return null;
         } catch (Throwable t) {
@@ -165,6 +215,147 @@ public final class PddIcons {
                     + " 试过=[" + tried + "]");
             return null;
         }
+    }
+
+    /**
+     * 当前是否整栏皮肤模式：照宿主口径，当前选中格 group 有
+     * 选中皮肤（HomeDataManager.getSelectedTabSkinByGroup 非
+     * 空）就是皮肤模式。400ms 内复用判定，免得每轮刷新十次
+     * 反射；认不到选中格/类/方法如实退非皮肤（旧口径）。
+     */
+    private static boolean skinModeFor(View cell, int index) {
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (skinCheckMs != 0L && nowMs - skinCheckMs < 400L) {
+            return skinMode;
+        }
+        skinCheckMs = nowMs;
+        try {
+            View bar = findBar(cell, index);
+            if (bar == null) {
+                skinMode = false;
+                return false;
+            }
+            int selected = selectedIndexOf(bar);
+            Object tab = selected >= 0 ? tabAt(bar, selected) : null;
+            Integer group = tab == null ? null : intField(tab, "group");
+            if (group == null) {
+                skinMode = false;
+                return false;
+            }
+            skinCurrentGroup = group;
+            Class<?> mgr = Class.forName(
+                    "com.xunmeng.pinduoduo.ui_home_activity"
+                            + ".widget.tab.HomeDataManager",
+                    false, bar.getContext().getClassLoader());
+            Method m = mgr.getMethod("getSelectedTabSkinByGroup",
+                    int.class);
+            skinMode = m.invoke(null, group) != null;
+        } catch (Throwable t) {
+            skinMode = false;
+        }
+        return skinMode;
+    }
+
+    /** 皮肤图 URL：照宿主 a(tab,selected)，bizSetImage 顶皮肤图。 */
+    private static String selectedModeUrl(View bar, Object tab) {
+        try {
+            Integer group = intField(tab, "group");
+            if (group == null) return null;
+            Class<?> mgr = Class.forName(
+                    "com.xunmeng.pinduoduo.ui_home_activity"
+                            + ".widget.tab.HomeDataManager",
+                    false, bar.getContext().getClassLoader());
+            Method m = mgr.getMethod("getSelectedModeImageUrl",
+                    int.class, int.class);
+            Object v = m.invoke(null, skinCurrentGroup, group);
+            String url = v instanceof String ? (String) v : null;
+            if (url != null && !url.trim().isEmpty()) {
+                String biz = stringField(tab, "bizSetImage");
+                if (biz != null && !biz.trim().isEmpty()) {
+                    return biz;
+                }
+                return url;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 原生栏当前选中格：格子或格内标签 isSelected。 */
+    private static int selectedIndexOf(View bar) {
+        if (!(bar instanceof ViewGroup)) return -1;
+        ViewGroup group = (ViewGroup) bar;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.isSelected()) return i;
+            TextView label = labelView(child, 0);
+            if (label != null && label.isSelected()) return i;
+        }
+        return -1;
+    }
+
+    private static Integer intField(Object o, String name) {
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) return null;
+            f.setAccessible(true);
+            Object v = f.get(o);
+            return v instanceof Number
+                    ? ((Number) v).intValue() : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 文字两态色照原生实测 {选中, 未选中}：读原生格标签
+     * TextView 当前色。皮肤页选中色不是红（多多视频），
+     * 普通页红/灰，选中静止和拖动露的文字同走这一对。
+     * 读不到返回 null 不推（退回图标主色旧口径）。
+     */
+    public static int[] labelColors(List<View> cells, int selected) {
+        if (cells == null || selected < 0
+                || selected >= cells.size()) return null;
+        TextView selView = labelView(cells.get(selected), 0);
+        TextView unselView = null;
+        for (int i = 0; i < cells.size(); i++) {
+            if (i == selected) continue;
+            unselView = labelView(cells.get(i), 0);
+            if (unselView != null) break;
+        }
+        if (selView == null || unselView == null) return null;
+        int sel = selView.getCurrentTextColor();
+        int unsel = unselView.getCurrentTextColor();
+        String sig = selected + "/" + sel + "/" + unsel;
+        if (!sig.equals(lastLabelColorSig)) {
+            lastLabelColorSig = sig;
+            Glass.log("拼多多:原生文字色 选中格=" + selected
+                    + " 选中色=" + String.format("0x%08X", sel)
+                    + " 未选中色=" + String.format("0x%08X", unsel));
+        }
+        return new int[]{sel, unsel};
+    }
+
+    /** 格内标签 TextView：非数字、两字以上的文字层。 */
+    private static TextView labelView(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof TextView) {
+            CharSequence text = ((TextView) v).getText();
+            if (text != null && text.length() >= 2
+                    && !Character.isDigit(text.charAt(0))) {
+                return (TextView) v;
+            }
+            return null;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TextView found = labelView(group.getChildAt(i),
+                        depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private static final class Hit {

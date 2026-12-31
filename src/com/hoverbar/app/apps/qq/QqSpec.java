@@ -7,6 +7,7 @@ import android.widget.TextView;
 
 import java.util.List;
 
+import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
 /**
@@ -26,6 +27,74 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
+    // 真层级（山口 2027-01-01）：右滑/点头像侧边新一层
+    // 界面要盖住 Dock、未盖部分照常在。Dock 挂 decor
+    // 顶层整条压侧边层。改挂原生栏所在内容支：祖先链里
+    // 抽屉容器（DrawerLayout/SlidingPaneLayout）的子支，
+    // 或有后位兄弟层（侧边层）的最高整屏支，侧边滑动
+    // 自然盖 Dock。认不到退 decor，日志记祖先链坐实。
+    @Override public ViewGroup dockParent(View bar, ViewGroup decor) {
+        StringBuilder chain = new StringBuilder();
+        View child = bar;
+        View cur = bar;
+        ViewGroup best = null;
+        while (cur.getParent() instanceof View) {
+            View parent = (View) cur.getParent();
+            chain.append(parent.getClass().getSimpleName()).append('>');
+            if (hasSuper(parent, "DrawerLayout")
+                    || hasSuper(parent, "SlidingPaneLayout")) {
+                Glass.log("QQ:真层级(侧边/聊天) 抽屉容器="
+                        + parent.getClass().getName()
+                        + " 内容支=" + child.getClass().getName()
+                        + " 链=" + chain);
+                return child instanceof ViewGroup
+                        ? (ViewGroup) child : null;
+            }
+            if (parent instanceof ViewGroup
+                    && child instanceof ViewGroup
+                    && fullScreen(child, decor)
+                    && hasLaterSibling((ViewGroup) parent, child)) {
+                best = (ViewGroup) child;
+            }
+            if (parent == decor) break;
+            child = parent;
+            cur = parent;
+        }
+        Glass.log("QQ:真层级(侧边/聊天) 内容支="
+                + (best == null ? "没认到退decor"
+                        : best.getClass().getName())
+                + " 链=" + chain);
+        return best;
+    }
+    private static boolean fullScreen(View v, ViewGroup decor) {
+        int dw = decor.getWidth(), dh = decor.getHeight();
+        if (dw <= 0 || dh <= 0) return true;
+        return v.getWidth() >= dw * 0.9f
+                && v.getHeight() >= dh * 0.7f;
+    }
+    private static boolean hasLaterSibling(ViewGroup parent,
+                                           View child) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            if (parent.getChildAt(i) == child) {
+                return i < parent.getChildCount() - 1;
+            }
+        }
+        return false;
+    }
+    private static boolean hasSuper(View v, String name) {
+        Class<?> c = v.getClass();
+        while (c != null) {
+            if (c.getSimpleName().contains(name)) return true;
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+    // 内容支父层可能不认挡板上边距（小红书同坑实证），
+    // 挡板改平移落 Dock 带，免挡板落顶部吃顶栏点按。
+    @Override public boolean shieldByTranslation() { return true; }
+    // 进聊天同侧边真层级（山口 2027-01-01）：Dock 在下面
+    // 被聊天层盖，不隐藏又出现，返回不慢一拍。
+    @Override public boolean keepDockUnderOverlay() { return true; }
     // 两态图直取 TabDragAnimationView 图标层本身
     // （QqIcons）：宿主 setPressChanged 代码切 ENTER/BACK
     // 播 xxx.json/xxx_back.json，翻 selected 不换图，通用
@@ -51,6 +120,15 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 中间帧不进实心缓存，拖动胶囊用落定末帧不被带变。
     @Override public Bitmap animIcon(int index, View cell) {
         return QqIcons.animIcon(index, cell);
+    }
+    // 实心每轮重问本家：刚打开 Lottie 没加载完时本家直取
+    // 失败，通用选中捕获的小图会进实心缓存占住，之后共用
+    // 层不再问本家，消息格选中/拖动一直是那张小图（山口
+    // 2027-01-01 06:39 真机）。开 dynamicFillIcon 只 QQ，
+    // 本家图一抓到就替换通用小图；本家有自己缓存，命中
+    // 直接返回不反复翻状态。
+    @Override public boolean dynamicFillIcon(int index) {
+        return true;
     }
     // 显示框回标准 24dp：图标层实测是整格 100x54dp、
     // 字形墨迹在上半，旧 29dp 框+层中心裁方图标偏上、

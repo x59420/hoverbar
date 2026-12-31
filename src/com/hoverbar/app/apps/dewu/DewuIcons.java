@@ -92,7 +92,6 @@ public final class DewuIcons {
     private static final float SOLID_MIN_INK = 0.28f;
 
     private static final class Entry {
-        String key;
         Bitmap fill;
         int drawableId;
         // 快路认层：缓存命中只查这一层还显不显、图换没换，
@@ -112,6 +111,9 @@ public final class DewuIcons {
     private static final Map<Integer, Integer> FAIL_DRAWABLE =
             new HashMap<>();
     private static final Map<Integer, Long> FAIL_AT = new HashMap<>();
+    // 线框/实心两槽共享同一可见图的比对结果，不比两遍。
+    private static java.lang.ref.WeakReference<Drawable> lastMatchDr;
+    private static Match lastMatch;
     /** 本地四图比对栅格缓存（126x96），按资源 id。 */
     private static final Map<Integer, Bitmap> LOCAL_MATCH =
             new HashMap<>();
@@ -154,15 +156,18 @@ public final class DewuIcons {
         StringBuilder layers = new StringBuilder();
         for (ImageView iv : images) {
             String id = idName(iv);
-            if (layers.length() > 0) layers.append(';');
-            layers.append(iv.getClass().getSimpleName()).append('#')
-                    .append(id).append(' ').append(iv.getWidth())
-                    .append('x').append(iv.getHeight())
-                    .append(" vis=").append(iv.getVisibility())
-                    .append(" alpha=").append(iv.getAlpha())
-                    .append(" drawable=").append(iv.getDrawable() == null
-                            ? "无" : iv.getDrawable().getClass()
-                                    .getSimpleName());
+            if (Glass.verbose()) {
+                if (layers.length() > 0) layers.append(';');
+                layers.append(iv.getClass().getSimpleName()).append('#')
+                        .append(id).append(' ').append(iv.getWidth())
+                        .append('x').append(iv.getHeight())
+                        .append(" vis=").append(iv.getVisibility())
+                        .append(" alpha=").append(iv.getAlpha())
+                        .append(" drawable=")
+                        .append(iv.getDrawable() == null ? "无"
+                                : iv.getDrawable().getClass()
+                                        .getSimpleName());
+            }
             if (id == null || !id.contains("_dynamic")) continue;
             boolean shown = iv.getVisibility() == View.VISIBLE
                     && iv.getAlpha() > 0.05f;
@@ -213,30 +218,25 @@ public final class DewuIcons {
                     layers.toString(), visible, hidden);
         }
         float visibleInk = inkRatio(visibleBmp);
-        Match match = matchLocal(cell, visibleBmp);
-        String hiddenDiag = hiddenDiag(cell, hidden);
+        Match match;
+        synchronized (CACHE) {
+            match = lastMatchDr != null
+                    && lastMatchDr.get() == visible.getDrawable()
+                    ? lastMatch : null;
+        }
+        if (match == null) {
+            match = matchLocal(cell, visibleBmp);
+            synchronized (CACHE) {
+                lastMatchDr = new java.lang.ref.WeakReference<>(
+                        visible.getDrawable());
+                lastMatch = match;
+            }
+        }
         if (match != null && match.diff <= MATCH_MAX_DIFF) {
             int selId = wantSelected
                     ? (dark ? match.tab.selDark : match.tab.selLight)
                     : (dark ? match.tab.unselDark
                             : match.tab.unselLight);
-            String key = idName(cell) + "|" + idName(visible) + "|"
-                    + match.tab.name + "|" + stateName
-                    + "|" + (dark ? "深" : "浅")
-                    + "|" + selId;
-            synchronized (CACHE) {
-                java.util.List<Entry> list = CACHE.get(slot);
-                if (list != null) {
-                    for (Entry e : list) {
-                        if (key.equals(e.key) && e.fill != null) {
-                            e.drawableId = drawableId;
-                            e.visible = new java.lang.ref
-                                    .WeakReference<>(visible);
-                            return e.fill;
-                        }
-                    }
-                }
-            }
             Bitmap fill = localFill(cell, selId);
             if (fill == null || !hasInk(fill)) {
                 return fail(slot,
@@ -250,7 +250,6 @@ public final class DewuIcons {
             }
             synchronized (CACHE) {
                 Entry e = new Entry();
-                e.key = key;
                 e.fill = fill;
                 e.drawableId = drawableId;
                 e.visible = new java.lang.ref.WeakReference<>(visible);
@@ -262,7 +261,7 @@ public final class DewuIcons {
                 list.add(0, e);
                 while (list.size() > 4) list.remove(list.size() - 1);
             }
-            Glass.logOnce("dewu-state-" + slot + "-" + key,
+            Glass.logOnce("dewu-state-" + slot + "-" + selId,
                     "得物:" + stateName + "直取 格" + index
                             + " 来源=官方包本地" + stateName + "图（"
                             + match.tab.name
@@ -277,7 +276,6 @@ public final class DewuIcons {
                             + " " + stateName + "墨迹框=" + inkBox(fill)
                             + " 取图=" + fill.getWidth() + "x"
                             + fill.getHeight()
-                            + " 隐藏层=" + hiddenDiag
                             + " 格内图层=[" + layers + "]");
             return fill;
         }
@@ -285,8 +283,21 @@ public final class DewuIcons {
                 : visibleInk < SOLID_MIN_INK) {
             // 本地四图对不上但可见层已是所要状态：活动动态图，
             // 可见层本身就是原生该态图，直接取它。
-            Bitmap fill = drawViewScaled(visible);
+            Bitmap fill = scaleTo(visibleBmp, MATCH_W * 2, MATCH_H * 2);
             if (fill != null && hasInk(fill)) {
+                synchronized (CACHE) {
+                    Entry e = new Entry();
+                    e.fill = fill;
+                    e.drawableId = drawableId;
+                    e.visible = new java.lang.ref.WeakReference<>(visible);
+                    java.util.List<Entry> list = CACHE.get(slot);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        CACHE.put(slot, list);
+                    }
+                    list.add(0, e);
+                    while (list.size() > 4) list.remove(list.size() - 1);
+                }
                 Glass.logOnce("dewu-state-visible-" + slot + "-"
                                 + System.identityHashCode(
                                         visible.getDrawable()),
@@ -298,7 +309,6 @@ public final class DewuIcons {
                                 + " 可见墨迹框=" + inkBox(visibleBmp)
                                 + " 墨迹=" + pct(visibleInk)
                                 + " 本地最佳比对=" + matchDiag(match)
-                                + " 隐藏层=" + hiddenDiag
                                 + " 格内图层=[" + layers + "]");
                 return fill;
             }
@@ -310,8 +320,7 @@ public final class DewuIcons {
                         + "）且本地四图没对上（最佳比对="
                         + matchDiag(match)
                         + "），活动动态未选中图或宿主更新 id 漂移，"
-                        + stateName + "学不到不冒充，隐藏层="
-                        + hiddenDiag,
+                        + stateName + "学不到不冒充",
                 layers.toString(), visible, hidden);
     }
 
@@ -353,20 +362,6 @@ public final class DewuIcons {
                         + " 差异=" + pct(match.diff);
     }
 
-    /** 隐藏层诊断：它对上本地哪一态，证明它是另一主题同态。 */
-    private static String hiddenDiag(View cell, ImageView hidden) {
-        if (hidden == null) return "无";
-        Bitmap bmp = layerBitmap(hidden);
-        if (bmp == null || !hasInk(bmp)) {
-            return layerName(hidden) + " 图为空";
-        }
-        Match match = matchLocal(cell, bmp);
-        return layerName(hidden) + " 墨迹框=" + inkBox(bmp)
-                + " 墨迹=" + pct(inkRatio(bmp))
-                + " 对上本地" + matchDiag(match)
-                + "（另一主题同态，不是选中态）";
-    }
-
     private static Bitmap fail(int index, String why,
                                String layers, ImageView visible,
                                ImageView hidden) {
@@ -401,11 +396,9 @@ public final class DewuIcons {
         return null;
     }
 
-    /** 图标层当前图栅格：只画 drawable 本体。旧版空了走
-     * drawViewScaled 强制显形画视图，对底栏后代
-     * setVisibility 会被共用层钩子认成角标变化、自激一轮
-     * 全量 refresh，纯诊断拖性能；图为空就是没加载完，
-     * 如实记空不画视图。 */
+    /** 图标层当前图栅格：只画 drawable 本体，不强制显形
+     * 画视图（setVisibility 会被共用层钩子认成角标变化、
+     * 自激一轮全量 refresh）；图为空如实记空。 */
     private static Bitmap layerBitmap(ImageView iv) {
         Drawable dr = iv.getDrawable();
         if (dr == null) return null;
@@ -558,47 +551,31 @@ public final class DewuIcons {
         try {
             Bitmap bmp = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
-            android.graphics.Rect old =
-                    new android.graphics.Rect(dr.getBounds());
-            dr.setBounds(0, 0, w, h);
-            dr.draw(new Canvas(bmp));
-            dr.setBounds(old);
+            // 不改活 drawable 的 bounds（setBounds 会 invalidate
+            // 宿主图标层，取图一次闪一次）：复制一份再画，
+            // 复制不了就按原 bounds 缩放绘制，不碰原图。
+            Drawable copy = null;
+            try {
+                if (dr.getConstantState() != null) {
+                    copy = dr.getConstantState().newDrawable();
+                }
+            } catch (Throwable ignored) {}
+            if (copy != null) {
+                copy.setBounds(0, 0, w, h);
+                copy.draw(new Canvas(bmp));
+            } else {
+                android.graphics.Rect b = dr.getBounds();
+                Canvas canvas = new Canvas(bmp);
+                if (b.width() > 0 && b.height() > 0) {
+                    canvas.scale(w / (float) b.width(),
+                            h / (float) b.height());
+                    canvas.translate(-b.left, -b.top);
+                }
+                dr.draw(canvas);
+            }
             return bmp;
         } catch (Throwable t) {
             return null;
-        }
-    }
-
-    /** 视图强制显形画一遍再原样恢复，长边缩到 60dp 像素。 */
-    private static Bitmap drawViewScaled(ImageView iv) {
-        int w = iv.getWidth();
-        int h = iv.getHeight();
-        if (w <= 0 || h <= 0) return null;
-        int oldVis = iv.getVisibility();
-        float oldAlpha = iv.getAlpha();
-        try {
-            iv.setVisibility(View.VISIBLE);
-            iv.setAlpha(1f);
-            Bitmap full = Bitmap.createBitmap(w, h,
-                    Bitmap.Config.ARGB_8888);
-            iv.draw(new Canvas(full));
-            float density = iv.getResources()
-                    .getDisplayMetrics().density;
-            int px = Math.round(60f * density);
-            if (Math.max(w, h) == px) return full;
-            float scale = px / (float) Math.max(w, h);
-            Bitmap scaled = Bitmap.createScaledBitmap(full,
-                    Math.max(1, Math.round(w * scale)),
-                    Math.max(1, Math.round(h * scale)), true);
-            if (scaled != full) full.recycle();
-            return scaled;
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            try {
-                iv.setVisibility(oldVis);
-                iv.setAlpha(oldAlpha);
-            } catch (Throwable ignored) {}
         }
     }
 
@@ -619,6 +596,8 @@ public final class DewuIcons {
         int h = Math.min(a.getHeight(), b.getHeight());
         int total = 0;
         int diff = 0;
+        int budget = (int) (((w + 1) / 2) * ((h + 1) / 2)
+                * MATCH_MAX_DIFF);
         for (int y = 0; y < h; y += 2) {
             for (int x = 0; x < w; x += 2) {
                 total++;
@@ -630,7 +609,7 @@ public final class DewuIcons {
                         || Math.abs(((pa >> 8) & 0xff)
                                 - ((pb >> 8) & 0xff)) > 32
                         || Math.abs((pa & 0xff) - (pb & 0xff)) > 32) {
-                    diff++;
+                    if (++diff > budget) return 1f;
                 }
             }
         }
