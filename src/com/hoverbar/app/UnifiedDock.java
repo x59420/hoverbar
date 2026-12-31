@@ -268,6 +268,23 @@ public final class UnifiedDock {
          * 玻璃深浅，Dock 几何/拖动/采样口径全家统一不变。
          */
         default int dockAppearance() { return 0; }
+        /**
+         * 本家挂载验真帧数（小红书 2026-12-31 主屏冷启动：开屏
+         * 广告时段原生栏已 attach、Dock 已挂进内容树，但格子/
+         * 图标/几何还没落定，90 帧验真窗在广告还没退时就过期，
+         * 拆除恢复原生栏，之后首页/市集/消息一直原生栏、Dock
+         * 不见，直到切到我页原生栏重挂才出现）。默认 90 帧，
+         * 其它家不变；本家加大只延长本家验真窗。
+         */
+        default int mountVerifyFrames() { return 90; }
+        /**
+         * 本家挂载验真失败后有界重试重挂（同上小红书冷启动：
+         * 验真失败拆除后原生栏还 attach 着，没人再触发 transform，
+         * 一次失败整段会话没 Dock）。开了的家失败恢复原生栏后
+         * 隔 800ms 重挂、最多 10 次，栏 detach/已挂上就停，
+         * 每次失败原因和重试次数记日志。默认关，其它家不变。
+         */
+        default boolean retryMountAfterFail() { return false; }
         default String category() { return "工具"; }
         default String shortName() { return "?"; }
         default String desc() { return ""; }
@@ -293,6 +310,9 @@ public final class UnifiedDock {
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final java.util.Map<View, Holder> HOLDERS =
             Collections.synchronizedMap(new WeakHashMap<View, Holder>());
+    /** 本家挂载重试次数（retryMountAfterFail 的家，拆除后跨 Holder 记账）。 */
+    private static final java.util.Map<View, Integer> MOUNT_ATTEMPTS =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     /** 本家滑动收圆界面信号 View（判据在 Spec，如 YouTube Shorts 根层）：只认界面，不直接收圆。 */
     private static final Set<View> SCROLL_SURFACE_SIGNALS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -358,6 +378,10 @@ public final class UnifiedDock {
         boolean baseReported;
         boolean baseRetried;
         int mountChecks;
+        // 本家挂载重试记账（retryMountAfterFail 的家）：第几次重挂、
+        // 原生栏藏着时验真链等了几轮（防链死掉/无限轮询）。
+        int mountAttempt;
+        int mountHiddenWaits;
         // 底色/导航栏记账（拆时原样还）
         final java.util.Map<View, Drawable> clearedBg = new WeakHashMap<>();
         final java.util.Map<View, Integer> zeroedHeight = new WeakHashMap<>();
@@ -1049,6 +1073,8 @@ public final class UnifiedDock {
         // 重挂新 Holder：切格去重缓存从零开始，首帧复查不许被
         // 上一任 Holder 的格号/时间戳挡住。
         resetSelectedNotify(h);
+        Integer attempt = MOUNT_ATTEMPTS.get(bar);
+        h.mountAttempt = attempt == null ? 0 : attempt;
         h.bar = bar;
         h.act = act;
         h.decor = (ViewGroup) decorView;
@@ -5430,6 +5456,12 @@ public final class UnifiedDock {
             String fail = mountFailReason(h);
             if (fail == null) {
                 h.verified = true;
+                MOUNT_ATTEMPTS.remove(h.bar);
+                if (h.mountAttempt > 0) {
+                    Glass.log(spec.label() + ":统一Dock重试第"
+                            + h.mountAttempt + "次挂上（冷启动验真"
+                            + "失败后重挂成功）");
+                }
                 Glass.log(spec.label() + ":统一Dock已挂上 锚点="
                         + spec.anchorClass()
                         + (spec.anchorId() == null ? "" : "#" + spec.anchorId())
@@ -5449,12 +5481,95 @@ public final class UnifiedDock {
                 return;
             }
             h.mountFailReason = fail;
-            if (!h.hostVisible) { h.mountChecks = 0; return; }
-            if (++h.mountChecks < 90) { verifyMount(h); return; }
-            Glass.warn(spec.label() + ":统一Dock挂载失败，原因=" + fail + "，已恢复原生栏");
+            if (!h.hostVisible) {
+                h.mountChecks = 0;
+                // 本家重试的家：原生栏藏着（开屏广告/祖先藏栏）时
+                // 验真链不许死掉——旧版直接 return，栏靠祖先显隐
+                // 回来时没人重启验真，Dock 整段不见。隔 500ms
+                // 再验，最多等 120 轮（约 60 秒）停，栏回来时
+                // expandDock 也会重启验真。其它家照旧直接停。
+                if (spec != null && spec.retryMountAfterFail()
+                        && ++h.mountHiddenWaits <= 120) {
+                    h.layer.view().postDelayed(() -> {
+                        if (h.live && h.layer != null && !h.verified) {
+                            h.hostVisible = measuredHostVisible(h.bar);
+                            verifyMount(h);
+                        }
+                    }, 500L);
+                }
+                return;
+            }
+            h.mountHiddenWaits = 0;
+            int verifyFrames = spec != null
+                    ? Math.max(1, spec.mountVerifyFrames()) : 90;
+            if (++h.mountChecks < verifyFrames) {
+                verifyMount(h); return;
+            }
+            Glass.warn(spec.label() + ":统一Dock挂载失败，原因=" + fail
+                    + "，已恢复原生栏"
+                    + (h.mountAttempt > 0
+                            ? "（重试第" + h.mountAttempt + "次）" : ""));
             Evidence.fail("替换", 0L, "unified-dock", spec.label() + " " + fail);
+            View bar = h.bar;
+            int attempt = h.mountAttempt;
             teardown(h, true);
+            scheduleMountRetry(bar, attempt, fail);
         });
+    }
+
+    /**
+     * 本家挂载失败后有界重试（retryMountAfterFail 的家，小红书
+     * 冷启动开屏广告时段验真过期拆除、原生栏还 attach 着没人
+     * 重挂，首页/市集/消息整段原生栏）。拆除恢复原生栏后隔
+     * 800ms 重挂，最多 10 次；栏已 detach、已挂上、认不出栏
+     * 就停并清记账。栏藏着时不耗次数、隔 800ms 再看，最多
+     * 等 75 轮（约 60 秒）。每次重试记警告带上次失败原因，
+     * 下一轮日志能判卡在哪一步。其它家默认关，行为不变。
+     */
+    private static void scheduleMountRetry(View bar, int attempt,
+            String fail) {
+        if (spec == null || !spec.retryMountAfterFail() || bar == null) {
+            return;
+        }
+        if (attempt >= 10) {
+            MOUNT_ATTEMPTS.remove(bar);
+            Glass.warn(spec.label() + ":统一Dock重试10次仍没挂上，"
+                    + "停重试保留原生栏，最后原因=" + fail);
+            return;
+        }
+        MOUNT_ATTEMPTS.put(bar, attempt + 1);
+        Glass.warn(spec.label() + ":统一Dock挂载失败后重试第"
+                + (attempt + 1) + "次，800ms后重挂，上次原因=" + fail);
+        scheduleMountRetryWait(bar, attempt + 1, 0);
+    }
+
+    private static void scheduleMountRetryWait(View bar, int attempt,
+            int hiddenWaits) {
+        bar.postDelayed(() -> {
+            if (spec == null || !spec.retryMountAfterFail()) return;
+            if (!bar.isAttachedToWindow() || HOLDERS.get(bar) != null
+                    || !isBar(bar)) {
+                MOUNT_ATTEMPTS.remove(bar);
+                return;
+            }
+            if (!bar.isShown()) {
+                if (hiddenWaits < 75) {
+                    scheduleMountRetryWait(bar, attempt, hiddenWaits + 1);
+                } else {
+                    MOUNT_ATTEMPTS.remove(bar);
+                    Glass.warn(spec.label() + ":统一Dock重试等原生栏"
+                            + "显示超时，停重试保留原生栏");
+                }
+                return;
+            }
+            try {
+                transform(bar);
+            } catch (Throwable t) {
+                Glass.warn(spec.label() + ":统一Dock重试第" + attempt
+                        + "次重挂抛异常，保留原生栏 " + t);
+                MOUNT_ATTEMPTS.remove(bar);
+            }
+        }, 800L);
     }
 
     /** null = 验真通过；否则是失败原因（给日志看的人话）。 */

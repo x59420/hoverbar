@@ -59,6 +59,17 @@ public final class XhsSpec implements UnifiedDock.Spec {
     }
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动小红书）。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 冷启动开屏广告时段 Dock 不见（2026-12-31 主屏 0.2.216
+    // 自测：首页/市集/消息原生栏露着 Dock 不见，我页 Dock
+    // 出现，回首页 Dock 在；无广告冷启动 4 秒 Dock 正常挂上
+    // 实测）。广告时段原生栏/祖先显隐和格子几何还没落定，
+    // 90 帧验真窗过期拆除恢复原生栏后没人重挂。只小红书：
+    // 显隐连父层一起跟（祖先藏/显也同步 Dock 和重启验真）、
+    // 验真窗加到 300 帧、验真失败后有界重试重挂（共用层
+    // 默认钩子，其它家不变）。
+    @Override public boolean followBarAncestors() { return true; }
+    @Override public int mountVerifyFrames() { return 300; }
+    @Override public boolean retryMountAfterFail() { return true; }
     // 导航栏底色偶尔蹦（2026-12-31 主屏导航行两侧 #19191f）：
     // 切格/滑动过渡原生栏短暂隐藏那几帧，共用层压色和写回拦截
     // 都不生效，宿主写回的导航栏色停在画面上。开了 Dock 活着

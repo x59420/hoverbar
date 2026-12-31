@@ -1,3 +1,11 @@
+## 0.2.217（2026-12-31 山口批准发下一版自己安装主屏自测小红书，真机自测待发版后）小红书冷启动开屏广告后 Dock 不见原生栏露着
+
+- 证据：0.2.216 主屏自测 workspace/your_files/hb216-check/xhs-bottom.jpg 及 xhs-*.png——冷启动开屏广告（向上滑动解锁）上滑退掉后首页/市集/消息原生栏露着 Dock 不见，我页 Dock 出现，回首页 Dock 在。只改小红书分类 XhsSpec.java+共用层必要嵌套分支 UnifiedDock.java（Spec 默认钩子 mountVerifyFrames/retryMountAfterFail，其它家默认 90 帧/不重试行为不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。没打开陌陌/微信/先锋/电信。
+- 主屏复测（电脑中转 adb 192.168.11.104:34325，独立 adb 服务端口 5038 防其它任务 adb 杀服务掉线）：无开屏广告冷启动 4 秒首页 Dock 正常挂上（证据 hb216-check/xhs-retest-cold4-bottom.jpg，层级里 Dock 五格标签在、日志原生栏 alpha=0/IsoOverlay 1280x2772 在内容树，hb216-check/xhs-retest-log.txt）；复测中途主屏锁屏（指纹锁），广告路径逐格没能复完，如实记，未装机验改后。
+- 原因（实证+代码推断分开）：实证是广告路径才坏、无广告冷启动好；代码上原生栏露着+Dock 不见只有挂载验真失败拆除恢复原生栏这一条路（hideNativeBar 已压 alpha=0 且 alpha 写回被拦，Dock 活着时原生栏露不出来），而验真窗只有 90 帧、失败拆除后原生栏还 attach 着没人再触发重挂，要等切到我页原生栏重挂才出现，与画面时序对上。验真具体卡哪项（格子/图标/几何/父层）那轮没抓日志、未坐实，不冒充；本批重试日志每次记失败原因，下一轮能坐实。
+- 改法只小红书：XhsSpec 开 followBarAncestors（显隐连父层跟，祖先藏/显也同步 Dock 并重启验真）、mountVerifyFrames 90→300 帧、retryMountAfterFail（验真失败恢复原生栏后隔 800ms 有界重试重挂最多 10 次，栏 detach/已挂上/认不出栏停，栏藏着不耗次数等显示最多约 60 秒）；共用层只加两个 Spec 默认钩子和重试分支，藏栏时验真链隔 500ms 再验不断链（只重试的家，其它家照旧）。菜单真层级/底色/图标/采样一字不动。
+- 验证：桩编译（jdk21+android.jar+Glass/DockPrefs/DockLayer/IsoDock/FallbackDock/Hooks/BgWriteHook/Reload/Evidence 桩，UnifiedDock+小红书四文件）通过、git diff --check（两文件）通过。本地不能完整编译，CI 才是完整构建。改后没装机，真机未验，不画勾；批准发版后验小红书冷启动（有开屏广告时上滑退掉、等久一点）首页 Dock 在不在、逐格市集/消息/我/回首页 Dock 都在不在、菜单开合层级照不照旧，日志「统一Dock挂载失败，原因=…/重试第N次/重试第N次挂上」能坐实卡哪项和重试有没有跑。
+
 ## 0.2.216（2026-12-31 山口批准发版自己来弄，真机自测待发版后）联通/小红书/贴吧/陌陌四家
 
 - 山口批准（2026-12-31 05:10）：现在发版，你自己来弄。版本 0.2.216 / versionCode 416，叠在 0.2.215 之上直推 main。
