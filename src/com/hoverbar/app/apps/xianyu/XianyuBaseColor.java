@@ -94,6 +94,11 @@ public final class XianyuBaseColor {
         // preDraw,只在窗口真绘制时跑、只读比对、差值才写;
         // 原生栏藏着(二级页)直接放行,不碰宿主导航栏。
         android.view.ViewTreeObserver.OnPreDrawListener guard;
+        // 消息页是 Flutter 页:静止时 decor 不重绘,preDraw 守卫
+        // 不跑,Flutter 写回的导航栏色停在画面上(0.2.218 山口
+        // 消息界面导航栏底色还在)。帧回调每 vsync 跑,不靠重绘。
+        android.view.Choreographer.FrameCallback frameGuard;
+        boolean frameGuardRunning;
         View guardDecor;
         android.view.Window guardWindow;
         int guardFrames;
@@ -183,7 +188,8 @@ public final class XianyuBaseColor {
         // decor 换过/观察者死了(窗口重建)旧守卫挂在死树上不再跑,
         // 白底写回没人压;每次切格验活,死了重挂。
         if (st.guard != null && st.guardDecor == decor
-                && decor.getViewTreeObserver().isAlive()) return;
+                && decor.getViewTreeObserver().isAlive()
+                && st.frameGuardRunning) return;
         removeGuard(st);
         st.guardDecor = decor;
         st.guardWindow = windowOf(decor);
@@ -195,11 +201,29 @@ public final class XianyuBaseColor {
             decor.getViewTreeObserver().addOnPreDrawListener(st.guard);
         } catch (Throwable ignored) {
             st.guard = null;
-            st.guardDecor = null;
         }
+        st.frameGuard = frameTimeNanos -> {
+            if (!st.frameGuardRunning || STATES.get(bar) != st) return;
+            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            if (st.frameGuardRunning && STATES.get(bar) == st) {
+                android.view.Choreographer.getInstance()
+                        .postFrameCallback(st.frameGuard);
+            }
+        };
+        st.frameGuardRunning = true;
+        android.view.Choreographer.getInstance()
+                .postFrameCallback(st.frameGuard);
     }
 
     private static void removeGuard(State st) {
+        st.frameGuardRunning = false;
+        if (st.frameGuard != null) {
+            try {
+                android.view.Choreographer.getInstance()
+                        .removeFrameCallback(st.frameGuard);
+            } catch (Throwable ignored) {}
+            st.frameGuard = null;
+        }
         if (st.guard != null && st.guardDecor != null) {
             try {
                 st.guardDecor.getViewTreeObserver()
@@ -220,26 +244,24 @@ public final class XianyuBaseColor {
      */
     private static void guardTick(View bar, ViewGroup decor, State st) {
         if (STATES.get(bar) != st || !bar.isAttachedToWindow()) return;
-        // 门控认外壳不认原生栏本身:过渡时原生栏短暂藏着但外壳
-        // 还显示、Dock 还在,旧版按栏可见放行,宿主这几帧写回的
-        // 白色导航栏色停在画面上(首页/同城/消息)。外壳藏着才是
-        // 二级页,放行不碰;外壳没认到时才退回看原生栏。
-        if (st.shell != null) {
-            if (!st.shell.isShown()) return;
-        } else if (bar.getVisibility() != View.VISIBLE) {
-            return;
-        }
+        // 外壳/图层只在主界面显示时清(二级页原生栏要原样);
+        // 导航栏色不走这道门:过渡外壳短暂藏着那几帧宿主写回
+        // 白色、旧版整守卫放行,色停到外壳回来才压,就是同城
+        // 慢一拍;闲鱼已开 keepNavTransparentWhenBarHidden,
+        // 二级页导航透明是已接受代价,导航压色常驻不门控。
+        boolean mainShown = st.shell != null ? st.shell.isShown()
+                : bar.getVisibility() == View.VISIBLE;
         StringBuilder fix = null;
-        if (st.shell != null && st.shell.getAlpha() > 0.01f) {
+        if (mainShown && st.shell != null && st.shell.getAlpha() > 0.01f) {
             fix = appendFix(fix, "外壳alpha=" + st.shell.getAlpha());
             st.shell.setAlpha(0f);
         }
-        if (st.bgImage != null && !imageCleared(st.bgImage)) {
+        if (mainShown && st.bgImage != null && !imageCleared(st.bgImage)) {
             fix = appendFix(fix, "indicator_bg图回来");
             clearImage(st.bgImage, st);
         }
         for (ImageView shadow : st.shadows) {
-            if (!imageCleared(shadow)) {
+            if (mainShown && !imageCleared(shadow)) {
                 fix = appendFix(fix, "阴影层图回来");
                 clearImage(shadow, st);
             }
@@ -289,7 +311,7 @@ public final class XianyuBaseColor {
                         + " 路=" + route);
             }
         }
-        if (++st.guardFrames >= 180) {
+        if (mainShown && ++st.guardFrames >= 180) {
             st.guardFrames = 0;
             apply(bar, decor, st.pendingSelected, st, 1);
             if (st.released > 0) {
@@ -301,7 +323,8 @@ public final class XianyuBaseColor {
             if (st.guardCorrections == 1
                     || st.guardCorrections % 20 == 0) {
                 Glass.log("闲鱼:底色守卫纠正第" + st.guardCorrections
-                        + "次 格=" + st.pendingSelected + " " + fix);
+                        + "次 格=" + st.pendingSelected
+                        + " 主界面显示=" + mainShown + " " + fix);
             }
         }
     }
@@ -562,11 +585,11 @@ public final class XianyuBaseColor {
         for (ImageView shadow : st.shadows) {
             if (!imageCleared(shadow)) clearImage(shadow, st);
         }
-        // 消息页 Flutter 随时把导航栏色写回来(SystemChrome),
-        // 复查期内每帧压回透明;已透明时只是读色比对不写窗口。
-        if (selected == 3) {
-            UnifiedDock.reapplyTransparentNavExternal(bar);
-        }
+        // 宿主切格异步写回导航栏色:旧版只有消息格廉价帧压、
+        // 其它格只在全量帧(60/45/30/15/1)压,两全量帧之间
+        // 写回的白色停最多15帧,就是同城慢一拍。全格廉价帧
+        // 都压,已透明时只是读色比对不写窗口。
+        UnifiedDock.reapplyTransparentNavExternal(bar);
         boolean full = left == 60 || left == 45 || left == 30
                 || left == 15 || left == 1
                 || (selected == 3 && left % 60 == 0);

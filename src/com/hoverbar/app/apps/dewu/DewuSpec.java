@@ -26,6 +26,17 @@ public final class DewuSpec implements UnifiedDock.Spec {
     // 得物切格动画把原生栏 alpha 写回 1.0（2026-12-27 日志格1/2/3
     // 背景已清但 alpha=1.0，原生图标露在 Dock 后面）：开 alpha 拦截。
     @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // 栏藏着时宿主写回导航栏黑底也要拦（黑底没去除一环）；
+    // 代价同窗口二级页导航栏也透明，真机验二级页底边。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
+    // 条带采样全格：整树采样每 16ms 把宿主树重画一遍，
+    // 得物动态图层/主题层绘制带失效，Dock 周围一直闪；
+    // 只画 Dock 条带相交层、33ms 重录，玻璃跟滚动不冻。
+    @Override public boolean stripSamplingOnTab(int selected) {
+        return true;
+    }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 得物两态是线框/实心两张不同图（官方包 6.7.0 实测

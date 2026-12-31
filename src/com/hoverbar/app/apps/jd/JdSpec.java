@@ -75,6 +75,11 @@ public final class JdSpec implements UnifiedDock.Spec {
     // 字形填满显示框，框定 20dp（旧 24dp 框里带边取图墨迹
     // 只剩约 10dp，山口 2026-12-27 真机：图标太小了）。
     @Override public float iconDisplayDp() { return 20f; }
+    // 首页翻列表变回顶部箭头/回顶变回首页的 Lottie 过程
+    // 比点格动画长，42 帧（120Hz 约 0.35 秒）跟不完；
+    // 京东跟随窗放宽到 240 帧，落定连续 12 帧不变照旧
+    // 早停，不白跑。只京东，其它家默认不变。
+    @Override public int animFollowFrames() { return 240; }
     // 悬浮岛藏匿（JdIsland）：挂载后和每次选中变化复查，
     // 宿主切 tab 会把选中胶囊重新显示。京东不去底色，这只
     // 藏原生悬浮底栏本身（认栏的一部分），不动内容/高度。
@@ -94,26 +99,48 @@ public final class JdSpec implements UnifiedDock.Spec {
     @Override public int accent() { return 0xFFFF0F23; }
     /**
      * 格1「逛」标签兜底（2026-12-27 日志：选中格3/4/0 时格1
-     * 原生文字读成空、标签变(无)，其余时刻读到「逛」）。
-     * 格内真有文字时返回 null 用原生读法，只有读空才补实测名。
+     * 原生文字读成空、标签变(无)，其余时刻读到「逛」；
+     * 2026-12-31 山口真机：逛 tab 文字有时候会消失）。
+     * 旧兜底 hasText 不查可见性：宿主把格1标签层藏起来时
+     * 文字还在层里，旧判据见字就返回 null 不补；共用读法
+     * 只认可见文字（effectivelyVisible），读成空，Dock 逛格
+     * 文字就没了。格内角标纯数字文字同理会让旧判据误判
+     * 有字。改法只京东：兜底判据和共用读法同口径——
+     * 祖先链全可见、非纯数字的文字层才算原生标签读得到，
+     * 返回 null 用原生读法；藏了/空了/只剩角标数字才补
+     * 实测名「逛」。限深 6 和共用 collect 同口径。
      */
     @Override public String cellLabel(int index, View cell) {
         if (index != 1 || cell == null) return null;
-        return hasText(cell, 0) ? null : "逛";
+        return hasVisibleLabel(cell, 0) ? null : "逛";
     }
-    private static boolean hasText(View v, int depth) {
-        if (v == null || depth > 4) return false;
+    private static boolean hasVisibleLabel(View v, int depth) {
+        if (v == null || depth > 6
+                || v.getVisibility() != View.VISIBLE) return false;
         if (v instanceof TextView) {
             CharSequence t = ((TextView) v).getText();
-            if (t != null && t.toString().trim().length() > 0) return true;
+            if (t != null) {
+                String s = t.toString().trim();
+                if (s.length() > 0 && !isBadgeNumber(s)) return true;
+            }
         }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                if (hasText(g.getChildAt(i), depth + 1)) return true;
+                if (hasVisibleLabel(g.getChildAt(i), depth + 1)) {
+                    return true;
+                }
             }
         }
         return false;
+    }
+    private static boolean isBadgeNumber(String s) {
+        String t = s.replace("+", "").trim();
+        if (t.length() == 0) return false;
+        for (int i = 0; i < t.length(); i++) {
+            if (!Character.isDigit(t.charAt(i))) return false;
+        }
+        return true;
     }
     // 京东只留：认栏替换（本规格）、角标（取原生格子）、京东逛
     // 收起（collapseOnHide）、两态图标直取（JdIcons）、悬浮岛

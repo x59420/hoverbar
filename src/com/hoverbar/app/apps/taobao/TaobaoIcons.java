@@ -84,9 +84,95 @@ public final class TaobaoIcons {
         return capture(index, cell, false);
     }
 
-    /** 选中实心图：直画 mSelectedDrawable 字形带。 */
+    /** 选中实心图：直画 mSelectedDrawable 字形带。首页前景
+     * 装扮/动态图生效时原生选中画面就是前景层，旧路排除
+     * 前景只取 mSelectedDrawable，选中图标和原生对不上
+     * （山口 2026-12-31 真机：淘宝首页选中态图标弄错）；
+     * 前景可见时选中图取前景当前帧。 */
     public static Bitmap selectedIcon(int index, View cell) {
+        if (index == 0) {
+            Bitmap fg = foregroundFrame(cell);
+            if (fg != null) return fg;
+        }
         return capture(index, cell, true);
+    }
+
+    /** 首页动态帧：翻列表首页图标会变成另一个图标且有动画
+     * 过程（山口 2026-12-31 真机），逐帧取原生格当前画面
+     * （前景层优先，否则 mIconView 当前帧），不走两态缓存，
+     * 动画中间帧当帧进 Dock。 */
+    public static Bitmap liveFrame(int index, View cell) {
+        if (index != 0 || cell == null) return selectedIcon(index, cell);
+        Bitmap fg = foregroundFrame(cell);
+        if (fg != null) return fg;
+        try {
+            View iconView = fieldView(cell, "mIconView");
+            if (iconView == null || iconView.getWidth() <= 0) {
+                return capture(index, cell, true);
+            }
+            float density = cell.getResources().getDisplayMetrics().density;
+            Bitmap shot = drawGlyphBand(iconView, null, true, density, null);
+            return shot != null && hasInk(shot) ? shot
+                    : capture(index, cell, true);
+        } catch (Throwable t) {
+            return capture(index, cell, true);
+        }
+    }
+
+    /** 前景层当前帧画进 30dp 字形画布；前景不可见返回 null。 */
+    private static Bitmap foregroundFrame(View cell) {
+        try {
+            View fg = fieldView(cell, "mIconForegroundView");
+            if (fg == null || fg.getVisibility() != View.VISIBLE
+                    || fg.getWidth() <= 0 || fg.getHeight() <= 0) {
+                return null;
+            }
+            float density = cell.getResources().getDisplayMetrics().density;
+            int side = Math.max(1, Math.round(CANVAS_DP * density));
+            Bitmap bmp = Bitmap.createBitmap(side, side,
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            float scale = Math.min((float) side / fg.getWidth(),
+                    (float) side / fg.getHeight());
+            canvas.translate((side - fg.getWidth() * scale) / 2f,
+                    (side - fg.getHeight() * scale) / 2f);
+            canvas.scale(scale, scale);
+            fg.draw(canvas);
+            if (!hasInk(bmp)) { bmp.recycle(); return null; }
+            Glass.logOnce("taobao-home-foreground",
+                    "淘宝:首页选中图取前景层当前帧 前景="
+                            + fg.getWidth() + "x" + fg.getHeight()
+                            + "px，翻列表动态图逐帧跟随");
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 宿主换图入口通知：找到原生栏祖先通知 Dock 逐帧跟随格0。 */
+    public static void onHomeIconChanged(View cell, String why) {
+        if (cell == null) return;
+        Glass.log("淘宝:首页换图入口=" + why + "，当帧逐帧跟随格0");
+        View bar = null;
+        View cur = cell;
+        for (int i = 0; i < 8 && cur != null; i++) {
+            if (cur.getClass().getName().endsWith(".TBFragmentTabHost")) {
+                bar = cur; break;
+            }
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        final View targetBar = bar;
+        cell.post(() -> {
+            if (targetBar != null) {
+                com.hoverbar.app.UnifiedDock
+                        .selectedChangedExternal(targetBar, 0);
+            } else {
+                Glass.warnOnce("taobao-home-hook-no-bar",
+                        "淘宝:首页换图没认到 TBFragmentTabHost 祖先，"
+                                + "逐帧跟随没启动");
+            }
+        });
     }
 
     private static Bitmap capture(int index, View cell,

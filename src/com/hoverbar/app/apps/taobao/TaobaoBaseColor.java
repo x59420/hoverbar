@@ -29,7 +29,10 @@ import java.util.WeakHashMap;
 public final class TaobaoBaseColor {
     private TaobaoBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder();
-        final Map<View,int[]> paveSaved=new WeakHashMap<View,int[]>(); }
+        final Map<View,int[]> paveSaved=new WeakHashMap<View,int[]>();
+        int selected; ViewGroup decor; android.view.ViewTreeObserver.OnPreDrawListener guard;
+        android.view.Choreographer.FrameCallback frameGuard; boolean frameGuardRunning;
+        int guardFrames; int guardCorrections; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -38,11 +41,13 @@ public final class TaobaoBaseColor {
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear(); st.names.setLength(0);
+        st.selected = selected; st.decor = decor;
+        installGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) { st.generation++; restorePave(st); }
+        if (st != null) { st.generation++; removeGuard(st); restorePave(st); }
     }
     // 铺底记账还原：边距/内边距/clip 原值，拆除和进视频格时还回去。
     private static void restorePave(State st) {
@@ -71,6 +76,85 @@ public final class TaobaoBaseColor {
             } catch (Throwable ignored) {}
         }
         st.paveSaved.clear();
+    }
+
+    // 常驻守卫（山口 2026-12-31：消息/我的白色底色、首页/购物车
+    // 黑色底色）：旧路切格后只复查 60 帧，淘宝各页异步建页/
+    // 滚动时按页写回导航栏色（消息/我的白、首页/购物车黑），
+    // 窗过期后没人压，色带停在 Dock 后面；内容晚建时铺底也
+    // 没人补。守卫 preDraw+帧回调常驻：每帧只读比对导航栏色
+    // 差值才压（绘制前纠正不上屏），每 180 帧补一次全量
+    // apply 认晚建内容铺底。原生栏藏着（二级页）图层/铺底
+    // 不碰，导航透明是 keepNavTransparentWhenBarHidden 代价。
+    private static void installGuard(View bar, ViewGroup decor, State st) {
+        if (st.guard != null && st.decor == decor
+                && decor.getViewTreeObserver().isAlive()
+                && st.frameGuardRunning) return;
+        removeGuard(st);
+        st.guard = () -> {
+            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            return true;
+        };
+        try { decor.getViewTreeObserver().addOnPreDrawListener(st.guard); }
+        catch (Throwable ignored) { st.guard = null; }
+        st.frameGuard = frameTimeNanos -> {
+            if (!st.frameGuardRunning || STATES.get(bar) != st) return;
+            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            if (st.frameGuardRunning && STATES.get(bar) == st) {
+                android.view.Choreographer.getInstance()
+                        .postFrameCallback(st.frameGuard);
+            }
+        };
+        st.frameGuardRunning = true;
+        android.view.Choreographer.getInstance()
+                .postFrameCallback(st.frameGuard);
+    }
+    private static void removeGuard(State st) {
+        st.frameGuardRunning = false;
+        if (st.frameGuard != null) {
+            try { android.view.Choreographer.getInstance()
+                    .removeFrameCallback(st.frameGuard); }
+            catch (Throwable ignored) {}
+            st.frameGuard = null;
+        }
+        if (st.guard != null && st.decor != null) {
+            try { st.decor.getViewTreeObserver()
+                    .removeOnPreDrawListener(st.guard); }
+            catch (Throwable ignored) {}
+        }
+        st.guard = null;
+    }
+    private static android.view.Window windowOf(View v) {
+        android.content.Context c = v == null ? null : v.getContext();
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                return ((android.app.Activity) c).getWindow();
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+    private static void guardTick(View bar, ViewGroup decor, State st) {
+        if (STATES.get(bar) != st || !bar.isAttachedToWindow()) return;
+        android.view.Window w = windowOf(decor);
+        int before = w == null ? 0 : w.getNavigationBarColor();
+        int after = UnifiedDock.reapplyTransparentNavExternal(bar);
+        boolean mainShown = bar.getVisibility() == View.VISIBLE
+                && bar.isShown();
+        if ((before >>> 24) != 0 && (after >>> 24) == 0) {
+            st.guardCorrections++;
+            if (st.guardCorrections == 1
+                    || st.guardCorrections % 20 == 0) {
+                Glass.log("淘宝:底色守卫纠正第" + st.guardCorrections
+                        + "次 格=" + st.selected
+                        + " 导航栏色清前0x" + Integer.toHexString(before)
+                        + "→清后透明 主界面显示=" + mainShown);
+            }
+        }
+        if (mainShown && ++st.guardFrames % 180 == 0) {
+            try { apply(bar, decor, st.selected, st, 0); }
+            catch (Throwable ignored) {}
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -326,7 +410,7 @@ public final class TaobaoBaseColor {
         scroll.getLocationInWindow(sloc);
         int scrollBottom = sloc[1] + scroll.getHeight();
         // 滚动层底离内容底太远（不是贴底那层）不铺，免误伤。
-        if (contentBottom - scrollBottom > barH(bar)) {
+        if (contentBottom - scrollBottom > barH(bar) * 2) {
             st.note = "铺底=滚动层底" + scrollBottom + "离内容底"
                     + contentBottom + "太远不铺";
             return;
@@ -423,7 +507,7 @@ public final class TaobaoBaseColor {
 
     private static View largestScroll(View v, int decorW,
                                       int decorH, int depth) {
-        if (depth > 8 || v.getVisibility() != View.VISIBLE) {
+        if (depth > 16 || v.getVisibility() != View.VISIBLE) {
             return null;
         }
         View best = null;
@@ -432,9 +516,10 @@ public final class TaobaoBaseColor {
                 || cn.contains("NestedScrollView")
                 || cn.contains("ScrollView")
                 || cn.contains("ListView")
-                || cn.contains("GridView"))
+                || cn.contains("GridView")
+                || cn.contains("WebView"))
                 && v.getWidth() >= decorW * 0.8f
-                && v.getHeight() >= decorH * 0.25f) {
+                && v.getHeight() >= decorH * 0.15f) {
             best = v;
         }
         if (v instanceof ViewGroup) {

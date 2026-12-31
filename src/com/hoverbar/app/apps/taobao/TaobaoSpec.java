@@ -22,6 +22,12 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public String anchorClass() { return "com.taobao.tao.navigation.TBFragmentTabHost"; }
     @Override public String anchorId() { return "tabhost"; }
     @Override public boolean pressTransparentBase() { return true; }
+    // 各页按页写导航栏色（消息/我的白、首页/购物车黑），栏
+    // 过渡藏着那几帧写回也要改透明，免色带停 Dock 后面；
+    // 代价同窗口二级页导航栏也透明，真机验二级页底边。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     // 两态直取每格 mIconView 的 mSelectedDrawable/
     // mUnSelectedDrawable（TaobaoIcons，只淘宝）：官方包
     // 10.70.30 拆 NavigationTabIndicatorView 实证每格真
@@ -55,8 +61,14 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     // 就是框型跳变。动画帧不进实心缓存，落定图不被
     // 轻帧带变（中间帧不进缓存全家统一）。
     @Override public Bitmap animIcon(int index, View cell) {
-        return TaobaoIcons.selectedIcon(index, cell);
+        return TaobaoIcons.liveFrame(index, cell);
     }
+    // 首页翻列表图标会变成另一个图标且有动画：选中图每轮
+    // 重问（前景/动态图来去跟上），跟随窗拉长盖住动画。
+    @Override public boolean dynamicFillIcon(int index) {
+        return index == 0;
+    }
+    @Override public int animFollowFrames() { return 240; }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 图标文字位置不对（山口 2026-12-28 00:17 真机）：

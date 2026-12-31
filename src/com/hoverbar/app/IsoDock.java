@@ -77,6 +77,8 @@ public final class IsoDock implements DockLayer {
     private final Method setSelectedLabelColorMethod;
     private final Method setUnselectedLabelColorMethod;
     private final Method setFeedCollapsedMethod;
+    private final Method setPassTouchOutsideDockMethod;
+    private final Method setSamplingIntervalMsMethod;
     private final Method setOnDraggingChangedMethod;
     private final Method isBrokenMethod;
     private final Method hasDrawnMethod;
@@ -102,6 +104,10 @@ public final class IsoDock implements DockLayer {
         this.setSelectedLabelColorMethod = iso.getMethod("setSelectedLabelColor", int.class);
         this.setUnselectedLabelColorMethod = iso.getMethod("setUnselectedLabelColor", int.class);
         this.setFeedCollapsedMethod = iso.getMethod("setFeedCollapsed", boolean.class);
+        this.setPassTouchOutsideDockMethod =
+                iso.getMethod("setPassTouchOutsideDock", boolean.class);
+        this.setSamplingIntervalMsMethod =
+                iso.getMethod("setSamplingIntervalMs", int.class);
         this.setOnDraggingChangedMethod = iso.getMethod("setOnDraggingChanged", Consumer.class);
         this.isBrokenMethod = iso.getMethod("isBroken");
         this.hasDrawnMethod = iso.getMethod("hasDrawn");
@@ -349,6 +355,16 @@ public final class IsoDock implements DockLayer {
     @Override
     public void setFeedCollapsed(boolean collapsed) {
         invoke(setFeedCollapsedMethod, "setFeedCollapsed", collapsed);
+    }
+
+    @Override
+    public void setPassTouchOutsideDock(boolean pass) {
+        invoke(setPassTouchOutsideDockMethod, "setPassTouchOutsideDock", pass);
+    }
+
+    @Override
+    public void setSamplingIntervalMs(int ms) {
+        invoke(setSamplingIntervalMsMethod, "setSamplingIntervalMs", ms);
     }
 
     @Override

@@ -52,15 +52,13 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public Bitmap animIcon(int index, View cell) {
         return QqIcons.animIcon(index, cell);
     }
-    // 显示框照原生图标层 29dp（官方包 setIconSize 29dp、
-    // Lottie 画布 58x58）：图就是图标层本身，29dp 框里
-    // 字形是原生大小；总高 29+3+14=46dp，图标中心在
-    // 64dp 栏顶下 23.5dp（和标准 24dp 框同中心）、文字
-    // 顶 41dp。0.2.199 的 36dp 框装 44dp 裁格图，总高
-    // 53dp 把文字顶到 44.5dp、图标框顶上移，整组偏移，
-    // 撤掉。下一轮日志 QqIcons 记图标层实测尺寸/墨迹框
-    // 验真 29dp 和字形对齐。
-    @Override public float iconDisplayDp() { return 29f; }
+    // 显示框回标准 24dp：图标层实测是整格 100x54dp、
+    // 字形墨迹在上半，旧 29dp 框+层中心裁方图标偏上、
+    // 文字偏下、间隔大一倍（山口 2026-12-31 20:04 真机，
+    // 量测见 QqIcons.drawLayer）。24dp 框+墨迹居中裁框
+    // 总高 24+2+14=40dp，图标中心/文字顶和设置 Dock
+    // 同位，字形显示约 19dp 近原生墨迹约 20dp。
+    @Override public float iconDisplayDp() { return 24f; }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 原生文字两态色实测：选中格标签 TextView 当前色

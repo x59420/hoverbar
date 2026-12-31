@@ -29,6 +29,17 @@ public final class PddSpec implements UnifiedDock.Spec {
             int index, int count, View cell) {
         return PddIcons.fillIcon(index, cell);
     }
+    // 未选中图同路直取：首页挂载时是选中格，线框学不到时
+    // 未选中一套喂选中捕获图，拖走还显选中（山口 2026-12-31）。
+    @Override public android.graphics.Bitmap lineIconOverride(
+            int index, int count, View cell) {
+        return PddIcons.lineIcon(index, cell);
+    }
+    // 中间领券格条带采样：只画 Dock 条带相交层+降 33ms，
+    // 玻璃跟滚动不冻结（山口 2026-12-31 否冻结不协调）。
+    @Override public boolean stripSamplingOnTab(int selected) {
+        return selected == 2;
+    }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     // 拼多多底色已去除不动。

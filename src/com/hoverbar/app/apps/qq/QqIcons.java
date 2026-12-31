@@ -74,6 +74,9 @@ public final class QqIcons {
     private static final String[] FILL_KEY = new String[SLOTS];
     private static final long[][] FAIL_AT = new long[SLOTS][2];
     private static final Set<String> ANIM_LOGGED = new HashSet<>();
+    // 落定墨迹裁框缓存（格序->x,y,边长）：动画帧用同一裁框，
+    // 不逐帧按墨迹裁把动画缩放裁没/裁框跳。
+    private static final int[][] CROP_CACHE = new int[SLOTS][5];
 
     /** 未选中线框图：翻 BACK 末帧画图标层。 */
     public static Bitmap lineIcon(int index, View cell) {
@@ -96,7 +99,7 @@ public final class QqIcons {
         try {
             View icon = findIconView(cell, 0);
             if (icon == null) return null;
-            Bitmap frame = drawLayer(icon);
+            Bitmap frame = drawLayer(index, icon, false);
             if (frame == null || !hasInk(frame)) {
                 if (frame != null) frame.recycle();
                 return null;
@@ -159,7 +162,7 @@ public final class QqIcons {
             String json = stringField(icon, fill ? "o" : "p");
             String key = json + "|" + dark + "|"
                     + icon.getWidth() + "x" + icon.getHeight()
-                    + "|c69";
+                    + "|ink82";
             Bitmap[] cacheBmp = fill ? FILL_CACHE : LINE_CACHE;
             String[] cacheKey = fill ? FILL_KEY : LINE_KEY;
             synchronized (QqIcons.class) {
@@ -176,7 +179,7 @@ public final class QqIcons {
 
             float density = cell.getResources()
                     .getDisplayMetrics().density;
-            Bitmap baseline = drawLayer(icon);
+            Bitmap baseline = drawLayer(index, icon, false);
             Object cache = field(icon, "v0");
             Object oldState = cache == null ? null : field(cache, "f");
             boolean oldPressed = boolField(icon, "I");
@@ -220,7 +223,7 @@ public final class QqIcons {
                             fill ? "ENTER" : "BACK");
                     if (target != null) setField(cache, "f", target);
                 }
-                shot = drawLayer(icon);
+                shot = drawLayer(index, icon, true);
             } finally {
                 setField(icon, "I", Boolean.valueOf(oldPressed));
                 if (cache != null && oldState != null) {
@@ -254,7 +257,7 @@ public final class QqIcons {
                                     + "px")
                     + " 墨迹框=" + inkBox(shot)
                     + " 基线墨迹框=" + inkBox(baseline)
-                    + " 显示框=29dp总高46dp中心裁69%";
+                    + " 显示框=24dp总高40dp墨迹居中裁82%";
             // 翻的是反态却和基线同图=翻状态没换图，没学到；
             // 已在目标态时同图是落定图本身，照收。
             boolean flippedFromOpposite = fill != oldPressed;
@@ -293,11 +296,24 @@ public final class QqIcons {
     }
 
     /**
-     * 只画图标层本身：不带整格留白和格内角标。层不是方形
-     * 时居中裁方（字形在层内居中），和 29dp 方形显示框
-     * 同几何，线框/实心/动画帧三张图对齐不跳。
+     * 只画图标层本身：不带整格留白和格内角标。实测图标层
+     * 是整格 320x173px（100x54dp），字形墨迹只在上半
+     * y31-95px，旧路按层中心裁方（69%）字形顶在图顶、
+     * 图底空 44%，塞进 29dp 框图标偏上、字形只有约
+     * 15dp、和文字之间空约 17dp（山口 2026-12-31 20:04
+     * 真机：图标和文字位置不对；主屏量测 QQ 图标墨迹
+     * y2509-2558/文字 y2613-2646，设置 Dock 图标
+     * y2518-2579/文字 y2603-2634，QQ 图标中心高约
+     * 15px、文字低约 10px、间隔大一倍）。
+     * 改法：裁框以落定墨迹为中心、边长=墨迹长边/0.82
+     * （字形占框 82%，同设置 Dock 字形占框约 78%），
+     * 显示框回标准 24dp（QqSpec），总高 24+2+14=40dp，
+     * 图标中心/文字顶和设置 Dock 同位；字形显示约
+     * 19dp（原生墨迹约 20dp）。落定裁框按格缓存，动画
+     * 帧用同一裁框不逐帧重裁，动画缩放保留、余量 18%。
      */
-    private static Bitmap drawLayer(View icon) {
+    private static Bitmap drawLayer(int index, View icon,
+                                    boolean settle) {
         int w = icon.getWidth();
         int h = icon.getHeight();
         if (w <= 0 || h <= 0) return null;
@@ -307,24 +323,72 @@ public final class QqIcons {
         icon.setAlpha(1f);
         icon.draw(new Canvas(full));
         icon.setAlpha(oldAlpha);
-        int side = Math.min(w, h);
-        // Lottie 画布 58x58、字形只占约 37（官方包
-        // default_night.zip 四格实测 36-38），整层塞 29dp
-        // 框字形只有约 18dp、和文字一样高（山口
-        // 2026-12-28 01:40 真机截图：大小和位置不对）。
-        // 裁中心 69% 区：字形占框约 91%、29dp 框里约
-        // 26.5dp，居中。76% 裁区字形只有约 24dp、和
-        // 文字之间空约 4.3dp，山口 2026-12-30 20:11
-        // 真机报图标太小、文字位置不对；69% 后字形底
-        // 到文字顶空约 2.7dp（标准 24dp 框约 2dp）。
-        // 两态/动画帧同一固定裁区，动画缩放比例保留、
-        // 不逐帧按墨迹裁（那会把动画缩放裁没）；69%
-        // 仍留动画放大 8% 的余量（字形 63%×1.08≈68%）。
-        int crop = Math.max(1, Math.round(side * 0.69f));
+        int[] rect = null;
+        if (!settle && index >= 0 && index < SLOTS) {
+            synchronized (QqIcons.class) {
+                if (CROP_CACHE[index][2] > 0
+                        && CROP_CACHE[index][3] == w
+                        && CROP_CACHE[index][4] == h) {
+                    rect = new int[]{CROP_CACHE[index][0],
+                            CROP_CACHE[index][1],
+                            CROP_CACHE[index][2]};
+                }
+            }
+        }
+        if (rect == null) {
+            int[] ink = inkRect(full);
+            if (ink == null) {
+                // 无墨迹帧：按实测字形中心比例兜底裁框，
+                // 不缓存，等落定帧算真裁框。
+                int side = Math.max(1, Math.round(h * 0.485f));
+                rect = clampRect(w / 2, Math.round(h * 0.36f),
+                        side, w, h);
+            } else {
+                int inkW = ink[2] - ink[0] + 1;
+                int inkH = ink[3] - ink[1] + 1;
+                int side = Math.max(1, Math.round(
+                        Math.max(inkW, inkH) / 0.82f));
+                rect = clampRect((ink[0] + ink[2]) / 2,
+                        (ink[1] + ink[3]) / 2, side, w, h);
+                if (settle && index >= 0 && index < SLOTS) {
+                    synchronized (QqIcons.class) {
+                        CROP_CACHE[index] = new int[]{rect[0], rect[1],
+                                rect[2], w, h};
+                    }
+                }
+            }
+        }
         Bitmap square = Bitmap.createBitmap(full,
-                (w - crop) / 2, (h - crop) / 2, crop, crop);
+                rect[0], rect[1], rect[2], rect[2]);
         if (square != full) full.recycle();
         return square;
+    }
+
+    private static int[] clampRect(int cx, int cy, int side,
+                                   int w, int h) {
+        side = Math.min(side, Math.min(w, h));
+        int x = Math.max(0, Math.min(w - side, cx - side / 2));
+        int y = Math.max(0, Math.min(h - side, cy - side / 2));
+        return new int[]{x, y, side};
+    }
+
+    /** 墨迹矩形 [minX,minY,maxX,maxY]，无墨迹 null。 */
+    private static int[] inkRect(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((bmp.getPixel(x, y) >>> 24) > 40) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < 0) return null;
+        return new int[]{minX, minY, maxX, maxY};
     }
 
     /** 墨迹包围盒（图内坐标），日志验字形在框内偏没偏。 */

@@ -439,7 +439,42 @@ class IsoOverlay private constructor(
     private var badgeImages = mutableStateOf<List<ImageBitmap?>>(emptyList())
     /** 视频区收圆态（整条收成一颗圆按钮）。 */
     private var feedCollapsed = mutableStateOf(false)
+    private var samplingIntervalMs = mutableIntStateOf(16)
     private var onDraggingChangedCallback: Consumer<Boolean>? = null
+    @Volatile private var passTouchOutsideDock = false
+    @Volatile private var touchInDock = false
+
+    fun setPassTouchOutsideDock(pass: Boolean) {
+        passTouchOutsideDock = pass
+    }
+
+    fun setSamplingIntervalMs(ms: Int) {
+        val v = ms.coerceIn(8, 100)
+        if (samplingIntervalMs.intValue != v) samplingIntervalMs.intValue = v
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (passTouchOutsideDock) {
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    val r = tabsRect
+                    val pad = (24f * resources.displayMetrics.density).toInt()
+                    touchInDock = r.width() > 0 && r.height() > 0 &&
+                        event.x >= r.left - pad && event.x <= r.right + pad &&
+                        event.y >= r.top - pad && event.y <= r.bottom + pad
+                    if (!touchInDock) return false
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    val was = touchInDock
+                    touchInDock = false
+                    if (!was) return false
+                }
+                else -> if (!touchInDock) return false
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
 
     fun setOnDraggingChanged(listener: Consumer<Boolean>?) {
         onDraggingChangedCallback = listener
@@ -532,6 +567,7 @@ class IsoOverlay private constructor(
                     onDragLog = { line -> onLog.accept(line) },
                     onDraggingChanged = { dragging -> onDraggingChangedCallback?.accept(dragging) },
                     feedCollapsed = feedCollapsed.value,
+                    samplingIntervalMs = samplingIntervalMs.intValue,
                     onFeedExpand = { onFeedExpand.run() },
                     hostPainter = hostPainter,
                     onDrawn = {
@@ -784,6 +820,7 @@ private fun GlassSurface(
     onDrawn: () -> Unit,
     /** 视频区收圆态：整条收成一颗圆按钮。 */
     feedCollapsed: Boolean = false,
+    samplingIntervalMs: Int = 16,
     onFeedExpand: () -> Unit = {}
 ) {
     // 背景层只做记录，不负责显示：宿主把窗口内容画进这一层，
@@ -871,11 +908,13 @@ private fun GlassSurface(
         )
     }
     val collapseProgress = collapseAnim.value.coerceIn(0f, 1f)
-    LaunchedEffect(hostPainter, dockDragging) {
+    LaunchedEffect(hostPainter, dockDragging, samplingIntervalMs) {
         if (hostPainter != null && !dockDragging) {
+            // 条带采样格（拼多多领券）33ms 降帧仍跟滚动，
+            // 不冻结；其余 16ms 照旧。
             frameTick++
             while (true) {
-                kotlinx.coroutines.delay(16L)
+                kotlinx.coroutines.delay(samplingIntervalMs.toLong())
                 frameTick++
             }
         }

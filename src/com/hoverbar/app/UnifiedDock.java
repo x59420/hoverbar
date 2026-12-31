@@ -285,6 +285,23 @@ public final class UnifiedDock {
          * 每次失败原因和重试次数记日志。默认关，其它家不变。
          */
         default boolean retryMountAfterFail() { return false; }
+        /**
+         * Dock 矩形外触摸穿透（小红书 2026-12-31 真机：真层级
+         * 挂进抽屉内容层后整屏玻璃覆盖层压在顶栏上，层级实测
+         * 顶部整宽 260px 可点层吃点按，菜单/搜索等顶栏按钮全
+         * 没反应）。开了的家覆盖层只接 Dock 矩形内按下，矩形外
+         * 按下直接放行给下面宿主层。默认关，其它家不变。
+         */
+        default boolean passTouchOutsideDock() { return false; }
+        /**
+         * 指定格条带采样（拼多多中间领券格 2026-12-31 山口
+         * 真机：界面一直闪、记得是采样问题；冻结一帧被否
+         * 不协调）。开了的家进该格采样只递归画与 Dock 条带
+         * 相交的层（条带外 RN 层不遍历不重绘，断绘制自激
+         * 环），重录降 33ms，玻璃背后跟滚动；离开该格恢复
+         * 整树 16ms。默认关，其它家采样一字不变。
+         */
+        default boolean stripSamplingOnTab(int selected) { return false; }
         default String category() { return "工具"; }
         default String shortName() { return "?"; }
         default String desc() { return ""; }
@@ -405,6 +422,7 @@ public final class UnifiedDock {
         Rect lastRegion = new Rect();
         Rect lastTabs = new Rect();
         boolean dragging;
+        boolean stripSampling;
         boolean refreshPending;
         // 全家统一拖动冻结记账：上次真推给渲染层的数据，没变就不重推。
         String[] lastLabels;
@@ -1139,6 +1157,10 @@ public final class UnifiedDock {
             return;
         }
         h.layer = layer;
+        if (spec != null && spec.passTouchOutsideDock()) {
+            layer.setPassTouchOutsideDock(true);
+            Glass.log(spec.label() + ":Dock外触摸穿透开 顶栏按钮放行");
+        }
         // 本家真层级挂载父层（小红书菜单抽屉）：认不到退回 decor，
         // 日志如实记挂在哪层，菜单层级对不对一眼能判。
         h.dockParent = h.decor;
@@ -3651,6 +3673,17 @@ public final class UnifiedDock {
             Bitmap[] icons, Bitmap[] fills, int[] badges, String[] badgeTexts,
             Bitmap[] badgeImages,
             boolean[] keepColor, int[] labelColors, int selected) {
+        boolean stripSampling = spec != null
+                && spec.stripSamplingOnTab(selected);
+        if (stripSampling != h.stripSampling) {
+            h.stripSampling = stripSampling;
+            h.layer.setSamplingIntervalMs(stripSampling ? 33 : 16);
+            Glass.log(spec.label() + ":玻璃采样"
+                    + (stripSampling
+                            ? "条带 格=" + selected
+                                    + " 只画条带相交层 33ms跟滚动"
+                            : "恢复 格=" + selected + " 整树16ms"));
+        }
         boolean iconsChanged = h.lastIcons == null
                 || h.lastIcons.length != icons.length;
         for (int i = 0; i < icons.length; i++) {
@@ -5351,6 +5384,110 @@ public final class UnifiedDock {
         }
     }
 
+    // 条带采样（拼多多领券格）：只递归画与采样条带相交的层。
+    // 旧路 canvas 虽裁到条带，v.draw 仍整棵遍历宿主树，条带外
+    // RN 层每 16ms 被重绘、绘制带副作用自激失效整页闪。剪枝后
+    // 条带外层不进 draw，条带内照常画，玻璃跟滚动。PixelCopy
+    // 窗口路会把 Dock 自己采进来回授，不用。残留：自定义
+    // ViewGroup 的 onDraw/dispatchDraw 装饰手动路画不出，只影响
+    // 该格采样背景，宿主画面本身不动。
+    private static void paintHostStrip(Holder h, Canvas canvas,
+                                       View excludeA, View excludeB) {
+        Rect clip = canvas.getClipBounds();
+        if (clip == null || clip.isEmpty()) {
+            paintHost(h.decor, excludeA, excludeB, canvas);
+            return;
+        }
+        int[] decorLoc = new int[2];
+        h.decor.getLocationInWindow(decorLoc);
+        for (int i = 0; i < h.decor.getChildCount(); i++) {
+            View child = h.decor.getChildAt(i);
+            if (child == null || child == excludeA || child == excludeB
+                    || child.getVisibility() != View.VISIBLE) continue;
+            int[] loc = new int[2];
+            child.getLocationInWindow(loc);
+            int dx = loc[0] - decorLoc[0];
+            int dy = loc[1] - decorLoc[1];
+            Rect childClip = new Rect(clip);
+            childClip.offset(-dx, -dy);
+            if (!childClip.intersect(0, 0,
+                    child.getWidth(), child.getHeight())) continue;
+            int save = canvas.save();
+            canvas.translate(dx, dy);
+            try {
+                paintStripView(child, canvas, excludeA, excludeB, childClip);
+            } catch (Throwable ignored) {}
+            canvas.restoreToCount(save);
+        }
+    }
+
+    private static void paintStripView(View v, Canvas canvas,
+                                       View excludeA, View excludeB,
+                                       Rect clip) {
+        if (v == null || v == excludeA || v == excludeB
+                || v.getVisibility() != View.VISIBLE) return;
+        Rect own = new Rect(clip);
+        if (!own.intersect(0, 0, v.getWidth(), v.getHeight())) return;
+        if (!(v instanceof ViewGroup)) {
+            try { v.draw(canvas); } catch (Throwable ignored) {}
+            return;
+        }
+        ViewGroup g = (ViewGroup) v;
+        int save = canvas.save();
+        try {
+            float alpha = v.getAlpha();
+            int layerSave = -1;
+            if (alpha < 0.999f) {
+                layerSave = canvas.saveLayerAlpha(0, 0,
+                        v.getWidth(), v.getHeight(),
+                        (int) (alpha * 255));
+            }
+            Matrix m = v.getMatrix();
+            if (m != null && !m.isIdentity()) canvas.concat(m);
+            Drawable bg = v.getBackground();
+            if (bg != null) {
+                try { bg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            int childSave = canvas.save();
+            if (g.getClipChildren()) {
+                canvas.clipRect(0, 0, v.getWidth(), v.getHeight());
+            }
+            if (g.getClipToPadding()) {
+                canvas.clipRect(v.getPaddingLeft(), v.getPaddingTop(),
+                        v.getWidth() - v.getPaddingRight(),
+                        v.getHeight() - v.getPaddingBottom());
+            }
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View child = g.getChildAt(i);
+                if (child == null || child == excludeA
+                        || child == excludeB
+                        || child.getVisibility() != View.VISIBLE) continue;
+                int dx = Math.round(child.getLeft()
+                        + child.getTranslationX() - v.getScrollX());
+                int dy = Math.round(child.getTop()
+                        + child.getTranslationY() - v.getScrollY());
+                Rect childClip = new Rect(own);
+                childClip.offset(-dx, -dy);
+                if (!childClip.intersect(0, 0,
+                        child.getWidth(), child.getHeight())) continue;
+                int cs = canvas.save();
+                canvas.translate(dx, dy);
+                Matrix cm = child.getMatrix();
+                if (cm != null && !cm.isIdentity()) canvas.concat(cm);
+                paintStripView(child, canvas, excludeA, excludeB, childClip);
+                canvas.restoreToCount(cs);
+            }
+            canvas.restoreToCount(childSave);
+            Drawable fg = v.getForeground();
+            if (fg != null) {
+                try { fg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            if (layerSave >= 0) canvas.restoreToCount(layerSave);
+        } finally {
+            canvas.restoreToCount(save);
+        }
+    }
+
     private static void paintHost(Holder h, Canvas canvas) {
         if (!h.live) return;
         // Dock 挂进内容树（小红书真层级）时采样画 decor 会把
@@ -5358,7 +5495,11 @@ public final class UnifiedDock {
         // 和挡板，不改 visibility（旧版采样前藏、画完恢复，
         // 首页/市集初进 Dock 不见，见 paintSkipping 注释）。
         View dock = h.layer == null ? null : h.layer.view();
-        paintHost(h.decor, dock, h.shield, canvas);
+        if (h.stripSampling) {
+            paintHostStrip(h, canvas, dock, h.shield);
+        } else {
+            paintHost(h.decor, dock, h.shield, canvas);
+        }
     }
 
 

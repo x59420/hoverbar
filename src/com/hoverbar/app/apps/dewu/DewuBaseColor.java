@@ -34,6 +34,9 @@ public final class DewuBaseColor {
         int selected = -1; int skipped; boolean active; long endedAt;
         boolean warned; int shortFrames; int leftFrames;
         int applyCount; int findTries;
+        android.view.Choreographer.FrameCallback frameGuard;
+        boolean guardRunning; int guardCorrections;
+        WeakReference<View> guardBar; WeakReference<ViewGroup> guardDecor;
         int[] namedIds; int contentId = View.NO_ID;
         WeakReference<View> ancestorsDoneFor;
         String note = "";
@@ -49,11 +52,15 @@ public final class DewuBaseColor {
     // lp.height, 已伸量, 原顶边, 目标高度, 高度模式]，拆除还原。
     private static final Map<View, int[]> SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
+    // 具名纯色层原 alpha 记账，拆除还原。
+    private static final Map<View, Float> ALPHA_SAVED =
+            Collections.synchronizedMap(new WeakHashMap<View, Float>());
 
     public static void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
+        ensureGuard(bar, decor, st);
         // 同格连环触发不重启 60 帧复查：宿主渲染/动画反复回调时
         // 逐帧重写底色和宿主抢布局，画面乱闪。真切格才重查；
         // alpha 写回靠 keepNativeBarAlphaZero 钩子同帧拦。
@@ -77,6 +84,8 @@ public final class DewuBaseColor {
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
+        if (st != null) stopGuard(st);
+        restoreAlpha();
         if (st != null) {
             if (st.active) {
                 Glass.log("得物:底色复查取消 格=" + st.selected
@@ -179,7 +188,8 @@ public final class DewuBaseColor {
                         : "未透明(0x" + Integer.toHexString(nav) + ")")
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " alpha压回次数=" + st.alphaRepressed
-                + " 同格跳过复查=" + st.skipped;
+                + " 同格跳过复查=" + st.skipped
+                + " 守卫纠正=" + st.guardCorrections + "次";
         boolean clean = bar.getBackground() == null
                 && bar.getAlpha() <= 0.01f && nav == 0
                 && st.scrollGap >= -2 && st.scrollGap <= 2;
@@ -211,8 +221,16 @@ public final class DewuBaseColor {
         if (st.seen.contains(v) && v.getBackground() == null
                 && v.getForeground() == null) return true;
         boolean ok = UnifiedDock.pressTransparentExternal(bar, v);
-        try { v.setForeground(null); } catch (Throwable ignored) {}
-        try { v.setBackgroundTintList(null); } catch (Throwable ignored) {}
+        // 只在真有前景/tint 时写：旧版每轮复查无条件
+        // setForeground(null)/setBackgroundTintList(null)，
+        // 已空也 invalidate 底带层，Dock 周围一直闪像重复压。
+        try { if (v.getForeground() != null) v.setForeground(null); }
+        catch (Throwable ignored) {}
+        try {
+            if (v.getBackgroundTintList() != null) {
+                v.setBackgroundTintList(null);
+            }
+        } catch (Throwable ignored) {}
         if (ok && st.seen.add(v)) {
             st.cleared++;
             if (st.names.length() > 0) st.names.append(';');
@@ -241,13 +259,13 @@ public final class DewuBaseColor {
                 int id = c.getId();
                 if (id != View.NO_ID && (id == st.namedIds[0]
                         || id == st.namedIds[1]
-                        || id == st.namedIds[2])) press(bar, c, st);
+                        || id == st.namedIds[2])) pressNamed(bar, c, st);
                 continue;
             }
             String id = idName(c);
             if ("llHomeBackgroundColor".equals(id)
                     || "llHomeForegroundColor".equals(id)
-                    || "viewDivider".equals(id)) press(bar, c, st);
+                    || "viewDivider".equals(id)) pressNamed(bar, c, st);
         }
         if (st.namedIds == null) {
             // 第一次认完记 id 整数，之后不再逐子层查资源名。
@@ -262,6 +280,92 @@ public final class DewuBaseColor {
             }
             if (ids[0] != View.NO_ID || ids[1] != View.NO_ID
                     || ids[2] != View.NO_ID) st.namedIds = ids;
+        }
+    }
+    // 具名三层是纯色层没内容：背景清掉还不够，DarkThemeView
+    // 主题 helper 切主题/挂载时会把深色背景写回（黑底），
+    // alpha 一并压 0 自绘也画不出来；原值记账拆除还原，
+    // 只在 alpha 真大于 0 时写，不逐帧重复压。
+    private static void pressNamed(View bar, View v, State st) {
+        press(bar, v, st);
+        if (v.getAlpha() > 0.01f) {
+            if (!ALPHA_SAVED.containsKey(v)) {
+                ALPHA_SAVED.put(v, v.getAlpha());
+            }
+            v.setAlpha(0f);
+        }
+    }
+    private static void restoreAlpha() {
+        List<Map.Entry<View, Float>> entries;
+        synchronized (ALPHA_SAVED) {
+            entries = new ArrayList<>(ALPHA_SAVED.entrySet());
+            ALPHA_SAVED.clear();
+        }
+        for (Map.Entry<View, Float> e : entries) {
+            if (e.getKey() != null && e.getValue() != null) {
+                try { e.getKey().setAlpha(e.getValue()); }
+                catch (Throwable ignored) {}
+            }
+        }
+    }
+    // 常驻守卫：60 帧复查窗过期后宿主写回导航栏黑底/具名层
+    // 没人压，黑带停 Dock 后面。每帧只读比对、差值才写
+    // （写回同帧纠正），没写回零写入不闪；拆除摘回调。
+    private static void ensureGuard(View bar, ViewGroup decor, State st) {
+        st.guardBar = new WeakReference<>(bar);
+        st.guardDecor = new WeakReference<>(decor);
+        if (st.guardRunning) return;
+        st.frameGuard = frameTimeNanos -> {
+            if (!st.guardRunning) return;
+            android.view.Choreographer.getInstance()
+                    .postFrameCallback(st.frameGuard);
+            View b = st.guardBar == null ? null : st.guardBar.get();
+            if (b == null || !b.isAttachedToWindow() || !b.isShown()) return;
+            int writes = 0;
+            if (b.getAlpha() > 0.01f) { b.setAlpha(0f); writes++; }
+            Object po = b.getParent();
+            if (po instanceof ViewGroup && st.namedIds != null) {
+                ViewGroup parent = (ViewGroup) po;
+                for (int i = 0; i < parent.getChildCount(); i++) {
+                    View c = parent.getChildAt(i);
+                    if (c == null || c == b) continue;
+                    int id = c.getId();
+                    if (id == View.NO_ID || (id != st.namedIds[0]
+                            && id != st.namedIds[1]
+                            && id != st.namedIds[2])) continue;
+                    boolean dirty = c.getBackground() != null
+                            || c.getForeground() != null
+                            || c.getAlpha() > 0.01f;
+                    try {
+                        dirty = dirty || c.getBackgroundTintList() != null;
+                    } catch (Throwable ignored) {}
+                    if (dirty) { pressNamed(b, c, st); writes++; }
+                }
+            }
+            // 导航栏色共用重压内部只在色不对时写，守卫每帧调
+            // 只读比对，宿主写回黑底下一帧压回透明。
+            UnifiedDock.reapplyTransparentNavExternal(b);
+            if (writes > 0) {
+                st.guardCorrections += writes;
+                if (st.guardCorrections == writes
+                        || st.guardCorrections % 200 < writes) {
+                    Glass.log("得物:底色守卫纠正第" + st.guardCorrections
+                            + "次 格=" + st.selected
+                            + " 具名层/原生栏写回已压回透明");
+                }
+            }
+        };
+        st.guardRunning = true;
+        android.view.Choreographer.getInstance()
+                .postFrameCallback(st.frameGuard);
+    }
+    private static void stopGuard(State st) {
+        st.guardRunning = false;
+        if (st.frameGuard != null) {
+            try {
+                android.view.Choreographer.getInstance()
+                        .removeFrameCallback(st.frameGuard);
+            } catch (Throwable ignored) {}
         }
     }
     private static void apply(View bar, ViewGroup decor, State st) {

@@ -1,15 +1,82 @@
 package com.hoverbar.app.apps.taobao;
 
+import android.view.View;
+
+import com.hoverbar.app.Glass;
+import com.hoverbar.app.Hooks;
 import com.hoverbar.app.UnifiedDock;
+
+import java.lang.reflect.Method;
 
 /** 淘宝入口：装统一Dock钩子（只留原生图标、藏原生栏）。判据在 TaobaoSpec，机制在 UnifiedDock。 */
 public final class TaobaoEntry {
 
+    private static boolean homeHookInstalled;
 
     private TaobaoEntry() {}
 
     public static void install(String pkg, ClassLoader cl) {
+        installHomeDynamicHook(cl);
         UnifiedDock.install(pkg, cl, TaobaoSpec.INSTANCE);
     }
 
+    /**
+     * 首页翻列表图标会变成另一个图标且有动画过程（山口
+     * 2026-12-31 真机），滚动触发不切格，旧路 animIcon
+     * 返回缓存落定图、没有换图通知，Dock 里没有变化
+     * 过程、选中图还和原生对不上。官方包 10.70.30
+     * NavigationTabIndicatorView 有 updateForegroundView/
+     * resetGuardianForegroundView/setSelect 换图入口，
+     * 精确钩这三个（签名以声明方法为准逐个挂），宿主
+     * 换完当帧通知 Dock 逐帧跟随格0，animIcon 逐帧取
+     * 前景/mIconView 当前帧。只淘宝分类，共用层不动。
+     */
+    private static synchronized void installHomeDynamicHook(
+            ClassLoader cl) {
+        if (homeHookInstalled || cl == null) return;
+        homeHookInstalled = true;
+        int hooked = 0;
+        try {
+            Class<?> cls = cl.loadClass(
+                    "com.taobao.tao.navigation"
+                            + ".NavigationTabIndicatorView");
+            for (Method m : cls.getDeclaredMethods()) {
+                String name = m.getName();
+                if (!name.equals("updateForegroundView")
+                        && !name.equals("resetGuardianForegroundView")
+                        && !name.equals("setSelect")) {
+                    continue;
+                }
+                try {
+                    m.setAccessible(true);
+                    Hooks.hook(m).intercept(chain -> {
+                        Object r = chain.proceed(
+                                chain.getArgs().toArray());
+                        try {
+                            Object self = chain.getThisObject();
+                            if (self instanceof View) {
+                                TaobaoIcons.onHomeIconChanged(
+                                        (View) self, name);
+                            }
+                        } catch (Throwable t) {
+                            Glass.warnOnce(
+                                    "taobao-home-hook-notify",
+                                    "淘宝:首页换图钩子通知Dock失败 "
+                                            + t);
+                        }
+                        return r;
+                    });
+                    hooked++;
+                } catch (Throwable t) {
+                    Glass.warn("淘宝:首页换图钩子 " + name
+                            + " 没挂上 " + t);
+                }
+            }
+            Glass.log("淘宝:首页换图钩子已挂 " + hooked
+                    + " 个入口，翻列表动态图当帧逐帧跟随");
+        } catch (Throwable t) {
+            Glass.warn("淘宝:首页换图钩子没挂上 " + t
+                    + "，动态图只能靠刷新顺带跟帧");
+        }
+    }
 }

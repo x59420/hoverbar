@@ -69,6 +69,12 @@ public interface DockLayer {
     /** 视频区收圆：整条 Dock 收成一颗圆按钮（只留选中格图标）。 */
     void setFeedCollapsed(boolean collapsed);
 
+    /** Dock 矩形外触摸穿透（默认关；小红书真层级挂载顶栏被整屏覆盖层挡）。 */
+    default void setPassTouchOutsideDock(boolean pass) {}
+
+    /** 采样重录间隔 ms（默认 16；拼多多领券格条带采样降 33）。 */
+    default void setSamplingIntervalMs(int ms) {}
+
     /** 拖动状态回调：控制器据此在拖动中不刷新格子，避免重组打断手势。 */
     void setOnDraggingChanged(Consumer<Boolean> listener);
 

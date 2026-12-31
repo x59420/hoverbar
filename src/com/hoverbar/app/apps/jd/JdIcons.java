@@ -10,6 +10,7 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
+import com.hoverbar.app.UnifiedDock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -120,6 +121,8 @@ public final class JdIcons {
     // 首页动图跟帧：只京东格0 Lottie 播放中跑，播完停。
     private static WeakReference<View> tickerCell;
     private static boolean tickerRunning;
+    private static long tickerDeadlineMs;
+    private static boolean tickerSawPlaying;
 
     /** 选中态（实心）直取：clickDrawable.bitmap。 */
     public static Bitmap selectedIcon(int index, View cell) {
@@ -147,6 +150,13 @@ public final class JdIcons {
             float sy = iconView.getScaleY();
             float ty = iconView.getTranslationY();
             float alpha = iconView.getAlpha();
+            // 翻转类变化过程在 rotationY 上（宿主
+            // startRotationAnimation），2D 近似横向压扁
+            // cos(rotationY)，过程看得见不冻住。
+            float rotY = iconView.getRotationY();
+            if (rotY != 0f) {
+                sx *= (float) Math.cos(Math.toRadians(rotY));
+            }
             if (sx == 1f && sy == 1f && ty == 0f && alpha == 1f) {
                 return base;
             }
@@ -176,6 +186,60 @@ public final class JdIcons {
         }
     }
 
+
+    /**
+     * 宿主 updateIconForHome 换完图当帧（JdEntry 精确钩子）：
+     * mode=0 翻列表变回顶部箭头、mode=1 回顶变回首页，
+     * 两边原生都有 Lottie 变化过程。立刻通知 Dock 逐帧
+     * 跟随格0（animIcon 逐帧取图标层当前帧），并起有界
+     * 跟帧兜底异步 composition 加载（palyLottie 无缓存时
+     * fromJsonString 异步回来才 playAnimation，跟随早停
+     * 可能先掐）。日志记 entry 实测，下一轮能分清是
+     * tabType/lottieString 没下发还是跟帧没跑。
+     */
+    public static void onHomeDynamicChanged(View iconView, int mode,
+            Object entry) {
+        Object tabType = field(entry, "tabType");
+        Object lottie = field(entry, "lottieString");
+        Object icon = field(entry, "icon");
+        Object buttonState = field(entry, "buttonState");
+        Glass.log("京东:首页换图 mode=" + mode
+                + " tabType=" + tabType
+                + " lottieString=" + (lottie instanceof String
+                        && ((String) lottie).length() > 0
+                        ? "有(" + ((String) lottie).length() + "字)"
+                        : "无")
+                + " 静态icon=" + (icon != null ? "有" : "无")
+                + " buttonState=" + buttonState
+                + " 播放中=" + isAnimating(iconView)
+                + " joy入口=" + (field(iconView,
+                        "joyRadioStateDrawable") != null)
+                + "，当帧逐帧跟随格0");
+        View bar = null;
+        View cur = iconView;
+        for (int i = 0; i < 6 && cur != null; i++) {
+            if (cur.getClass().getName()
+                    .endsWith(".AiNavigationGroup")) {
+                bar = cur;
+                break;
+            }
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        final View targetBar = bar;
+        final View cell = iconView.getParent() instanceof View
+                ? (View) iconView.getParent() : iconView;
+        iconView.post(() -> {
+            if (targetBar != null) {
+                UnifiedDock.selectedChangedExternal(targetBar, 0);
+            } else {
+                Glass.warnOnce("jd-home-hook-no-bar",
+                        "京东:首页换图没认到 AiNavigationGroup 祖先，"
+                                + "逐帧跟随没启动，只靠跟帧兜底");
+            }
+            ensureHomeTicker(cell);
+        });
+    }
 
     /** 首页特殊入口（回顶部箭头等）在场：joy 静态图或 Lottie 播放中。 */
     private static boolean homeDynamicActive(View iconView) {
@@ -278,6 +342,13 @@ public final class JdIcons {
      */
     private static void ensureHomeTicker(final View cell) {
         synchronized (JdIcons.class) {
+            // 每次换图都续命：异步 composition 还没回来时
+            // isAnimating=false，旧版一轮就停、动画出画时
+            // 没人取帧。现在 joy 入口在场或刚换图 3 秒内
+            // 都续跑，见过播放且播完才停。
+            tickerDeadlineMs = android.os.SystemClock.uptimeMillis()
+                    + 3000L;
+            tickerSawPlaying = false;
             if (tickerRunning && tickerCell != null
                     && tickerCell.get() == cell) return;
             tickerRunning = true;
@@ -288,19 +359,26 @@ public final class JdIcons {
         cell.postDelayed(new Runnable() {
             @Override public void run() {
                 View iconView = findIconView(cell);
-                boolean playing = iconView != null
+                boolean attached = iconView != null
                         && cell.isAttachedToWindow()
                         && Boolean.TRUE.equals(
-                                field(iconView, "isCheck"))
-                        && isAnimating(iconView);
+                                field(iconView, "isCheck"));
+                boolean playing = attached && isAnimating(iconView);
+                if (playing) tickerSawPlaying = true;
                 triggerHomeRefresh(cell);
-                if (!playing) {
+                long now = android.os.SystemClock.uptimeMillis();
+                boolean keep = attached && (playing
+                        || (!tickerSawPlaying && now < tickerDeadlineMs
+                                && homeDynamicActive(iconView)));
+                if (!keep) {
                     synchronized (JdIcons.class) {
                         tickerRunning = false;
                         tickerCell = null;
                     }
-                    Glass.log("京东:首页动图跟帧停止 格0 "
-                            + "播放中=false，已补刷落定帧");
+                    Glass.log("京东:首页动图跟帧停止 格0 见过播放="
+                            + tickerSawPlaying
+                            + " 播放中=" + playing
+                            + "，已补刷落定帧");
                     return;
                 }
                 cell.postDelayed(this, 33L);

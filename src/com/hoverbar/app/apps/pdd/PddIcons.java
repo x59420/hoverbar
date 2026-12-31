@@ -65,16 +65,41 @@ public final class PddIcons {
     private static final long[] MISS_MS = new long[8];
     private static final String[] SELECTED_FIELDS = {
             "bizSetImageSelected", "image_selected"};
+    // 未选中字段（官方包 HomeBottomTab.image/bizSetImage）。
+    private static final String[] LINE_FIELDS = {
+            "bizSetImage", "image"};
+    private static final Bitmap[] LINE_HIT_CACHE = new Bitmap[8];
+    private static final long[] LINE_HIT_MS = new long[8];
+    private static final long[] LINE_MISS_MS = new long[8];
+    private static final String[] LINE_LAST_SIG = new String[8];
 
     public static Bitmap fillIcon(int index, View cell) {
+        return fetch(index, cell, true);
+    }
+
+    /**
+     * 未选中图直取（2026-12-31 山口真机：首页每次拖动还在
+     * 选中态）。旧路只有实心直取，线框靠通用学图；首页挂载
+     * 时正是选中格，线框学不到时未选中一套喂的就是当前选中
+     * 捕获图，胶囊拖走首页图标还显选中样。现照实心同一路
+     * 按未选中字段直取，线框/实心同源同画布。
+     */
+    public static Bitmap lineIcon(int index, View cell) {
+        return fetch(index, cell, false);
+    }
+
+    private static Bitmap fetch(int index, View cell, boolean fill) {
+        Bitmap[] hitCache = fill ? HIT_CACHE : LINE_HIT_CACHE;
+        long[] hitMs = fill ? HIT_MS : LINE_HIT_MS;
+        long[] missMs = fill ? MISS_MS : LINE_MISS_MS;
         long nowMs = android.os.SystemClock.uptimeMillis();
-        if (index >= 0 && index < HIT_CACHE.length) {
-            Bitmap cached = HIT_CACHE[index];
+        if (index >= 0 && index < hitCache.length) {
+            Bitmap cached = hitCache[index];
             if (cached != null && !cached.isRecycled()
-                    && nowMs - HIT_MS[index] < 3000L) {
+                    && nowMs - hitMs[index] < 3000L) {
                 return cached;
             }
-            if (nowMs - MISS_MS[index] < 2000L && MISS_MS[index] != 0L) {
+            if (nowMs - missMs[index] < 2000L && missMs[index] != 0L) {
                 return null;
             }
         }
@@ -82,7 +107,7 @@ public final class PddIcons {
         try {
             View bar = findBar(cell, index);
             if (bar == null) {
-                logSig(index, "格" + index + " 认不到PddTabView/HomeBottomTab表");
+                logSig(index, fill, "格" + index + " 认不到PddTabView/HomeBottomTab表");
                 return null;
             }
             Object tab = tabAt(bar, index);
@@ -90,12 +115,14 @@ public final class PddIcons {
             // 时才试，免得选中图没载入时拿未选中图冒充实心占
             // 缓存（宿主选中模式下才用它当选中图）。
             List<String> fields = new ArrayList<>();
-            for (String field : SELECTED_FIELDS) {
+            for (String field : fill ? SELECTED_FIELDS : LINE_FIELDS) {
                 String v = stringField(tab, field);
                 if (v != null && !v.trim().isEmpty()) fields.add(field);
             }
-            if (fields.isEmpty()) fields.add("bizSetImage");
-            fields.add("gif_image_selected");
+            if (fill) {
+                if (fields.isEmpty()) fields.add("bizSetImage");
+                fields.add("gif_image_selected");
+            }
             for (String field : fields) {
                 String url = stringField(tab, field);
                 if (url == null || url.trim().isEmpty()) continue;
@@ -107,7 +134,7 @@ public final class PddIcons {
                 if (hit == null) hit = fromLocal(bar, url);
                 if (hit != null && hit.bitmap != null
                         && !hit.bitmap.isRecycled()) {
-                    logSig(index, "格" + index + " 实心直取 字段=" + field
+                    logSig(index, fill, "格" + index + (fill ? " 实心直取" : " 线框直取") + " 字段=" + field
                             + " url尾=" + tail(url)
                             + " 映射尾=" + (mapped == null
                                     ? "无" : tail(mapped))
@@ -115,10 +142,10 @@ public final class PddIcons {
                             + " 来源=" + hit.route
                             + " " + hit.bitmap.getWidth() + "x"
                             + hit.bitmap.getHeight());
-                    if (index >= 0 && index < HIT_CACHE.length) {
-                        HIT_CACHE[index] = hit.bitmap;
-                        HIT_MS[index] = android.os.SystemClock.uptimeMillis();
-                        MISS_MS[index] = 0L;
+                    if (index >= 0 && index < hitCache.length) {
+                        hitCache[index] = hit.bitmap;
+                        hitMs[index] = android.os.SystemClock.uptimeMillis();
+                        missMs[index] = 0L;
                     }
                     return hit.bitmap;
                 }
@@ -127,14 +154,14 @@ public final class PddIcons {
                         .append("->").append(mapped == null
                                 ? "无映射" : tail(mapped));
             }
-            logSig(index, "格" + index + " 选中图未载入缓存 试过=["
+            logSig(index, fill, "格" + index + (fill ? " 选中图" : " 未选中图") + "未载入缓存 试过=["
                     + tried + "] 缓存条目=" + cacheSizes(bar));
-            if (index >= 0 && index < MISS_MS.length) {
-                MISS_MS[index] = android.os.SystemClock.uptimeMillis();
+            if (index >= 0 && index < missMs.length) {
+                missMs[index] = android.os.SystemClock.uptimeMillis();
             }
             return null;
         } catch (Throwable t) {
-            logSig(index, "格" + index + " 实心直取失败 " + t
+            logSig(index, fill, "格" + index + (fill ? " 实心" : " 线框") + "直取失败 " + t
                     + " 试过=[" + tried + "]");
             return null;
         }
@@ -153,10 +180,11 @@ public final class PddIcons {
     }
 
     /** 签名（字段/URL 尾/命中/来源）变了才记，miss 变 hit 看得见。 */
-    private static void logSig(int index, String msg) {
-        if (index >= 0 && index < LAST_SIG.length) {
-            if (msg.equals(LAST_SIG[index])) return;
-            LAST_SIG[index] = msg;
+    private static void logSig(int index, boolean fill, String msg) {
+        String[] sigs = fill ? LAST_SIG : LINE_LAST_SIG;
+        if (index >= 0 && index < sigs.length) {
+            if (msg.equals(sigs[index])) return;
+            sigs[index] = msg;
         }
         Glass.log("拼多多:学图 " + msg);
     }

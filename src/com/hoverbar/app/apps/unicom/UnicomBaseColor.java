@@ -54,8 +54,12 @@ import java.util.WeakHashMap;
 public final class UnicomBaseColor {
     private UnicomBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); String paveNote=""; int paveGap=-1; final Map<View,Integer> spacerSaved=new WeakHashMap<>(); final Map<View,int[]> paveSaved=new WeakHashMap<>();
-        int selected; View cityView; float cityOrigTy; float cityWantTy; boolean cityLogged; String cityNote=""; int citySearchCooldown;
-        ViewTreeObserver.OnPreDrawListener cityGuard; ViewGroup cityGuardDecor; }
+        int selected; View cityView; float cityOrigTy; float cityWantTy; boolean cityLogged; String cityNote=""; int citySearchCooldown; int cityIntensive;
+        ViewTreeObserver.OnPreDrawListener cityGuard; ViewGroup cityGuardDecor;
+        final Map<View,float[]> arrowSaved=new WeakHashMap<>();
+        int arrowSearchCooldown; boolean arrowLogged; String arrowNote="";
+        final Map<View,int[]> scrollSaved=new WeakHashMap<>();
+        String scrollNote=""; int guardFrames; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -65,7 +69,12 @@ public final class UnicomBaseColor {
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.cleared = 0; st.note = ""; st.paveNote=""; st.paveGap=-1; st.seen.clear();
         st.selected = selected;
-        if (selected != 0) restoreCity(st);
+        // 进首页头几秒逐帧认定位条：条异步出现那一帧
+        // 绘制前就抬，不等 30 帧冷却（冷却期条低位
+        // 上屏、冷却完才抬，就是跳一下才抬高）。
+        if (selected == 0) st.cityIntensive = 480;
+        else restoreCity(st);
+        if (selected != 0 && selected != 2) restoreArrows(st);
         installCityGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -82,6 +91,8 @@ public final class UnicomBaseColor {
                 st.cityGuardDecor = null;
             }
             restoreCity(st);
+            restoreArrows(st);
+            restoreScrollClearance(st);
             for (Map.Entry<View,int[]> e : st.paveSaved.entrySet()) {
                 View v = e.getKey(); int[] orig = e.getValue();
                 try {
@@ -130,6 +141,8 @@ public final class UnicomBaseColor {
                 + " " + st.paveNote
                 + (selected == 0 && !st.cityNote.isEmpty()
                         ? " 定位条=" + st.cityNote : "")
+                + (st.scrollNote.isEmpty() ? ""
+                        : " 底部留白=" + st.scrollNote)
                 + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
                 && st.paveGap >= 0 && st.paveGap <= 2) {
@@ -186,7 +199,121 @@ public final class UnicomBaseColor {
         }
         UnifiedDock.reapplyTransparentNavExternal(bar);
         paveContent(bar, decor, st);
+        scrollClearance(bar, decor, st);
         if (selected == 0) raiseCity(bar, decor, st);
+        if (selected == 0 || selected == 2) raiseArrows(bar, decor, st);
+    }
+
+    /**
+     * 首页/商城向上箭头（回顶部钮，官方包 id
+     * home_drag_view_back_to_top / bottom_to_top）：
+     * 山口 2026-12-31 定恢复到原生位置然后相对抬高。
+     * 内容铺到屏底后箭头锚底跟着沉进 Dock 带；每轮
+     * 先按记账原 translationY 还原原生位量布局底，
+     * 再相对抬到钮底停 Dock 上沿上方 4dp。原值记账、
+     * 目标由原生位重算，重复调用同值不叠加不漂移；
+     * 离开首页/商城、拆除还原原值。认不到只记日志。
+     */
+    private static void raiseArrows(View bar, ViewGroup decor,
+            State st) {
+        try {
+            int[] decorLoc = new int[2];
+            decor.getLocationInWindow(decorLoc);
+            int screenBottom = decorLoc[1] + decor.getHeight();
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int navInset = navBottomInset(decor);
+            int dockTop = screenBottom - navInset
+                    - (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP) * density);
+            int targetBottom = dockTop - (int) (4 * density);
+            java.util.List<View> arrows =
+                    new java.util.ArrayList<>();
+            for (View v : st.arrowSaved.keySet()) {
+                if (v.isAttachedToWindow()) arrows.add(v);
+            }
+            if (arrows.isEmpty()) {
+                if (st.arrowSearchCooldown > 0) {
+                    st.arrowSearchCooldown--;
+                    return;
+                }
+                st.arrowSearchCooldown = 15;
+                findArrows(decor, arrows, new int[] {6000});
+                if (arrows.isEmpty()) {
+                    st.arrowNote = "箭头没认到(未滚动出现)";
+                    return;
+                }
+            }
+            for (View v : arrows) {
+                if (v.getVisibility() != View.VISIBLE) continue;
+                float[] saved = st.arrowSaved.get(v);
+                if (saved == null) {
+                    saved = new float[] {v.getTranslationY(),
+                            v.getTranslationY()};
+                    st.arrowSaved.put(v, saved);
+                }
+                int[] loc = new int[2];
+                v.getLocationInWindow(loc);
+                // 还原原生位量底：扣掉我们写过的位移差，
+                // 宿主自己改的 translationY 算进原生位。
+                int nativeBottom = loc[1] + v.getHeight()
+                        - Math.round(v.getTranslationY()
+                                - saved[0]);
+                int lift = nativeBottom - targetBottom;
+                float want = saved[0]
+                        - Math.max(0, lift);
+                if (Math.abs(v.getTranslationY() - want) > 1f) {
+                    v.setTranslationY(want);
+                }
+                saved[1] = want;
+                st.arrowNote = simple(v) + "#" + idName(v)
+                        + "原生底" + nativeBottom
+                        + "→" + targetBottom
+                        + "相对抬" + Math.max(0, lift) + "px";
+                if (!st.arrowLogged) {
+                    st.arrowLogged = true;
+                    Glass.log("中国联通:向上箭头相对抬高 "
+                            + st.arrowNote + " dockTop="
+                            + dockTop + " navInset="
+                            + navInset);
+                }
+            }
+        } catch (Throwable t) {
+            st.arrowNote = "箭头抬高异常=" + t;
+        }
+    }
+
+    private static void findArrows(View root,
+            java.util.List<View> out, int[] budget) {
+        if (root == null || budget[0]-- <= 0) return;
+        String id = idName(root);
+        if (("home_drag_view_back_to_top".equals(id)
+                || "bottom_to_top".equals(id))
+                && root.getWidth() > 0
+                && root.getHeight() > 0) {
+            out.add(root);
+            return;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                findArrows(g.getChildAt(i), out, budget);
+            }
+        }
+    }
+
+    private static void restoreArrows(State st) {
+        for (Map.Entry<View,float[]> e
+                : st.arrowSaved.entrySet()) {
+            try {
+                if (Math.abs(e.getKey().getTranslationY()
+                        - e.getValue()[1]) <= 1f) {
+                    e.getKey().setTranslationY(e.getValue()[0]);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.arrowSaved.clear();
+        st.arrowLogged = false;
     }
 
     /**
@@ -215,13 +342,22 @@ public final class UnicomBaseColor {
                     + DockPrefs.BOTTOM_GAP_DP) * density);
             int targetBottom = dockTop - (int) (4 * density);
             View v = st.cityView;
-            if (v == null || !v.isAttachedToWindow()
-                    || v.getVisibility() != View.VISIBLE) {
-                if (st.citySearchCooldown > 0) {
+            if (v != null && v.isAttachedToWindow()
+                    && v.getVisibility() != View.VISIBLE) {
+                // 认过的条暂时藏着不丢缓存：它一显示，
+                // 绘制前守卫当帧抬，不重新搜索等冷却。
+                st.cityNote = "定位条藏着等显示";
+                return;
+            }
+            if (v == null || !v.isAttachedToWindow()) {
+                if (st.cityIntensive > 0) {
+                    st.cityIntensive--;
+                } else if (st.citySearchCooldown > 0) {
                     st.citySearchCooldown--;
                     return;
+                } else {
+                    st.citySearchCooldown = 30;
                 }
-                st.citySearchCooldown = 30;
                 v = findCity(decor, dockTop, screenBottom,
                         density, new int[] {4000});
                 if (v == null) {
@@ -364,6 +500,15 @@ public final class UnicomBaseColor {
                     if (st.selected == 0) {
                         raiseCity(bar, decor, st);
                     }
+                    if (st.selected == 0
+                            || st.selected == 2) {
+                        raiseArrows(bar, decor, st);
+                    }
+                    // 页晚建/列表晚出来时复查窗已过期，
+                    // 守卫每 30 帧补认滚动层底部留白。
+                    if (++st.guardFrames % 30 == 0) {
+                        scrollClearance(bar, decor, st);
+                    }
                 }
                 return true;
             }
@@ -375,6 +520,134 @@ public final class UnicomBaseColor {
             st.cityGuard = null;
             st.cityGuardDecor = null;
         }
+    }
+
+    /**
+     * 几个页面最底下内容被 Dock 挡住（山口 2026-12-31）：
+     * 内容铺到屏底后滚动层底也到屏底，列表最后一项
+     * 滚到底停在 Dock 后面。给每页最外层滚动层加下
+     * 内边距到 Dock 上沿上方 4dp、关 clipToPadding，
+     * 内容照旧从 Dock 后面滚过、最后一项能滚到 Dock
+     * 上方完整露出；内容原生位置不移。原内边距已够
+     * 的不写；原值记账拆除还原。认不到如实记日志。
+     */
+    private static void scrollClearance(View bar,
+            ViewGroup decor, State st) {
+        try {
+            View content = findTabContent(bar);
+            if (content == null) {
+                st.scrollNote = "没认到realtabcontent";
+                return;
+            }
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int navInset = navBottomInset(decor);
+            int wantPad = navInset + (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP + 4) * density);
+            int[] dloc = new int[2];
+            decor.getLocationInWindow(dloc);
+            int screenBottom = dloc[1] + decor.getHeight();
+            int dockTop = screenBottom - navInset
+                    - (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP) * density);
+            java.util.List<View> scrolls =
+                    new java.util.ArrayList<>();
+            findScrolls(content, decor, dockTop, scrolls,
+                    new int[] {6000});
+            if (scrolls.isEmpty()) {
+                st.scrollNote = "格" + st.selected
+                        + "没认到滚动层";
+                return;
+            }
+            StringBuilder note = new StringBuilder();
+            for (View v : scrolls) {
+                int[] saved = st.scrollSaved.get(v);
+                if (saved == null) {
+                    saved = new int[] {v.getPaddingBottom(),
+                            v instanceof ViewGroup
+                                    && ((ViewGroup) v)
+                                            .getClipToPadding()
+                                    ? 1 : 0};
+                    st.scrollSaved.put(v, saved);
+                }
+                if (v.getPaddingBottom() != wantPad
+                        && saved[0] < wantPad) {
+                    v.setPadding(v.getPaddingLeft(),
+                            v.getPaddingTop(),
+                            v.getPaddingRight(), wantPad);
+                }
+                if (v instanceof ViewGroup) {
+                    try { ((ViewGroup) v)
+                            .setClipToPadding(false); }
+                    catch (Throwable ignored) {}
+                }
+                if (note.length() > 0) note.append(',');
+                note.append(simple(v));
+                String id = idName(v);
+                if (id != null) note.append('#').append(id);
+                note.append("下内边距").append(saved[0])
+                        .append("→").append(Math.max(saved[0],
+                                wantPad)).append("px");
+            }
+            String n = "格" + st.selected + " " + note;
+            if (!n.equals(st.scrollNote)) {
+                st.scrollNote = n;
+                Glass.log("中国联通:列表底部留白 " + n
+                        + " dockTop=" + dockTop
+                        + " navInset=" + navInset);
+            }
+        } catch (Throwable t) {
+            st.scrollNote = "留白异常=" + t;
+        }
+    }
+
+    /** 最外层滚动层：认到就不钻子层，防内层列表重复加。 */
+    private static void findScrolls(View root, ViewGroup decor,
+            int dockTop, java.util.List<View> out,
+            int[] budget) {
+        if (root == null || budget[0]-- <= 0
+                || root.getVisibility() != View.VISIBLE) return;
+        String cn = root.getClass().getName();
+        boolean scrollable = cn.contains("RecyclerView")
+                || cn.contains("ScrollView")
+                || cn.contains("ListView")
+                || cn.contains("GridView")
+                || cn.contains("WebView");
+        if (scrollable && root.getWidth()
+                        >= decor.getWidth() * 0.8f
+                && root.getHeight() >= decor.getHeight() * 0.3f) {
+            int[] loc = new int[2];
+            root.getLocationInWindow(loc);
+            int bottom = loc[1] + root.getHeight();
+            if (bottom > dockTop && loc[1] < dockTop) {
+                out.add(root);
+                return;
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                findScrolls(g.getChildAt(i), decor, dockTop,
+                        out, budget);
+            }
+        }
+    }
+
+    private static void restoreScrollClearance(State st) {
+        for (Map.Entry<View,int[]> e
+                : st.scrollSaved.entrySet()) {
+            try {
+                View v = e.getKey();
+                v.setPadding(v.getPaddingLeft(),
+                        v.getPaddingTop(),
+                        v.getPaddingRight(), e.getValue()[0]);
+                if (v instanceof ViewGroup) {
+                    ((ViewGroup) v).setClipToPadding(
+                            e.getValue()[1] == 1);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.scrollSaved.clear();
     }
 
     /** 内容铺屏底：认 realtabcontent 伸到屏底，量底差记判定。 */

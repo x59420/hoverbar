@@ -1,6 +1,7 @@
 package com.hoverbar.app.apps.xhs;
 
 import android.app.Activity;
+import android.graphics.Rect;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.view.View;
@@ -34,6 +35,9 @@ public final class XhsBaseColor {
         // 3原clipChildren 4原高度 5首次底差 6上次底边
         // 7底边没进展帧数 8已转显式高度 9保留
         final Map<View, int[]> paveSaved = new WeakHashMap<>();
+        final Map<View, Rect> origClipBounds = new WeakHashMap<>();
+        final Map<View, float[]> nativeSaved = new WeakHashMap<>();
+        boolean nativeHiddenLogged;
         java.lang.ref.WeakReference<View> pavedScroll;
         java.util.List<java.lang.ref.WeakReference<View>> pavedScrolls;
         int retries; boolean applyWarned;
@@ -84,9 +88,21 @@ public final class XhsBaseColor {
                         ((ViewGroup) v).setClipToPadding(orig[2] != 0);
                         ((ViewGroup) v).setClipChildren(orig[3] != 0);
                     }
+                    if (st.origClipBounds.containsKey(v)) {
+                        Rect r = st.origClipBounds.get(v);
+                        v.setClipBounds(r == null ? null : new Rect(r));
+                    }
                 } catch (Throwable ignored) {}
             }
-            st.paveSaved.clear();
+            st.paveSaved.clear(); st.origClipBounds.clear();
+            for (Map.Entry<View, float[]> e : st.nativeSaved.entrySet()) {
+                try {
+                    e.getKey().setAlpha(e.getValue()[0]);
+                    e.getKey().setElevation(e.getValue()[1]);
+                    e.getKey().setTranslationZ(e.getValue()[2]);
+                } catch (Throwable ignored) {}
+            }
+            st.nativeSaved.clear();
         }
     }
 
@@ -180,7 +196,8 @@ public final class XhsBaseColor {
         if (gap > 2) return "有效露出" + gap + "px";
         for (View v : cached) {
             if (v instanceof ViewGroup
-                    && ((ViewGroup) v).getClipToPadding()) {
+                    && ((ViewGroup) v).getClipToPadding()
+                    && clipBottomInDecor(v, decor) < screenH - 2) {
                 return "clipToPadding被写回:" + simple(v);
             }
         }
@@ -188,9 +205,8 @@ public final class XhsBaseColor {
                 ? (View) inner.getParent() : null;
         while (a != null && a != decor) {
             if (a instanceof ViewGroup
-                    && (((ViewGroup) a).getClipChildren()
-                            || ((ViewGroup) a).getClipToPadding())
-                    && bottomInDecor(a, decor) < screenH - 2) {
+                    && bottomInDecor(a, decor) < screenH - 2
+                    && clipBottomInDecor(a, decor) < screenH - 2) {
                 return "祖先clip被写回:" + simple(a);
             }
             a = a.getParent() instanceof View ? (View) a.getParent() : null;
@@ -318,8 +334,46 @@ public final class XhsBaseColor {
     }
 
 
+    // 原生图标影子（山口 2026-12-31 0.2.218：Dock 里好像有原生
+    // 图标影子）：原生栏只压 alpha=0，栏和格子的 elevation 投影
+    // 不随 alpha 一起没，内容铺到 Dock 后面后影子透过玻璃看得见；
+    // 宿主把子层 alpha 写回时图标本身也会透。只小红书：栏+全部
+    // 子层 alpha 压 0、elevation/translationZ 压 0，原值记账拆除
+    // 还原。取图抓帧会临时把格子 alpha 抬回 1 再还原到 0，不受
+    // 影响；显隐/点击转发不碰。
+    private static void hideNativeIcons(View bar, State st) {
+        int n = hideNativeIcons(bar, st, 0);
+        if (!st.nativeHiddenLogged) {
+            st.nativeHiddenLogged = true;
+            Glass.log("小红书:原生栏图标藏净 层数=" + n
+                    + " alpha/elevation全压0 栏alpha=" + bar.getAlpha()
+                    + " 栏elevation=" + bar.getElevation());
+        }
+    }
+    private static int hideNativeIcons(View v, State st, int depth) {
+        if (v == null || depth > 8) return 0;
+        if (!st.nativeSaved.containsKey(v)) {
+            st.nativeSaved.put(v, new float[]{v.getAlpha(),
+                    v.getElevation(), v.getTranslationZ()});
+        }
+        try {
+            if (v.getAlpha() != 0f) v.setAlpha(0f);
+            if (v.getElevation() != 0f) v.setElevation(0f);
+            if (v.getTranslationZ() != 0f) v.setTranslationZ(0f);
+        } catch (Throwable ignored) {}
+        int n = 1;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                n += hideNativeIcons(g.getChildAt(i), st, depth + 1);
+            }
+        }
+        return n;
+    }
+
     private static void apply(View bar, ViewGroup decor, int selected,
                               State st, int left, boolean forceRefind) {
+        hideNativeIcons(bar, st);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
         UnifiedDock.reapplyTransparentNavExternal(bar);
@@ -471,7 +525,7 @@ public final class XhsBaseColor {
         while (a != null && a != decor && a.getHeight() >= screenH * 0.4f) {
             int gap = screenH - bottomInDecor(a, decor);
             if (gap > 2 && gap <= barH(bar) * 2.5f) extendToBottom(a, bar, decor, st, screenH);
-            else openClip(a, st);
+            else openClipBottom(a, decor, screenH, st);
             a = a.getParent() instanceof View ? (View) a.getParent() : null;
         }
         int bottom = bottomInDecor(content, decor);
@@ -488,7 +542,7 @@ public final class XhsBaseColor {
         int eff = bottomInDecor(inner, decor);
         if (inner instanceof ViewGroup
                 && ((ViewGroup) inner).getClipToPadding()) {
-            eff -= inner.getPaddingBottom();
+            eff = Math.min(eff, clipBottomInDecor(inner, decor));
         }
         View a = inner.getParent() instanceof View
                 ? (View) inner.getParent() : null;
@@ -496,9 +550,8 @@ public final class XhsBaseColor {
             if (a instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) a;
                 int aBottom = bottomInDecor(a, decor);
-                if (g.getClipChildren()) eff = Math.min(eff, aBottom);
-                if (g.getClipToPadding()) {
-                    eff = Math.min(eff, aBottom - a.getPaddingBottom());
+                if (g.getClipChildren() || g.getClipToPadding()) {
+                    eff = Math.min(eff, clipBottomInDecor(a, decor));
                 }
             }
             a = a.getParent() instanceof View ? (View) a.getParent() : null;
@@ -620,7 +673,7 @@ public final class XhsBaseColor {
             if (a instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) a;
                 if (g.getClipChildren() || g.getClipToPadding()) {
-                    openClip(a, st); clips++;
+                    openClipBottom(a, decor, screenH, st); clips++;
                 }
             }
             if (gap > 2 && gap <= barH(bar) * 2.5f
@@ -821,10 +874,7 @@ public final class XhsBaseColor {
                                              ViewGroup decor, State st,
                                              int screenH) {
         extendToScreenBottom(v, bar, decor, st, screenH);
-        if (v instanceof ViewGroup) {
-            try { ((ViewGroup) v).setClipToPadding(false); }
-            catch (Throwable ignored) {}
-        }
+        if (v instanceof ViewGroup) openClipBottom(v, decor, screenH, st);
     }
 
     private static int bottomInDecor(View v, ViewGroup decor) {
@@ -850,17 +900,54 @@ public final class XhsBaseColor {
                 -1, Integer.MIN_VALUE, 0, 0, 0});
     }
 
-    private static void openClip(View v, State st) {
+    // 只放底部 clip（山口 2026-12-31 0.2.218：底色去除但顶栏
+    // 透过去了）。旧 openClip 把 clipChildren/clipToPadding 两边
+    // 全关，铺底放宽认到真列表后祖先链一路开到顶，滚动条目
+    // 能画进顶栏/状态栏底下透出来。改法：clipToPadding 关掉让
+    // 条目填底部条带，同时 clipBounds 顶边钉在原上内边距、
+    // 底边放到屏底，顶部照原生裁、只放底部。原 clipBounds
+    // 记账拆除还原。
+    private static void openClipBottom(View v, ViewGroup decor,
+                                       int screenH, State st) {
         if (!(v instanceof ViewGroup)) return;
         saveOrig(v, st);
-        try { ((ViewGroup) v).setClipToPadding(false); } catch (Throwable ignored) {}
-        try { ((ViewGroup) v).setClipChildren(false); } catch (Throwable ignored) {}
+        if (!st.origClipBounds.containsKey(v)) {
+            Rect r = v.getClipBounds();
+            st.origClipBounds.put(v, r == null ? null : new Rect(r));
+        }
+        try { ((ViewGroup) v).setClipToPadding(false); }
+        catch (Throwable ignored) {}
+        int topInDecor = bottomInDecor(v, decor) - v.getHeight();
+        int wantBottom = screenH - topInDecor;
+        Rect cur = v.getClipBounds();
+        if (cur == null || cur.top != v.getPaddingTop()
+                || cur.bottom < wantBottom
+                || cur.left != 0 || cur.right < v.getWidth()) {
+            try {
+                v.setClipBounds(new Rect(0, v.getPaddingTop(),
+                        Math.max(v.getWidth(), 1), wantBottom));
+            } catch (Throwable ignored) {}
+        }
+    }
+    // clip 实际放到的底边（decor 坐标）：clipBounds 底边和
+    // padding 底取小者，没设 clipBounds 按原 clip 算。
+    private static int clipBottomInDecor(View v, ViewGroup decor) {
+        int topInDecor = bottomInDecor(v, decor) - v.getHeight();
+        Rect r = null;
+        try { r = v.getClipBounds(); } catch (Throwable ignored) {}
+        if (r != null) return topInDecor + r.bottom;
+        int bottom = bottomInDecor(v, decor);
+        if (v instanceof ViewGroup
+                && ((ViewGroup) v).getClipToPadding()) {
+            bottom -= v.getPaddingBottom();
+        }
+        return bottom;
     }
 
     private static void extendToBottom(View v, View bar, ViewGroup decor,
                                        State st, int screenH) {
         int gap = screenH - bottomInDecor(v, decor);
-        if (gap <= 2) { openClip(v, st); return; }
+        if (gap <= 2) { openClipBottom(v, decor, screenH, st); return; }
         extendToScreenBottom(v, bar, decor, st, screenH);
         int[] orig = st.paveSaved.get(v);
         // 下内边距补首次底差同量保末项停位，只增不减：旧版按
@@ -870,6 +957,6 @@ public final class XhsBaseColor {
             v.setPadding(v.getPaddingLeft(), v.getPaddingTop(),
                     v.getPaddingRight(), wantPad);
         }
-        openClip(v, st);
+        openClipBottom(v, decor, screenH, st);
     }
 }
