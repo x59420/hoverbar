@@ -327,10 +327,14 @@ public final class PddBaseColor {
             // 写回在 60 帧复查窗之后，四次有界探针补清。
             if (selected == 2) {
                 long[] probes = {1200L, 3000L, 5500L, 9000L};
+                // st 上面有 st==null 时的赋值，不是 effectively final，
+                // lambda 捕获必须先落到 final 副本（CI javac 报错）。
+                final State fst = st;
+                final int fgen = gen;
                 for (int i = 0; i < probes.length; i++) {
                     final int probeNo = i + 1;
                     decor.postDelayed(() -> lateCouponProbe(
-                            bar, decor, st, gen, probeNo), probes[i]);
+                            bar, decor, fst, fgen, probeNo), probes[i]);
                 }
             }
         }
