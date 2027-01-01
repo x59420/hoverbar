@@ -54,6 +54,15 @@ public final class PddSpec implements UnifiedDock.Spec {
     @Override public boolean stripSamplingOnTab(int selected) {
         return selected == 1 || selected == 2;
     }
+    // 领券/视频保留层直采（0.2.220 中间还是没采样：上一批
+    // 挂硬件层却仍条带递归 v.draw 重放，LiquidTab 是直画
+    // 已提交 mRenderNode 且领券禁软件采样，见 PddSampling）。
+    @Override public boolean drawRetainedSampling(
+            android.graphics.Canvas canvas, ViewGroup decor,
+            int selected) {
+        return PddSampling.drawRetainedSampling(canvas, decor,
+                selected);
+    }
     // 多多视频收圆总规则（山口 2027-01-01）：切到展开不收圆，
     // 上滑收圆、下滑展开、点圆展开、停留 30 秒自动收。方向
     // 信号本家 PddVideoSwipe 旁观喂入；原生栏在视频页本身会
@@ -80,7 +89,7 @@ public final class PddSpec implements UnifiedDock.Spec {
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动拼多多）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         PddBaseColor.onSelectedChanged(bar, decor, selected);
-        PddSampling.onSelectedChanged(decor, selected);
+        PddSampling.onSelectedChanged(bar, decor, selected);
     }
     @Override public void onTeardown(View bar) {
         PddSampling.onTeardown();

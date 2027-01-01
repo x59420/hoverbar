@@ -42,6 +42,8 @@ public final class MuseDockController {
         Activity act;
         boolean live = true;
         int selected = 0;
+        boolean pushPending = false;
+        View.OnLayoutChangeListener layoutListener;
     }
 
     private static volatile Holder CURRENT;
@@ -94,7 +96,33 @@ public final class MuseDockController {
     private static void applySelected(Holder h, int pos) {
         if (h == null || h.layer == null || h.selected == pos) return;
         h.selected = pos;
-        pushTabs(h);
+        schedulePushTabs(h);
+    }
+
+    /**
+     * 合并延后推图标（2027-01-01 查 Muse 反复像被杀后台/
+     * 闪退）：noteCell/applySelected 在宿主 compose 期间被调，
+     * 旧路当场 pushTabs——建 10 张位图+给渲染层写状态，全压
+     * 在宿主组合帧里；聊天流式输出/审批卡出现时组合本就密，
+     * 再叠采样重画，主线程过载 ANR 后系统杀进程外观就是闪退。
+     * 改 post 到 decor 下一帧合并推，选中值先记下、推时读
+     * 最新，画面最多晚一帧，口径不变。
+     */
+    private static void schedulePushTabs(final Holder h) {
+        if (h == null || h.layer == null) return;
+        View v = null;
+        try { v = h.layer.view(); } catch (Throwable ignored) {}
+        if (v == null) { pushTabs(h); return; }
+        synchronized (h) {
+            if (h.pushPending) return;
+            h.pushPending = true;
+        }
+        v.post(new Runnable() {
+            @Override public void run() {
+                synchronized (h) { h.pushPending = false; }
+                if (h.live) pushTabs(h);
+            }
+        });
     }
 
     /**
@@ -201,7 +229,7 @@ public final class MuseDockController {
                     + " 实心图=" + c.selectedIconRes
                     + " 选中=" + c.selected
                     + " 角标来源=" + c.badgeSource);
-            pushTabs(CURRENT);
+            schedulePushTabs(CURRENT);
         }
     }
 
@@ -271,6 +299,10 @@ public final class MuseDockController {
      * new X/2Lz(scope, fn03, z2, z4, str, fn02, nav, str5, c0oe, 1)，
      * scope = X/002.A0j(composer)。
      */
+    private static volatile ClassLoader SPACE_CL;
+    private static volatile Method SPACE_A0J;
+    private static volatile java.lang.reflect.Constructor<?> SPACE_CTOR;
+
     static void noteSpaceCell(Object[] args, int pos, ClassLoader cl) {
         try {
             if (args == null || args.length < 19 || pos < 0 || pos >= CELLS.length) return;
@@ -280,31 +312,39 @@ public final class MuseDockController {
             c.label = args[5] instanceof String ? (String) args[5] : null;
             c.selected = Boolean.TRUE.equals(args[18]);
             try {
-                Class<?> util = Class.forName("X.002", false, cl);
-                Method a0j = null;
-                for (Method m : util.getDeclaredMethods()) {
-                    if (m.getParameterCount() == 1
-                            && m.getParameterTypes()[0].getName().equals("X.3FT")) {
-                        a0j = m;
-                        break;
+                // 反射按 ClassLoader 缓存：space 格每次 compose
+                // 都进，旧路每轮扫方法/构造器表。
+                if (SPACE_CL != cl) {
+                    Method a0jFound = null;
+                    Class<?> util = Class.forName("X.002", false, cl);
+                    for (Method m : util.getDeclaredMethods()) {
+                        if (m.getParameterCount() == 1
+                                && m.getParameterTypes()[0].getName().equals("X.3FT")) {
+                            a0jFound = m;
+                            break;
+                        }
                     }
+                    if (a0jFound != null) a0jFound.setAccessible(true);
+                    java.lang.reflect.Constructor<?> ctorFound = null;
+                    Class<?> lz = Class.forName("X.2Lz", false, cl);
+                    for (java.lang.reflect.Constructor<?> k : lz.getDeclaredConstructors()) {
+                        if (k.getParameterCount() == 10
+                                && k.getParameterTypes()[9] == int.class) {
+                            ctorFound = k;
+                            break;
+                        }
+                    }
+                    if (ctorFound != null) ctorFound.setAccessible(true);
+                    SPACE_A0J = a0jFound;
+                    SPACE_CTOR = ctorFound;
+                    SPACE_CL = cl;
                 }
                 Object scope = null;
-                if (a0j != null) {
-                    a0j.setAccessible(true);
-                    scope = a0j.invoke(null, args[0]);
+                if (SPACE_A0J != null) {
+                    scope = SPACE_A0J.invoke(null, args[0]);
                 }
-                Class<?> lz = Class.forName("X.2Lz", false, cl);
-                java.lang.reflect.Constructor<?> ctor = null;
-                for (java.lang.reflect.Constructor<?> k : lz.getDeclaredConstructors()) {
-                    if (k.getParameterCount() == 10
-                            && k.getParameterTypes()[9] == int.class) {
-                        ctor = k;
-                        break;
-                    }
-                }
+                java.lang.reflect.Constructor<?> ctor = SPACE_CTOR;
                 if (ctor != null) {
-                    ctor.setAccessible(true);
                     c.spaceClick = ctor.newInstance(scope, args[11], args[16], args[18],
                             args[4], args[10], args[3], args[8], args[2], 1);
                 } else {
@@ -432,13 +472,23 @@ public final class MuseDockController {
                             "drawable", MuseAssets.PKG);
                 }
                 if (id == 0) continue;
-                android.graphics.drawable.Drawable dr = res.getDrawable(id, act.getTheme());
-                if (dr == null) continue;
-                dr = dr.mutate();
-                dr.setTint(tint);
-                Bitmap bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
-                dr.setBounds(0, 0, px, px);
-                dr.draw(new android.graphics.Canvas(bmp));
+                // 图标位图缓存：官方图标静态不变，旧路每次推图标
+                // 重建 10 张位图（切格/回前台都推），白烧主线程
+                // 和内存。按资源+色+尺寸缓存，渲染层只读不回收
+                // （Iso/Fallback 均无 recycle 实证）。
+                String cacheKey = id + "|" + tint + "|" + px;
+                Bitmap bmp = ICON_CACHE.get(cacheKey);
+                if (bmp == null) {
+                    android.graphics.drawable.Drawable dr = res.getDrawable(id, act.getTheme());
+                    if (dr == null) continue;
+                    dr = dr.mutate();
+                    dr.setTint(tint);
+                    bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+                    dr.setBounds(0, 0, px, px);
+                    dr.draw(new android.graphics.Canvas(bmp));
+                    if (ICON_CACHE.size() >= 40) ICON_CACHE.clear();
+                    ICON_CACHE.put(cacheKey, bmp);
+                }
                 out[i] = bmp;
             }
         } catch (Throwable t) {
@@ -446,6 +496,9 @@ public final class MuseDockController {
         }
         return out;
     }
+
+    private static final java.util.Map<String, Bitmap> ICON_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, Bitmap>();
 
     private static String iconBaseOfTab(String tabName) {
         if ("CHAT".equals(tabName)) return "aura_tab_chat";
@@ -593,21 +646,23 @@ public final class MuseDockController {
         } catch (Throwable ignored) {
             return;
         }
+        Holder existing;
         synchronized (ALL) {
-            Holder existing = ALL.get(act);
-            if (existing != null) {
-                // 回前台（onResume 每次都调 attach）：已有 Dock 不重挂，
-                // 但把图标重推一遍（原生没文字，只推图标）。
-                CURRENT = existing;
-                existing.act = act;
-                noteScreen(act);
-                // 回前台宿主可能把导航栏/窗口底色写回：每次 resume 重压，
-                // 旧代码这里直接 return 不重压，写回后底色就一直留着。
-                applyTransparentNav(act);
-                applyPanelOffset(existing, panelOffsetPx);
-                pushTabs(existing);
-                return;
-            }
+            existing = ALL.get(act);
+        }
+        if (existing != null && existing.live) {
+            // 回前台（onResume 每次都调 attach）：已有 Dock 不重挂，
+            // 但把图标重推一遍（原生没文字，只推图标）。推图标/
+            // 压导航不放在 ALL 锁里做，免得和拆除清理互等。
+            CURRENT = existing;
+            existing.act = act;
+            noteScreen(act);
+            // 回前台宿主可能把导航栏/窗口底色写回：每次 resume 重压，
+            // 旧代码这里直接 return 不重压，写回后底色就一直留着。
+            applyTransparentNav(act);
+            applyPanelOffset(existing, panelOffsetPx);
+            pushTabs(existing);
+            return;
         }
         try {
             final View decor = act.getWindow() == null ? null : act.getWindow().getDecorView();
@@ -719,10 +774,38 @@ public final class MuseDockController {
             applyPanelOffset(h, panelOffsetPx);
 
             // 布局没出来前先 post 一次；decor 尺寸变了也重算。
-            root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            h.layoutListener = new View.OnLayoutChangeListener() {
                 @Override public void onLayoutChange(View v, int l, int t, int r, int b,
                                                      int ol, int ot, int or, int ob) {
                     if (h.live) applyGeometry(act, h);
+                }
+            };
+            root.addOnLayoutChangeListener(h.layoutListener);
+            // Activity 销毁时清理（2027-01-01 查闪退风险）：旧路
+            // Holder.live 永不置 false、布局监听永不摘，监听闭包
+            // 强引 Activity+Holder，Activity 重建几次就漏几个整
+            // 窗口，长会话内存涨到被系统杀。销毁才清，普通 detach
+            // （切后台）不动，回来照旧。
+            root.addOnAttachStateChangeListener(
+                    new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {}
+                @Override public void onViewDetachedFromWindow(View v) {
+                    try {
+                        if (!act.isFinishing() && !act.isDestroyed()) {
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                        return;
+                    }
+                    h.live = false;
+                    try {
+                        root.removeOnLayoutChangeListener(
+                                h.layoutListener);
+                    } catch (Throwable ignored) {}
+                    synchronized (ALL) { ALL.remove(act); }
+                    if (CURRENT == h) CURRENT = null;
+                    Glass.log("Muse:Activity销毁 Dock持有已清理"
+                            + "（布局监听已摘，不漏窗口）");
                 }
             });
             layer.view().post(new Runnable() {
@@ -841,6 +924,10 @@ public final class MuseDockController {
     private static final java.util.concurrent.atomic.AtomicInteger
             NAV_WRITEBACKS = new java.util.concurrent.atomic.AtomicInteger();
 
+    private static final java.util.Map<android.view.Window, Boolean>
+            NAV_BG_APPLIED = java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<android.view.Window, Boolean>());
+
     /** 系统导航栏压透明（底色那一条），实测色值进日志。 */
     private static void applyTransparentNav(Activity act) {
         try {
@@ -856,10 +943,34 @@ public final class MuseDockController {
                 w.setNavigationBarColor(android.graphics.Color.TRANSPARENT);
             }
             // 窗口底色也清掉：内容没铺到的底部那条不许露窗口黑底。
-            try { w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
-                    android.graphics.Color.TRANSPARENT)); } catch (Throwable ignored) {}
-            if (Build.VERSION.SDK_INT >= 28) w.setNavigationBarDividerColor(android.graphics.Color.TRANSPARENT);
-            if (Build.VERSION.SDK_INT >= 29) w.setNavigationBarContrastEnforced(false);
+            // 只在真不是透明时写（2027-01-01 查闪退风险）：
+            // applyGeometry 在每次布局变化都调到这里，旧路无条件
+            // new ColorDrawable 重设窗口底色+分隔线+对比度，
+            // 重设窗口底色本身请重排/重画，和布局监听互喂成
+            // 循环，键盘动画/审批卡帧最明显。差值才写，口径不变。
+            try {
+                // 按窗口记账只清一次：decor 背景可能是宿主自己的，
+                // 拿它判透明会每轮误判重写，循环照旧。
+                boolean applied;
+                synchronized (NAV_BG_APPLIED) {
+                    applied = NAV_BG_APPLIED.containsKey(w);
+                    if (!applied) NAV_BG_APPLIED.put(w, Boolean.TRUE);
+                }
+                if (!applied) {
+                    w.setBackgroundDrawable(
+                            new android.graphics.drawable.ColorDrawable(
+                                    android.graphics.Color.TRANSPARENT));
+                }
+            } catch (Throwable ignored) {}
+            if (Build.VERSION.SDK_INT >= 28
+                    && w.getNavigationBarDividerColor()
+                            != android.graphics.Color.TRANSPARENT) {
+                w.setNavigationBarDividerColor(android.graphics.Color.TRANSPARENT);
+            }
+            if (Build.VERSION.SDK_INT >= 29
+                    && w.isNavigationBarContrastEnforced()) {
+                w.setNavigationBarContrastEnforced(false);
+            }
         } catch (Throwable t) {
             Glass.warnOnce("muse-nav", "Muse:导航栏压透明失败 " + t);
         }

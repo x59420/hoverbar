@@ -137,6 +137,10 @@ public final class TaobaoIcons {
             canvas.translate((side - fg.getWidth() * scale) / 2f,
                     (side - fg.getHeight() * scale) / 2f);
             canvas.scale(scale, scale);
+            // 过渡动画常是前景层自己的 alpha/scale/rotation/
+            // translation，View.draw 不带自身变换（父层才带），
+            // 不补上取到的每帧都一样、动画过程看不见。
+            applyOwnTransform(canvas, fg);
             fg.draw(canvas);
             if (!hasInk(bmp)) { bmp.recycle(); return null; }
             Glass.logOnce("taobao-home-foreground",
@@ -149,10 +153,55 @@ public final class TaobaoIcons {
         }
     }
 
-    /** 宿主换图入口通知：找到原生栏祖先通知 Dock 逐帧跟随格0。 */
+    /** 补 View 自身变换（alpha 用 saveLayerAlpha）。 */
+    private static void applyOwnTransform(Canvas canvas, View v) {
+        float alpha = v.getAlpha();
+        if (alpha < 0.999f) {
+            canvas.saveLayerAlpha(0, 0, v.getWidth(), v.getHeight(),
+                    Math.max(0, Math.min(255, Math.round(alpha * 255f))));
+        }
+        float px = v.getPivotX();
+        float py = v.getPivotY();
+        canvas.translate(v.getTranslationX(), v.getTranslationY());
+        canvas.translate(px, py);
+        canvas.rotate(v.getRotation());
+        canvas.scale(v.getScaleX(), v.getScaleY());
+        canvas.translate(-px, -py);
+    }
+
+    private static int cellIndex(View cell) {
+        Object po = cell.getParent();
+        if (po instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) po;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (g.getChildAt(i) == cell) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int currentTab(View bar) {
+        try {
+            Object v = bar.getClass().getMethod("getCurrentTab")
+                    .invoke(bar);
+            if (v instanceof Number) return ((Number) v).intValue();
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    /** 宿主换图入口通知：只认首页格且当前就在首页才跟随。
+     * 旧路任何格 setSelect 都通知选中格0，点其它 tab 宿主
+     * 对五格逐个 setSelect，通知把选中强推回首页，就是
+     * 点 tab 老跳首页。跟随通知传 -1 只逐帧取图、不改选中。 */
     public static void onHomeIconChanged(View cell, String why) {
         if (cell == null) return;
-        Glass.log("淘宝:首页换图入口=" + why + "，当帧逐帧跟随格0");
+        int idx = cellIndex(cell);
+        if (idx != 0) {
+            Glass.logOnce("taobao-home-hook-nonhome",
+                    "淘宝:换图入口=" + why + " 非首页格=" + idx
+                            + " 不通知，选中不许被推回首页");
+            return;
+        }
         View bar = null;
         View cur = cell;
         for (int i = 0; i < 8 && cur != null; i++) {
@@ -162,17 +211,32 @@ public final class TaobaoIcons {
             Object parent = cur.getParent();
             cur = parent instanceof View ? (View) parent : null;
         }
+        if (bar == null) {
+            Glass.warnOnce("taobao-home-hook-no-bar",
+                    "淘宝:首页换图没认到 TBFragmentTabHost 祖先，"
+                            + "逐帧跟随没启动");
+            return;
+        }
+        if (currentTab(bar) != 0) return;
+        Glass.log("淘宝:首页换图入口=" + why
+                + " 当前格=首页 当帧逐帧跟随不改选中");
         final View targetBar = bar;
         cell.post(() -> {
-            if (targetBar != null) {
+            if (currentTab(targetBar) == 0) {
                 com.hoverbar.app.UnifiedDock
-                        .selectedChangedExternal(targetBar, 0);
-            } else {
-                Glass.warnOnce("taobao-home-hook-no-bar",
-                        "淘宝:首页换图没认到 TBFragmentTabHost 祖先，"
-                                + "逐帧跟随没启动");
+                        .selectedChangedExternal(targetBar, -1);
             }
         });
+        // 动画图异步加载时头 12 帧不变会早停，350/800ms
+        // 各续跟一次（仍在首页才续），过渡过程不被掐掉。
+        for (long delay : new long[]{350L, 800L}) {
+            cell.postDelayed(() -> {
+                if (currentTab(targetBar) == 0) {
+                    com.hoverbar.app.UnifiedDock
+                            .selectedChangedExternal(targetBar, -1);
+                }
+            }, delay);
+        }
     }
 
     private static Bitmap capture(int index, View cell,
@@ -363,8 +427,8 @@ public final class TaobaoIcons {
         boolean oldSelected = iconView.isSelected();
         try {
             iconView.setVisibility(View.VISIBLE);
-            iconView.setAlpha(1f);
             iconView.setSelected(fill);
+            applyOwnTransform(canvas, iconView);
             iconView.draw(canvas);
         } finally {
             iconView.setVisibility(oldVis);

@@ -26,10 +26,13 @@ public final class TaobaoEntry {
      * 返回缓存落定图、没有换图通知，Dock 里没有变化
      * 过程、选中图还和原生对不上。官方包 10.70.30
      * NavigationTabIndicatorView 有 updateForegroundView/
-     * resetGuardianForegroundView/setSelect 换图入口，
+     * resetGuardianForegroundView/setForegroundView 换图
+     * 入口（官方包拆包实证，前景层显隐/装载走这三处），
      * 精确钩这三个（签名以声明方法为准逐个挂），宿主
      * 换完当帧通知 Dock 逐帧跟随格0，animIcon 逐帧取
-     * 前景/mIconView 当前帧。只淘宝分类，共用层不动。
+     * 前景/mIconView 当前帧。setSelect 不钩：点 tab 时
+     * 五格逐个 setSelect，旧路通知选中格0把选中强推回
+     * 首页，就是点 tab 老跳首页。只淘宝分类，共用层不动。
      */
     private static synchronized void installHomeDynamicHook(
             ClassLoader cl) {
@@ -44,7 +47,7 @@ public final class TaobaoEntry {
                 String name = m.getName();
                 if (!name.equals("updateForegroundView")
                         && !name.equals("resetGuardianForegroundView")
-                        && !name.equals("setSelect")) {
+                        && !name.equals("setForegroundView")) {
                     continue;
                 }
                 try {

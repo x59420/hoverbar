@@ -151,9 +151,26 @@ public final class TaobaoBaseColor {
                         + "→清后透明 主界面显示=" + mainShown);
             }
         }
-        if (mainShown && ++st.guardFrames % 180 == 0) {
-            try { apply(bar, decor, st.selected, st, 0); }
-            catch (Throwable ignored) {}
+        if (mainShown) {
+            st.guardFrames++;
+            // 底色层写回不只导航栏色：命名层/祖先/兄弟色带
+            // 被宿主按页写回后，旧路只每 180 帧全量 apply
+            // 补压，中间最长 3 秒色带停在 Dock 后面就是
+            // 底色没去除。每 30 帧补压图层（差值才写、
+            // 已登记层写入钩子同帧吞），铺底认层贵仍 180。
+            if (st.guardFrames % 30 == 0) {
+                try {
+                    if (bar instanceof ViewGroup) {
+                        namedLayers(bar, (ViewGroup) bar, st, 0);
+                    }
+                    ancestors(bar, decor, st);
+                    siblings(bar, st, 3.2f);
+                } catch (Throwable ignored) {}
+            }
+            if (st.guardFrames % 180 == 0) {
+                try { apply(bar, decor, st.selected, st, 0); }
+                catch (Throwable ignored) {}
+            }
         }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,

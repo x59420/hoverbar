@@ -43,8 +43,8 @@ import java.util.WeakHashMap;
  * 全量只跑 60/45/30/15/1 五帧，其余帧只守外壳 alpha 和
  * 两张图层 src（几次字段读）；已登记且背景已空的层不再
  * 重复 press（背景写入钩子已拦宿主写回）。
- * 日志只报实测：外壳 alpha、两图层 drawable/alpha、父链、
- * 导航栏色、原生栏背景/alpha。
+ * 复查没去净的警告报实测：外壳 alpha、两图层
+ * drawable/alpha、父链、导航栏色、原生栏背景/alpha。
  *
  * 内容铺底（老扫描版 XianyuChrome.apply/releaseXy 位置名称
  * 代码）：真页面容器是外壳兄弟 id_pager
@@ -102,7 +102,6 @@ public final class XianyuBaseColor {
         View guardDecor;
         android.view.Window guardWindow;
         int guardFrames;
-        int guardCorrections;
     }
 
     private static final Map<View, State> STATES =
@@ -236,9 +235,8 @@ public final class XianyuBaseColor {
     }
 
     /**
-     * 绘制前守卫:原生栏可见(Dock 正显示)才守,栏藏着是二级页
-     * 直接放行。只读比对,无差零写入;有差当帧纠正(绘制遍历前,
-     * 还没上屏,不闪)并计数记日志(首次+每20次,防刷屏)。
+     * 绘制前守卫:只读比对,无差零写入;有差当帧纠正(绘制遍历前,
+     * 还没上屏,不闪)。成功不记日志,复查没去净才警告。
      * 每 180 个绘制帧补一次全量 apply,宿主异步重建页面写回的
      * pager 占位/新层靠它重新放/清。
      */
@@ -251,18 +249,14 @@ public final class XianyuBaseColor {
         // 二级页导航透明是已接受代价,导航压色常驻不门控。
         boolean mainShown = st.shell != null ? st.shell.isShown()
                 : bar.getVisibility() == View.VISIBLE;
-        StringBuilder fix = null;
         if (mainShown && st.shell != null && st.shell.getAlpha() > 0.01f) {
-            fix = appendFix(fix, "外壳alpha=" + st.shell.getAlpha());
             st.shell.setAlpha(0f);
         }
         if (mainShown && st.bgImage != null && !imageCleared(st.bgImage)) {
-            fix = appendFix(fix, "indicator_bg图回来");
             clearImage(st.bgImage, st);
         }
         for (ImageView shadow : st.shadows) {
             if (mainShown && !imageCleared(shadow)) {
-                fix = appendFix(fix, "阴影层图回来");
                 clearImage(shadow, st);
             }
         }
@@ -283,13 +277,11 @@ public final class XianyuBaseColor {
                 // 三项,不让白色导航栏底色停在画面上。日志报
                 // 清前→清后实测,压不掉明说,不冒充纠正成功。
                 UnifiedDock.reapplyTransparentNavExternal(bar);
-                String route = "共用重压";
                 if (w.getNavigationBarColor() != 0
                         || (android.os.Build.VERSION.SDK_INT >= 28
                                 && w.getNavigationBarDividerColor() != 0)
                         || (android.os.Build.VERSION.SDK_INT >= 29
                                 && w.isNavigationBarContrastEnforced())) {
-                    route = "本家直压";
                     w.setNavigationBarColor(
                             android.graphics.Color.TRANSPARENT);
                     if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -300,40 +292,14 @@ public final class XianyuBaseColor {
                         w.setNavigationBarContrastEnforced(false);
                     }
                 }
-                int navAfter = w.getNavigationBarColor();
-                fix = appendFix(fix, "导航栏色清前0x"
-                        + Integer.toHexString(nav) + "→清后"
-                        + (navAfter == 0 ? "透明"
-                                : "0x" + Integer.toHexString(navAfter)
-                                        + "(没压掉)")
-                        + " 分隔线清前0x" + Integer.toHexString(divider)
-                        + " 对比度保护清前=" + contrast
-                        + " 路=" + route);
             }
         }
         if (mainShown && ++st.guardFrames >= 180) {
             st.guardFrames = 0;
             apply(bar, decor, st.pendingSelected, st, 1);
-            if (st.released > 0) {
-                fix = appendFix(fix, "全量补放占位" + st.released + "层");
-            }
-        }
-        if (fix != null) {
-            st.guardCorrections++;
-            if (st.guardCorrections == 1
-                    || st.guardCorrections % 20 == 0) {
-                Glass.log("闲鱼:底色守卫纠正第" + st.guardCorrections
-                        + "次 格=" + st.pendingSelected
-                        + " 主界面显示=" + mainShown + " " + fix);
-            }
         }
     }
 
-    private static StringBuilder appendFix(StringBuilder sb, String s) {
-        if (sb == null) sb = new StringBuilder();
-        if (sb.length() > 0) sb.append(' ');
-        return sb.append(s);
-    }
 
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -417,15 +383,14 @@ public final class XianyuBaseColor {
                 + " " + st.pagerDesc
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " " + truth;
-        if (bar.getBackground() == null && bar.getAlpha() <= 0.01f && nav == 0
+        boolean clean = bar.getBackground() == null && bar.getAlpha() <= 0.01f && nav == 0
                 && shellFound && st.shell.getAlpha() <= 0.01f
                 && bgFound && imageCleared(st.bgImage)
                 && shadowsFound && shadowsClean
                 && pagerFound
                 && gap >= 0 && gap <= 2
-                && truth.endsWith("还在画的层=无")) {
-            Glass.log("闲鱼:底色复查 " + detail);
-        } else {
+                && truth.endsWith("还在画的层=无");
+        if (!clean) {
             Glass.warn("闲鱼:底色复查没去净 " + detail
                     + (!shellFound ? " 原因=外壳id_indicator没找到或已脱离" : "")
                     + (!bgFound ? " 原因=indicator_bg背景图没找到"

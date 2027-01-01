@@ -1,3 +1,45 @@
+## 0.2.221（2027-01-01 山口批准发下一版，真机未验）QQ/微信/淘宝/拼多多/Muse/闲鱼清理
+
+- 山口批准（2027-01-01 11:31）：发。版本 0.2.221 / versionCode 421，叠在 0.2.220 之上直推 main。不自测、不碰手机后台，山口自己检查，不画勾（闲鱼整家勾为 0.2.220 已确认）。
+- 本批：QQ/微信真层级 Dock 回来；淘宝点 tab 不跳首页/滑动图标过渡/底色补压；拼多多点圆展开/中间领券保留层采样；Muse 闪退代码硬化；闲鱼画勾清理。细节见下方各节。
+
+## 未发版（叠在 0.2.220 之上，版本号仍 0.2.220/420，真机未验）拼多多多多视频点圆不展开+中间领券还是没采样
+
+- 山口真机（2027-01-01 07:03-07:05，0.2.220）：多多视频点击圆怎么不展开；中间还是没有采样。只改拼多多分类 PddSampling.java+PddVideoSwipe.java+PddSpec.java，共用层只加默认不接管钩子 drawRetainedSampling 与只拼多多调用的 onCollapsedTapExternal 入口，其它家行为不变。本地改不推送不发版，版本号不动，不画勾。叠在同日淘宝/QQ微信真层级/闲鱼画勾清理/Muse 硬化本地批之上。
+- 点圆不展开原因（代码实证）：渲染层整颗圆 clickable 挂父 Row，子格 LiquidBottomTab clickable 先消费点按，收起态子格 onClick 又是空操作（collapse>0.5 不 activate），父层 onCollapsedTap 永远收不到，点圆回调没机会跑。改法只拼多多：PddVideoSwipe 旁观顺带认左下圆区点按（五格左留白 24dp+圆径 50dp+离底 8dp+导航区，8dp 容差，位移不超 12dp），走 UnifiedDock.onCollapsedTapExternal——只受理滑动方向收圆格且真收着圆时展开、记点圆手动重新 30 秒计时，展开态点第一格照旧走 Dock 点格不抢。日志「收圆格点圆手动展开 来源=本家触摸旁观」坐实。
+- 中间没采样原因（LiquidTab 对照，上一批只抄一半）：LiquidTab PddPromotionBackdrop 从主内容 FrameLayout 找唯一整页 WebView、靠 accessibilityClassName=meco.webkit.WebView 认 Meco、挂硬件层帧提交后直画已提交 mRenderNode 且领券禁软件采样。上一批搜整个 decor（遍历先爆/多候选判不唯一）、只认类名相等、挂了硬件层却仍条带递归 v.draw 重放绘制，采不到就是没采样。改法只拼多多：PddSampling 主内容根认法照 LiquidTab bindNativeShell（父层 RelativeLayout 兄弟整宽贴顶 FrameLayout，退整宽够高 FrameLayout，再退 decor），只沿整宽够高显示层下钻 48 层，Meco 无障碍类名+类名双认；帧提交后验 mRenderNode hasDisplayList 才 ready，不可用拒绝本源不重试并警告；采样 PddSpec.drawRetainedSampling 直画保留节点（父层 transformMatrixToGlobal+父滚动、换 decor 本地坐标），领券格没 ready/没认到也接管本帧禁软件重放，视频格没 ready 退条带递归。日志「采样源认到 类=/无障碍类=/采样保留层就绪 直画已提交RenderNode」坐实，源没认到/节点不可用警告明说。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批文件零错误，git diff --check 通过。没装机真机未验；发版后看多多视频上滑收圆后点圆展不展开、下滑展开/30 秒自动收照旧，领券玻璃有没有采样跟滚动还闪不闪，日志保留层就绪行坐实。
+
+## 未发版（叠在 0.2.220 之上，版本号仍 0.2.220/420，真机未验）淘宝点tab跳首页+首页滑动图标过渡没看见+底色没去除
+
+- 山口真机（2027-01-01 07:00）：淘宝 tab 点击老是跳首页 tab；首页滑动后的图标没看见，要有过渡动画的图标，和原生一样；底色也还是没有去除。只改淘宝分类 TaobaoEntry.java+TaobaoIcons.java+TaobaoBaseColor.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在同日 QQ/微信真层级修复/闲鱼画勾清理/Muse 硬化本地批之上。
+- 跳首页原因（代码实证）：旧路精确钩 NavigationTabIndicatorView.setSelect，任何格调用都 onHomeIconChanged 通知 selectedChangedExternal(bar,0) 把选中强推回格0；点其它 tab 宿主对五格逐个 setSelect，选中就被推回首页。改法：setSelect 不再钩，改钩 setForegroundView（官方包 10.70.30 拆包实证前景层装载入口，updateForegroundView/resetGuardianForegroundView 照旧）；onHomeIconChanged 只认首页格（父层子序=0）且 getCurrentTab=0 才通知，跟随通知传 -1 只逐帧取图不改选中，非首页格日志明说不通知。
+- 过渡没看见原因：前景/mIconView 取帧用 View.draw 手动画，自身 alpha/scale/rotation/translation 变换父层才带、手画不带，过渡动画每帧取出来都一样；动画图异步加载时跟随头 12 帧不变早停也掐过程。改法只淘宝：foregroundFrame/drawGlyphBand 补自身变换（alpha 走 saveLayerAlpha）再画；换图后 350/800ms 各续跟一次（仍在首页才续）。
+- 底色原因：常驻守卫每帧只压导航栏色，命名层/祖先/兄弟色带被宿主按页写回后只每 180 帧全量 apply 补压，中间最长约 3 秒色带停 Dock 后面。改法只淘宝：守卫每 30 帧补压命名层/祖先/兄弟（差值才写、已登记层写入钩子同帧吞），铺底认层贵仍每 180 帧。
+- 验证：Java 全量桩编译（jdk21+android.jar）缺 androidx/libxposed 既有错误、淘宝三文件零错误，git diff --check 通过。没装机真机未验；发版后看淘宝点五格去不去对应页不跳首页、首页滑动图标变另一个有没有过渡过程回顶变回、五格底色白带黑带还在不在，日志「非首页格不通知/首页换图入口当前格=首页/底色守卫纠正」坐实。
+
+## 未发版（叠在 0.2.220 之上，版本号仍 0.2.220/420，真机未验）QQ/微信真层级后只有原生底栏
+
+- 山口真机（2027-01-01 06:59，0.2.220）：QQ/微信都只有原生底栏了，Dock 没了。本地改不推送不发版，版本号不动，不画勾，叠在闲鱼画勾清理/Muse 闪退硬化本地批之上。
+- 原因（结构实证+代码审计，无新日志）：0.2.220 新加的 dockParent 认法选「有后位兄弟层的最高整屏支」，QQ 官方包 9.5.0 布局实证底栏祖先是自定义容器 TabFrameLayout>DragFrameLayout（r/i/el1.xml），这类自绘布局 onLayout 只摆自己认的孩子，外来整屏玻璃子层被摆成 0 尺寸/屏外或拒收；验真窗过期后旧路拆除恢复原生栏，画面只剩原生底栏。微信同口径认法同坑（底栏代码创建、祖先链无布局实证，日志链坐实）。
+- 改法：QQ/微信 dockParent 只挂普通叠放容器（FrameLayout/RelativeLayout 原生叠放、ConstraintLayout 小红书实证可挂、且须 VISIBLE），自定义容器跳过继续往上找，找不到退 decor——Dock 先保住，侧边/聊天真层级在认到普通容器时照旧、认不到退回旧口径如实记链。共用层加兜底（只真层级挂载家触发，直挂 decor 的家不变）：玻璃层 addView 被父层拒收当场退回 decor 重挂；验真加「Dock挂在屏外」判据，挂载失败满 5 帧退回 decor 重挂验真，不再拆除恢复原生栏。
+- 验证：Java 全量桩编译（jdk21+android.jar）改动三文件零错误（UnifiedDock 只有 unchecked 提示）、git diff --check 通过。没装机真机未验；发版后看 QQ/微信 Dock 回来没有、右滑侧边/进聊天层级、日志「真层级 内容支=/没认到退decor 链=」和有没有「真层级挂载失败退回decor 原因=」坐实挂在哪支、卡在哪一步。
+
+## ✓ 闲鱼整家画勾（山口 2027-01-01 06:58 真机确认「闲鱼可以了」，0.2.220）+ 清理没必要日志代码
+
+- 山口真机（2027-01-01 06:58，0.2.220/420）：闲鱼可以了。闲鱼整家画勾（认栏认全/底色去净/角标读对/日志写全说真话/长按拖动五大类同口径）。清理本地改不推送不发版，版本号仍 0.2.220/420，叠在 Muse 闪退硬化本地批之上，只改闲鱼分类 XianyuSpec.java+XianyuBaseColor.java+STATUS.md，共用层不动。清理本身真机未验，下版山口复查闲鱼照旧即可。
+- 生效代码（0.2.220，勿丢）：认栏 XianyuSpec anchorId=indicator_itmes（LinearLayout），选中真值读格 tag ViewHolder.isSelected，角标读 tag unreadView（不调 getUnreadView，数字>红点，99+ 记 100）；两态图直取 pageParam.iconResId/iconSelectedResId（自定义 URL 图退通用学图并警告），中间格图标取壳内 post_wrapper 最大有图 ImageView、裁墨迹、iconDisplayDp 格2=46dp 其余 24dp，clickTarget 格2 点 post_wrapper；首页格 dynamicFillIcon(0) 跟箭头翻转（ic_tabbar_home_top_sel/home_sel 边沿认 home2arrow/arrow2home 待播动画），选中动画自己播官方 Lottie（iconAnimationResId，setScale 铺满 48dp 位图归一墨迹占比，animFollowFrames=110，跟随续命防 12 帧早停掐小变化弹跳，播不出退抓宿主 Lottie 层/tab_icon），帧图 stripBorderBackground 剥边框连通底色（黄底衬边角透明不剥）。
+- 生效底色（XianyuBaseColor）：外壳 id_indicator/MainNavigateTabIndicator alpha 压 0+elevation/translationZ 归零，indicator_bg 与 home_indicator_root 直接子阴影层（bg_tabbar_shadow）摘 src+alpha 归零（原图原 alpha 记账拆除还原），祖先/兄弟纯色层 pressTransparentExternal 登记后不重复 press；内容铺底 releasePager/releaseXy 限深 3 放 reserve 占位（页根下内边距/下边距=reserve 归零、home_container/home_swipe_refresh 边界延屏底），消息页 FlutterSplashView 视口下边距=-外壳 id_indicator 高 shellExtra（没认到退 home_indicator_root 高再退 reserve，gap 补拉上限三倍 shellExtra）把 Flutter 纹理里底栏占位推出屏外——这是 0.2.220 消息导航白带去掉的那处，拉长量是整个外壳高不是容器 reserve；常驻守卫 decor preDraw+Choreographer 每 vsync 帧回调只读比对差值才写（外壳 alpha/两图层 src/导航栏色分隔线对比度，导航压色不走主界面门控、共用重压压不掉本家直压），每 180 绘制帧全量补放占位；XianyuSpec 开 pressTransparentBase+keepNavTransparentWhenBarHidden（代价同窗口二级页导航也透明，山口已确认可以）；切格复查其它格 60 帧/消息格 720 帧，全量只跑 60/45/30/15/1（消息格每 60）帧。
+- 清理删（只成功日志和只为日志的代码，生效机制一字不动）：XianyuBaseColor 删守卫纠正成功日志+guardCorrections 计数+appendFix 拼串（守卫纠正动作照旧）、底色复查成功日志（判定 clean 照旧算、没去净警告照旧报全实测）；XianyuSpec 删中间发布图标/宿主 Lottie 动画帧/自己播 Lottie/动画跟随续命/首页箭头翻转/两态直取六处 logOnce 成功日志，删只为日志的 backgroundDesc/inkDesc/StripResult（stripBorderBackground 改直接返 Bitmap，剥底色判据一字不动）。失败警告全留：底色复查没去净 warn、中间发布图标没取到/自己播 Lottie 失败/两态直取自定义图/直取失败 warnOnce，动画帧没认到可见 Lottie 的诊断由 logOnce 改 warnOnce 保留。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、闲鱼文件零错误；git diff --check 通过。清理后没装机真机未验；下版看闲鱼五格照旧、消息导航白带不回来、日志只剩失败警告无成功刷屏。
+
+## 未发版（叠在 0.2.220 之上，版本号仍 0.2.220/420，真机未验）Muse自己闪退/杀后台查代码硬化
+
+- 山口真机（2027-01-01 06:54-06:56）：审批守卫期间 Muse 反复像被杀后台，问是不是 Muse 自己闪退，让检查代码。无新闪退日志/崩溃栈，根因不定罪；只改 Muse 分类 MuseBarHook.java+MuseDockController.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。arg30 drawBehindNavigationBars 那处一字未动，对话框/审批/箭头 offset 口径、底色、显隐口径全不变，只做热路径/内存硬化。
+- 查到的真风险（代码审计）：①背景节点绘制钩子 AEO 全 App 每节点每帧进，旧路每帧 getDeclaredField/setAccessible/getMethods 全反射扫描，聊天流式+玻璃采样重画时主线程被反射吃满，ANR 后系统杀进程外观就是闪退/杀后台；②BOTTOM_BASE_SEEN 等日志去重集合键带节点矩形、滚动动画逐帧变，旧路无界涨，长会话内存只涨不消；另有一处 warnOnce key 带矩形 desc 同样无界；③applyGeometry 每次布局变化都无条件重设窗口底色/导航分隔线/对比度，重设窗口底色请重排和布局监听互喂循环；④noteCell/applySelected 在宿主 compose 期间当场 pushTabs 建 10 张图标位图+写渲染状态，压在组合帧里；⑤Holder.live 永不置 false、布局监听永不摘，闭包强引 Activity，Activity 重建漏整窗口；⑥modifier 链展开/offset 构造/pill 顶层页/space 格每次 compose 全反射扫表。
+- 改法只 Muse：字段/coordinator/坐标方法/modifier 基础件/链字段表/pill 顶层字段/space 反射全部按类或 ClassLoader 缓存，每帧只剩 Field.get/Method.invoke；seen 去重集合满 512 清空重记（至多日志重记一行），动态 warnOnce key 改常量；窗口底色按窗口记账只清一次、分隔线/对比度差值才写；推图标改 decor post 合并延后一帧（选中值先记、推时读最新），官方图标位图按资源+色+尺寸缓存；Activity 销毁时摘布局监听、清 ALL/CURRENT 并记日志，普通切后台不动；attach 已有 Holder 的推图标/压导航移出 ALL 锁；整条栏钩子 finally 空守卫。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、Muse 两文件零错误；git diff --check 通过。没装机真机未验，不宣称闪退已修。发版后看：Muse 长时间聊天/审批卡出现/切格回前台还闪不闪退、Dock 图标选中晚一帧内跟上、对话框停位底色照旧；若还闪，下一轮要崩溃栈/日志坐实（闪退防护命中行、Activity销毁清理行），不猜。
+
 ## 0.2.220（2027-01-01 山口批准先发版，真机未验）小红书/得物/拼多多/QQ/闲鱼/微信
 
 - 山口批准（2027-01-01 06:50）：先发版吧。版本 0.2.220 / versionCode 420，叠在 0.2.219 之上直推 main。不自测，山口自己检查，不画勾。

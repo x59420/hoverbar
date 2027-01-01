@@ -320,6 +320,18 @@ public final class UnifiedDock {
          */
         default boolean stripSamplingOnTab(int selected) { return false; }
         /**
+         * 本家保留层采样（拼多多领券 2027-01-01 山口 0.2.220
+         * 真机：中间还是没采样）。LiquidTab 实证领券 Meco
+         * WebView 不能软件重放绘制、也不能对它整层 draw，
+         * 只能挂硬件层后直画已提交的 mRenderNode。开了的家
+         * 在条带采样格先问本家画保留层，返回 true 表示本帧
+         * 已由本家接管（画了节点，或按本家口径禁软件重放
+         * 而不画），共用层不再条带递归；返回 false 才退回
+         * 条带递归。默认不接管，其它家采样一字不变。
+         */
+        default boolean drawRetainedSampling(Canvas canvas,
+                ViewGroup decor, int selected) { return false; }
+        /**
          * 真层级不藏 Dock（QQ 2027-01-01 山口：进聊天 Dock
          * 要在下面层级、和侧边层差不多，不用隐藏又出现免慢
          * 一拍）。开了的家 Dock 已挂内容支（dockParent），
@@ -1215,10 +1227,31 @@ public final class UnifiedDock {
 
         try {
             layer.view().setAlpha(0f); // 几何就绪前不显形，防首帧在顶部
-            h.dockParent.addView(layer.view(),
-                    new ViewGroup.MarginLayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT));
+            try {
+                h.dockParent.addView(layer.view(),
+                        new ViewGroup.MarginLayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+            } catch (Throwable t) {
+                // 真层级父层拒收外来子层（自定义容器）：退回
+                // decor 挂，Dock 保住，不拆除恢复原生栏
+                // （山口 2027-01-01 0.2.220 QQ/微信只有原生栏）。
+                if (h.dockParent == h.decor) throw t;
+                Glass.warn(spec.label() + ":真层级父层拒收玻璃层，退回decor 父层="
+                        + viewName(h.dockParent) + " " + t);
+                if (h.shield != null
+                        && h.shield.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) h.shield.getParent())
+                            .removeView(h.shield);
+                    h.decor.addView(h.shield,
+                            new ViewGroup.MarginLayoutParams(0, 0));
+                }
+                h.dockParent = h.decor;
+                h.decor.addView(layer.view(),
+                        new ViewGroup.MarginLayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+            }
             // 与 Muse 控制器一致：玻璃层明确在挡板之上。只在挂载时
             // 置顶一次，不在显隐/刷新时反复置顶盖住宿主弹层。
             layer.view().bringToFront();
@@ -2339,6 +2372,41 @@ public final class UnifiedDock {
                     + " 原生栏=" + (h.hostVisible ? "显示" : "藏"));
         }
         return true;
+    }
+
+    /**
+     * 收圆格点圆展开（拼多多多多视频 2027-01-01 山口
+     * 0.2.220 真机：点击圆不展开）。渲染层整颗圆的
+     * clickable 挂在父 Row，子格 clickable 先消费点按
+     * （收起态子格 onClick 又是空操作），父层永远收不到，
+     * 点圆回调没机会跑。本家触摸旁观认到圆上点按后走
+     * 这里：只受理滑动方向收圆格且真收着圆时，展开并
+     * 记手动展开重新计时；其它家不调用、行为不变。
+     */
+    public static boolean onCollapsedTapExternal(Activity act) {
+        if (spec == null || !spec.swipeDirectionCollapseTab()
+                || act == null) return false;
+        Holder h = null;
+        for (Holder cand : new ArrayList<>(HOLDERS.values())) {
+            if (cand != null && cand.live && cand.act == act) {
+                h = cand; break;
+            }
+        }
+        if (h == null || h.layer == null || !isScrollCollapseTab(h)
+                || (!h.tabSwipeCollapsed && !h.collapsed)) return false;
+        h.tabSwipeCollapsed = false;
+        h.tabCollapseManualExpanded = true;
+        h.tabCollapseReason = "点圆手动";
+        h.autoCollapseResetReason = "点圆手动展开";
+        hideNativeBar(h);
+        syncVisibility(h);
+        Glass.log(spec.label() + ":收圆格点圆手动展开 Dock="
+                + (h.collapsed ? "收成圆" : "展开")
+                + " 选中格=" + h.selected
+                + " 原生栏=" + (measuredHostVisible(h.bar)
+                        ? "显示" : "藏")
+                + " 来源=本家触摸旁观");
+        return !h.collapsed;
     }
 
     /**
@@ -5575,7 +5643,11 @@ public final class UnifiedDock {
         // 和挡板，不改 visibility（旧版采样前藏、画完恢复，
         // 首页/市集初进 Dock 不见，见 paintSkipping 注释）。
         View dock = h.layer == null ? null : h.layer.view();
-        if (h.stripSampling) {
+        if (h.stripSampling && spec != null
+                && spec.drawRetainedSampling(canvas, h.decor, h.selected)) {
+            // 本家保留层已接管本帧采样（拼多多领券直画已提交
+            // RenderNode），不再条带递归重放宿主绘制。
+        } else if (h.stripSampling) {
             paintHostStrip(h, canvas, dock, h.shield);
         } else {
             paintHost(h.decor, dock, h.shield, canvas);
@@ -5668,6 +5740,41 @@ public final class UnifiedDock {
      * 记警告+失败证据，并恢复原生栏——宁可原生栏回来，不许两边都没有。
      * 原生栏本就隐藏（二级页）时不判失败，等它显示再验。
      */
+    /** 真层级父层挂不上时把挡板+玻璃层搬回 decor 重挂。 */
+    private static boolean fallbackDockToDecor(Holder h, String reason) {
+        if (h.dockParent == h.decor || h.layer == null) return false;
+        try {
+            View v = h.layer.view();
+            if (v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+            if (h.shield != null
+                    && h.shield.getParent() instanceof ViewGroup) {
+                ((ViewGroup) h.shield.getParent()).removeView(h.shield);
+            }
+            Glass.warn(spec.label() + ":真层级挂载失败退回decor 父层="
+                    + viewName(h.dockParent) + " 原因=" + reason
+                    + " Dock保住，侧边/聊天层级退回旧口径");
+            h.dockParent = h.decor;
+            if (h.shield != null) {
+                h.decor.addView(h.shield,
+                        new ViewGroup.MarginLayoutParams(0, 0));
+            }
+            h.decor.addView(v, new ViewGroup.MarginLayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            v.bringToFront();
+            h.mountChecks = 0;
+            h.mountFailReason = "";
+            applyGeometry(h);
+            if (h.hostVisible) showDock(h);
+            return true;
+        } catch (Throwable t) {
+            Glass.warn(spec.label() + ":退回decor重挂失败 " + t);
+            return false;
+        }
+    }
+
     private static void verifyMount(Holder h) {
         if (!h.live || h.layer == null || h.verified) return;
         h.layer.view().postOnAnimation(() -> {
@@ -5721,9 +5828,19 @@ public final class UnifiedDock {
                 return;
             }
             h.mountHiddenWaits = 0;
+            h.mountChecks++;
+            // 真层级父层挂不上（自定义容器把外来整屏子层摆成
+            // 0 尺寸/屏外）：等 5 帧布局落定还不行就退回 decor
+            // 重挂验真，Dock 保住；旧路验真窗过期直接拆除恢复
+            // 原生栏，画面只剩原生底栏（山口 2027-01-01
+            // 0.2.220 QQ/微信）。直挂 decor 的家不进这支。
+            if (h.dockParent != h.decor && h.mountChecks >= 5
+                    && fallbackDockToDecor(h, fail)) {
+                verifyMount(h); return;
+            }
             int verifyFrames = spec != null
                     ? Math.max(1, spec.mountVerifyFrames()) : 90;
-            if (++h.mountChecks < verifyFrames) {
+            if (h.mountChecks < verifyFrames) {
                 verifyMount(h); return;
             }
             Glass.warn(spec.label() + ":统一Dock挂载失败，原因=" + fail
@@ -5809,6 +5926,21 @@ public final class UnifiedDock {
             if (v.getVisibility() != View.VISIBLE) return "Dock被隐藏了";
             if (v.getAlpha() <= 0f) return "Dock透明度为0";
             if (v.getWidth() <= 0 || v.getHeight() <= 0) return "Dock尺寸为0";
+            // 自定义父层把整屏子层摆到屏外（尺寸不为零也看不见）。
+            if (h.decor.getWidth() > 0 && h.decor.getHeight() > 0) {
+                int[] loc = new int[2];
+                v.getLocationInWindow(loc);
+                int[] dloc = new int[2];
+                h.decor.getLocationInWindow(dloc);
+                if (loc[1] + v.getHeight() <= dloc[1]
+                        || loc[1] >= dloc[1] + h.decor.getHeight()
+                        || loc[0] + v.getWidth() <= dloc[0]
+                        || loc[0] >= dloc[0] + h.decor.getWidth()) {
+                    return "Dock挂在屏外 位置=" + loc[0] + "," + loc[1]
+                            + " 尺寸=" + v.getWidth() + "x" + v.getHeight()
+                            + " 父层=" + viewName(h.dockParent);
+                }
+            }
         }
         return null;
     }

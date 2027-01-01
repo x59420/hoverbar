@@ -54,6 +54,20 @@ public final class MuseBarHook {
     private static final java.util.Set<String> BG_SEEN =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
+    /**
+     * 日志去重集合有界（2027-01-01 山口真机 Muse 反复像被杀后台/
+     * 闪退，查代码）：BOTTOM_BASE_SEEN 等键里带节点矩形，滚动/
+     * 动画帧矩形逐帧变，旧路无界 add，长会话只涨不消，是进程
+     * 内存被系统回收的一条实风险。满 512 清空重记，代价至多
+     * 同一行日志再记一次，画面口径不变。
+     */
+    private static boolean seenOnce(java.util.Set<String> set, String key) {
+        synchronized (set) {
+            if (set.size() >= 512) set.clear();
+            return set.add(key);
+        }
+    }
+
     /** Compose Color(long) 转 #AARRGGBB（sRGB 打包时），否则报原值。 */
     private static String colorDesc(Object v) {
         if (!(v instanceof Long)) return String.valueOf(v);
@@ -215,7 +229,8 @@ public final class MuseBarHook {
                 try {
                     return chain.proceed(args);
                 } finally {
-                    int nd = IN_BAR.get().intValue() - 1;
+                    Integer cur = IN_BAR.get();
+                    int nd = (cur == null ? 0 : cur.intValue()) - 1;
                     if (nd <= 0) IN_BAR.remove(); else IN_BAR.set(Integer.valueOf(nd));
                     if (prevPos == null) CELL_POS.remove(); else CELL_POS.set(prevPos);
                 }
@@ -382,6 +397,10 @@ public final class MuseBarHook {
         return color & 0x00FFFFFFFFFFFFFFL;
     }
 
+    private static volatile java.lang.reflect.Field TOP_FIELD;
+    private static volatile Class<?> TOP_FIELD_OWNER;
+    private static volatile Method TOP_GET_VALUE;
+
     /** pill 宿主两层（X/19G.A00 + X/10V.invoke）compose 期间标记，背景剥除范围。 */
     private static void hookHostScope(ClassLoader cl) {
         try {
@@ -437,26 +456,44 @@ public final class MuseBarHook {
                         try {
                             Object self = chain.getThisObject();
                             if (self != null) {
-                                for (java.lang.reflect.Field f
-                                        : self.getClass()
-                                                .getDeclaredFields()) {
-                                    if (!f.getName().contains(
-                                            "topNonOverlay")) continue;
-                                    f.setAccessible(true);
-                                    Object delegate = f.get(self);
-                                    if (delegate != null) {
-                                        Method gv = delegate.getClass()
+                                // 字段/getValue 按类缓存：pill 宿主
+                                // lambda 每次 compose 都进，旧路每轮
+                                // 扫全部字段+getMethod 反射。
+                                java.lang.reflect.Field f = TOP_FIELD;
+                                if (f == null
+                                        || TOP_FIELD_OWNER
+                                                != self.getClass()) {
+                                    f = null;
+                                    for (java.lang.reflect.Field cand
+                                            : self.getClass()
+                                                    .getDeclaredFields()) {
+                                        if (!cand.getName().contains(
+                                                "topNonOverlay")) continue;
+                                        cand.setAccessible(true);
+                                        f = cand;
+                                        break;
+                                    }
+                                    TOP_FIELD = f;
+                                    TOP_FIELD_OWNER = self.getClass();
+                                    TOP_GET_VALUE = null;
+                                }
+                                Object delegate =
+                                        f == null ? null : f.get(self);
+                                if (delegate != null) {
+                                    Method gv = TOP_GET_VALUE;
+                                    if (gv == null) {
+                                        gv = delegate.getClass()
                                                 .getMethod("getValue");
                                         gv.setAccessible(true);
-                                        Object key = gv.invoke(delegate);
-                                        if (key != null) {
-                                            MuseDockController
-                                                    .noteTopScreen(key
-                                                            .getClass()
-                                                            .getSimpleName());
-                                        }
+                                        TOP_GET_VALUE = gv;
                                     }
-                                    break;
+                                    Object key = gv.invoke(delegate);
+                                    if (key != null) {
+                                        MuseDockController
+                                                .noteTopScreen(key
+                                                        .getClass()
+                                                        .getSimpleName());
+                                    }
                                 }
                             }
                         } catch (Throwable t) {
@@ -553,31 +590,83 @@ public final class MuseBarHook {
         }
     }
 
+    /** modifier 字段表缓存：展开链在每次 compose 都跑，旧路每轮
+     *  getDeclaredFields+setAccessible 全字段反射，组合热路径
+     *  白烧主线程。按类缓存 modifier 类型字段表，口径不变。 */
+    private static final java.util.Map<Class<?>, java.util.List<java.lang.reflect.Field>>
+            MOD_FIELDS = new java.util.concurrent.ConcurrentHashMap<Class<?>, java.util.List<java.lang.reflect.Field>>();
+
+    private static java.util.List<java.lang.reflect.Field> modFields(
+            Class<?> cls, Class<?> modCls) {
+        java.util.List<java.lang.reflect.Field> hit = MOD_FIELDS.get(cls);
+        if (hit != null) return hit;
+        java.util.List<java.lang.reflect.Field> out =
+                new java.util.ArrayList<java.lang.reflect.Field>();
+        for (Class<?> c = cls; c != null && c != Object.class;
+             c = c.getSuperclass()) {
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (!modCls.isAssignableFrom(f.getType())) continue;
+                try { f.setAccessible(true); } catch (Throwable ignored) {}
+                out.add(f);
+            }
+        }
+        MOD_FIELDS.put(cls, out);
+        return out;
+    }
+
     /** 递归展开 modifier 链：字段类型是 modifier 接口的继续展开，其余是叶子元素。 */
     private static void collectElements(Object mod, Class<?> modCls,
                                         java.util.List<Object> out, int depth) {
         if (mod == null || depth > 64) return;
         if (modCls.isInstance(mod)) {
             boolean expanded = false;
-            for (Class<?> c = mod.getClass(); c != null && c != Object.class;
-                 c = c.getSuperclass()) {
-                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
-                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
-                    if (!modCls.isAssignableFrom(f.getType())) continue;
-                    try {
-                        f.setAccessible(true);
-                        Object v = f.get(mod);
-                        if (v != null && v != mod) {
-                            expanded = true;
-                            collectElements(v, modCls, out, depth + 1);
-                        }
-                    } catch (Throwable ignored) {
+            for (java.lang.reflect.Field f : modFields(mod.getClass(), modCls)) {
+                try {
+                    Object v = f.get(mod);
+                    if (v != null && v != mod) {
+                        expanded = true;
+                        collectElements(v, modCls, out, depth + 1);
                     }
+                } catch (Throwable ignored) {
                 }
             }
             if (expanded) return;
         }
         out.add(mod);
+    }
+
+    /**
+     * Modifier 基础件缓存（类/空链/then/offset A01）：对话框/
+     * 审批/文件行/箭头每次 compose 都 Class.forName+扫方法表
+     * 构造 offset，旧路全在组合热路径反射。按 ClassLoader 身份
+     * 缓存一份，构造口径与旧路一字不变。
+     * parts = {cl, modCls, empty, then, offsetA01}
+     */
+    private static volatile Object[] MOD_PARTS;
+
+    private static Object[] modParts(ClassLoader cl) throws Exception {
+        Object[] hit = MOD_PARTS;
+        if (hit != null && hit[0] == cl) return hit;
+        Class<?> mod = Class.forName("X.3du", false, cl);
+        Object empty = mod.getField("A00").get(null);
+        Method then = mod.getMethod("B0u", mod);
+        then.setAccessible(true);
+        Method a01 = null;
+        Class<?> offset = Class.forName("X.3SE", false, cl);
+        for (Method m : offset.getDeclaredMethods()) {
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 3 && pt[0].getName().equals("X.3du")
+                    && pt[1] == float.class && pt[2] == float.class
+                    && "A01".equals(m.getName())) {
+                a01 = m;
+                break;
+            }
+        }
+        if (a01 != null) a01.setAccessible(true);
+        Object[] parts = new Object[]{cl, mod, empty, then, a01};
+        MOD_PARTS = parts;
+        return parts;
     }
 
     /**
@@ -590,7 +679,8 @@ public final class MuseBarHook {
                                        int[] cnt) {
         if (modifier == null) return null;
         try {
-            Class<?> modCls = Class.forName("X.3du", false, cl);
+            Object[] parts = modParts(cl);
+            Class<?> modCls = (Class<?>) parts[1];
             // 真机日志（0.2.152）：fold 方法按 X.84D 签名找不到、链背景
             // 摘 0 个。改走字段遍历：CombinedModifier 的外/内层字段类型
             // 都是 modifier 接口，递归展开到叶子元素，不靠 fold 签名。
@@ -609,7 +699,7 @@ public final class MuseBarHook {
                 if (sb.length() > 0) sb.append(',');
                 sb.append(e == null ? "null" : e.getClass().getName());
             }
-            if (BG_SEEN.add("chain|" + sb) && BG_SEEN.size() <= 4) {
+            if (seenOnce(BG_SEEN, "chain|" + sb) && BG_SEEN.size() <= 4) {
                 Glass.log("Muse:底色识别 modifier链元素=[" + sb + "]");
             }
             java.util.List<Object> keep = new java.util.ArrayList<Object>();
@@ -623,9 +713,8 @@ public final class MuseBarHook {
                 }
             }
             if (!changed) return modifier;
-            Object result = modCls.getField("A00").get(null);
-            Method then = modCls.getMethod("B0u", modCls);
-            then.setAccessible(true);
+            Object result = parts[2];
+            Method then = (Method) parts[3];
             for (Object e : keep) result = then.invoke(result, e);
             return result;
         } catch (Throwable t) {
@@ -1243,22 +1332,10 @@ public final class MuseBarHook {
     /** 固定 offset(0,offDp) modifier 本体（X/3SE.A01，0.2.197 真机没闪）。 */
     private static Object fixedOffsetModifier(ClassLoader cl, float offDp) {
         try {
-            Class<?> mod = Class.forName("X.3du", false, cl);
-            Object empty = mod.getField("A00").get(null);
-            Class<?> offset = Class.forName("X.3SE", false, cl);
-            Method a01 = null;
-            for (Method m : offset.getDeclaredMethods()) {
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 3 && pt[0].getName().equals("X.3du")
-                        && pt[1] == float.class && pt[2] == float.class
-                        && "A01".equals(m.getName())) {
-                    a01 = m;
-                    break;
-                }
-            }
+            Object[] parts = modParts(cl);
+            Method a01 = (Method) parts[4];
             if (a01 == null) return null;
-            a01.setAccessible(true);
-            return a01.invoke(null, empty, 0f, offDp);
+            return a01.invoke(null, parts[2], 0f, offDp);
         } catch (Throwable t) {
             Glass.warnOnce("muse-offset-fixed",
                     "Muse:固定offset构造失败 " + t);
@@ -1270,13 +1347,11 @@ public final class MuseBarHook {
     private static Object offsetOuter(Object modifier, ClassLoader cl,
                                       float offDp) {
         try {
-            Class<?> mod = Class.forName("X.3du", false, cl);
-            Object empty = mod.getField("A00").get(null);
+            Object[] parts = modParts(cl);
             Object off = fixedOffsetModifier(cl, offDp);
             if (off == null) return null;
-            Method then = mod.getMethod("B0u", mod);
-            then.setAccessible(true);
-            return then.invoke(off, modifier == null ? empty : modifier);
+            Method then = (Method) parts[3];
+            return then.invoke(off, modifier == null ? parts[2] : modifier);
         } catch (Throwable t) {
             Glass.warnOnce("muse-offset-outer",
                     "Muse:offset最外层构造失败 " + t);
@@ -1542,7 +1617,8 @@ public final class MuseBarHook {
     private static Object pressChainBackground90(Object modifier,
                                                  ClassLoader cl)
             throws Exception {
-        Class<?> modCls = Class.forName("X.3du", false, cl);
+        Object[] parts = modParts(cl);
+        Class<?> modCls = (Class<?>) parts[1];
         java.util.List<Object> elements = new java.util.ArrayList<Object>();
         collectElements(modifier, modCls, elements, 0);
         if (elements.isEmpty()) return null;
@@ -1605,16 +1681,15 @@ public final class MuseBarHook {
             out.add(pressed);
         }
         if (!changed) {
-            if (BG_SEEN.add("composer-chain|" + sb)) {
+            if (seenOnce(BG_SEEN, "composer-chain|" + sb)) {
                 Glass.log("Muse:对话框链里没有可压背景元素"
                         + " 链元素=[" + sb + "] 背景可能在更外层"
                         + "Surface，靠节点身份记忆压90%");
             }
             return null;
         }
-        Object result = modCls.getField("A00").get(null);
-        Method then = modCls.getMethod("B0u", modCls);
-        then.setAccessible(true);
+        Object result = parts[2];
+        Method then = (Method) parts[3];
         for (Object e : out) result = then.invoke(result, e);
         int cn = COMPOSER_CHAIN_PRESSED.incrementAndGet();
         if (cn == 1 || cn % 50 == 0) {
@@ -1715,10 +1790,9 @@ public final class MuseBarHook {
             }
         }
         if (removed[0] == 0) return modifier;
-        Class<?> mod = Class.forName("X.3du", false, cl);
-        Object result = mod.getField("A00").get(null);
-        Method then = mod.getMethod("B0u", mod);
-        then.setAccessible(true);
+        Object[] parts = modParts(cl);
+        Object result = parts[2];
+        Method then = (Method) parts[3];
         for (Object e : keep) result = then.invoke(result, e);
         return result;
     }
@@ -1793,12 +1867,9 @@ public final class MuseBarHook {
                                     : composerOffsetDp();
                             Object off = fixedOffsetModifier(cl, offDp);
                             if (off != null) {
-                                Class<?> mod = Class.forName("X.3du",
-                                        false, cl);
-                                Object empty = mod.getField("A00")
-                                        .get(null);
-                                Method then = mod.getMethod("B0u", mod);
-                                then.setAccessible(true);
+                                Object[] parts = modParts(cl);
+                                Object empty = parts[2];
+                                Method then = (Method) parts[3];
                                 args[2] = then.invoke(
                                         base == null ? empty : base, off);
                                 mutated = true;
@@ -2303,7 +2374,7 @@ public final class MuseBarHook {
                         if (MuseDockController.suppressNative()) {
                             Object was = args[30];
                             args[30] = Boolean.TRUE;
-                            if (TAB_ROOT_SEEN.add(page + "|" + was)) {
+                            if (seenOnce(TAB_ROOT_SEEN, page + "|" + was)) {
                                 if (Boolean.TRUE.equals(was)) {
                                     Glass.log("Muse:五页底部留白 页=" + page
                                             + " drawBehindNavigationBars原值已true未改"
@@ -2369,7 +2440,7 @@ public final class MuseBarHook {
                             && MuseDockController.suppressNative()) {
                         float pad = ((Float) args[6]).floatValue();
                         String page = CURRENT_PAGE;
-                        if (PADDING_SEEN.add(page + "|" + pad)) {
+                        if (seenOnce(PADDING_SEEN, page + "|" + pad)) {
                             String line = "Muse:五页骨架留白实测 页=" + page
                                     + " contentBottomPadding=" + pad + "dp"
                                     + " 页面色=" + colorDesc(args[3]);
@@ -2631,7 +2702,7 @@ public final class MuseBarHook {
                         && !CHAT_PADDING_REFS.containsKey(pad)) {
                     CHAT_PADDING_REFS.put(pad, Float.valueOf(bottom));
                 }
-                if (CLEARANCE_SEEN.add(page + "|" + kind + "|" + chain
+                if (seenOnce(CLEARANCE_SEEN, page + "|" + kind + "|" + chain
                         + "|keep" + bottom)) {
                     Glass.log("Muse:内容底部让开 页=" + page + " " + kind
                             + " 原bottom=" + bottom + "dp 已够" + what
@@ -2663,7 +2734,7 @@ public final class MuseBarHook {
                 CHAT_PADDING_REFS.put(raised, Float.valueOf(bottom));
             }
             args[defaultIdx] = Integer.valueOf(def & ~defaultBit);
-            if (CLEARANCE_SEEN.add(page + "|" + kind + "|" + chain
+            if (seenOnce(CLEARANCE_SEEN, page + "|" + kind + "|" + chain
                     + "|" + bottom + ">" + clearance)) {
                 Glass.log("Muse:内容底部让开 页=" + page + " " + kind
                         + " contentPadding bottom " + bottom + "dp→"
@@ -2957,17 +3028,14 @@ public final class MuseBarHook {
                     new java.util.WeakHashMap<Object, Long>());
 
     private static boolean setFieldOf(Object o, String name, Object value) {
-        for (Class<?> c = o.getClass(); c != null && c != Object.class;
-             c = c.getSuperclass()) {
-            try {
-                java.lang.reflect.Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.set(o, value);
-                return true;
-            } catch (Throwable ignored) {
-            }
+        try {
+            java.lang.reflect.Field f = cachedField(o.getClass(), name);
+            if (f == null) return false;
+            f.set(o, value);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
-        return false;
     }
 
     /** 已压过的底部底色带节点（弱引用集）：复查写回。 */
@@ -3193,7 +3261,7 @@ public final class MuseBarHook {
                     // 底色去没去净只看内容层底停不停在屏底上方。
                     LAST_FULLPAGE_DESC = "底=" + rect.bottom + "/"
                             + screenH + " " + desc;
-                    if (BOTTOM_BASE_SEEN.add(
+                    if (seenOnce(BOTTOM_BASE_SEEN,
                             "fullpage|" + CURRENT_PAGE + "|" + desc)) {
                         Glass.log("Muse:整屏不透明层实测 页=" + CURRENT_PAGE
                                 + " 底=" + rect.bottom + "/" + screenH
@@ -3205,7 +3273,7 @@ public final class MuseBarHook {
                         && rect.bottom <= screenH - 20f * density) {
                     LAST_PAGE_COLOR = c;
                     int strip = screenH - rect.bottom;
-                    if (BOTTOM_BASE_SEEN.add("content-short|"
+                    if (seenOnce(BOTTOM_BASE_SEEN, "content-short|"
                             + CURRENT_PAGE + "|" + rect.bottom + "|" + c)) {
                         Glass.warn("Muse:五页底色没去净 页=" + CURRENT_PAGE
                                 + " 内容层底=" + rect.bottom + "/" + screenH
@@ -3220,7 +3288,7 @@ public final class MuseBarHook {
                     return true;
                 }
             }
-            if (BOTTOM_BASE_SEEN.add("skip|" + desc)) {
+            if (seenOnce(BOTTOM_BASE_SEEN, "skip|" + desc)) {
                 Glass.log("Muse:底部底色候选未压（高度不是底色带量级，"
                         + "整页层不乱压） " + desc);
             }
@@ -3232,7 +3300,7 @@ public final class MuseBarHook {
                 && ((Long) color).longValue() == 0L) {
             LAST_GRADIENT_DESC = "已透明 " + desc
                     + " 底距屏底=" + (screenH - rect.bottom) + "px";
-            if (known && BOTTOM_BASE_SEEN.add("verified-strip|" + desc)) {
+            if (known && seenOnce(BOTTOM_BASE_SEEN, "verified-strip|" + desc)) {
                 Glass.log("Muse:渐变节点仍透明（只这一节点，不代表底色去净） "
                         + desc);
             }
@@ -3254,7 +3322,7 @@ public final class MuseBarHook {
                 // 已压过的渐变色标已全透明，不再改动=复查通过。
                 LAST_GRADIENT_DESC = "已透明 " + desc
                         + " 底距屏底=" + (screenH - rect.bottom) + "px";
-                if (BOTTOM_BASE_SEEN.add("verified-brush|" + desc)) {
+                if (seenOnce(BOTTOM_BASE_SEEN, "verified-brush|" + desc)) {
                     Glass.log("Muse:渐变节点仍透明（只这一节点，不代表底色去净） " + desc);
                 }
             } else {
@@ -3272,7 +3340,7 @@ public final class MuseBarHook {
                     Glass.log("Muse:底部底色带渐变拷贝认不出 已摘渐变"
                             + "纯色压0兜底 " + desc);
                 } else {
-                    Glass.warnOnce("muse-bottom-base-brush-" + desc,
+                    Glass.warnOnce("muse-bottom-base-brush-stripfail",
                             "Muse:底部底色带渐变摘不掉 压透明没生效 "
                                     + desc);
                 }
@@ -3281,7 +3349,7 @@ public final class MuseBarHook {
             long c = ((Long) color).longValue();
             long cleared = clearAlpha(c);
             if (cleared == c) {
-                if (known && BOTTOM_BASE_SEEN.add("verified|" + desc)) {
+                if (known && seenOnce(BOTTOM_BASE_SEEN, "verified|" + desc)) {
                     Glass.log("Muse:底色带节点仍透明（只这一节点，不代表底色去净） " + desc);
                 }
             } else {
@@ -3296,7 +3364,7 @@ public final class MuseBarHook {
                 }
             }
         } else {
-            if (BOTTOM_BASE_SEEN.add("nocolor|" + desc)) {
+            if (seenOnce(BOTTOM_BASE_SEEN, "nocolor|" + desc)) {
                 Glass.warn("Muse:底部底色带节点无纯色无渐变 压不了 " + desc);
             }
         }
@@ -3333,34 +3401,87 @@ public final class MuseBarHook {
      * 它、读出空——18:53 真机日志「A05为空」就是读错了这一层，
      * 不是 coordinator 真的没有。按声明类+类型认，不按名字猜。
      */
-    private static Object coordinatorOf(Object node) {
-        for (Class<?> c = node.getClass(); c != null && c != Object.class;
+    /**
+     * 字段反射缓存（2027-01-01 查闪退风险）：背景节点绘制钩子
+     * AEO 是全 App 每个背景节点每帧都进，旧路每节点每帧
+     * getDeclaredField/setAccessible/getMethods 全反射扫描，
+     * 聊天流式输出+采样重画时主线程被反射吃满，ANR 后系统
+     * 杀进程外观就是闪退/杀后台。字段/方法按类缓存后每帧只
+     * 剩 Field.get/Method.invoke，认法口径不变。
+     */
+    private static final java.util.Map<Class<?>, java.util.Map<String, Object>>
+            FIELD_CACHE = new java.util.concurrent.ConcurrentHashMap<Class<?>, java.util.Map<String, Object>>();
+    private static final Object NO_FIELD = new Object();
+
+    private static java.lang.reflect.Field cachedField(Class<?> cls,
+                                                       String name) {
+        java.util.Map<String, Object> byName = FIELD_CACHE.get(cls);
+        if (byName == null) {
+            byName = new java.util.concurrent.ConcurrentHashMap<String, Object>();
+            java.util.Map<String, Object> prev =
+                    FIELD_CACHE.putIfAbsent(cls, byName);
+            if (prev != null) byName = prev;
+        }
+        Object hit = byName.get(name);
+        if (hit != null) {
+            return hit == NO_FIELD ? null
+                    : (java.lang.reflect.Field) hit;
+        }
+        java.lang.reflect.Field found = null;
+        for (Class<?> c = cls; c != null && c != Object.class;
              c = c.getSuperclass()) {
-            if (!"X.3sb".equals(c.getName())) continue;
             try {
-                java.lang.reflect.Field f = c.getDeclaredField("A05");
-                if (!"X.3sN".equals(f.getType().getName())) return null;
-                f.setAccessible(true);
-                return f.get(node);
+                found = c.getDeclaredField(name);
+                found.setAccessible(true);
+                break;
             } catch (Throwable ignored) {
-                return null;
             }
         }
-        return null;
+        byName.put(name, found == null ? NO_FIELD : found);
+        return found;
+    }
+
+    private static volatile java.lang.reflect.Field COORD_FIELD;
+    private static volatile Class<?> COORD_FIELD_OWNER;
+
+    private static Object coordinatorOf(Object node) {
+        try {
+            java.lang.reflect.Field f = COORD_FIELD;
+            if (f == null || COORD_FIELD_OWNER != node.getClass()) {
+                f = null;
+                for (Class<?> c = node.getClass();
+                     c != null && c != Object.class;
+                     c = c.getSuperclass()) {
+                    if (!"X.3sb".equals(c.getName())) continue;
+                    java.lang.reflect.Field cand =
+                            c.getDeclaredField("A05");
+                    if (!"X.3sN".equals(cand.getType().getName())) {
+                        return null;
+                    }
+                    cand.setAccessible(true);
+                    f = cand;
+                    break;
+                }
+                COORD_FIELD = f;
+                COORD_FIELD_OWNER = node.getClass();
+            }
+            return f == null ? null : f.get(node);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object fieldOf(Object o, String name) {
-        for (Class<?> c = o.getClass(); c != null && c != Object.class;
-             c = c.getSuperclass()) {
-            try {
-                java.lang.reflect.Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(o);
-            } catch (Throwable ignored) {
-            }
+        try {
+            java.lang.reflect.Field f = cachedField(o.getClass(), name);
+            return f == null ? null : f.get(o);
+        } catch (Throwable ignored) {
+            return null;
         }
-        return null;
     }
+
+    private static final java.util.Map<Class<?>, Method[]> COORD_METHODS =
+            new java.util.concurrent.ConcurrentHashMap<Class<?>, Method[]>();
 
     private static void measureBottomBaseNode(Object node) throws Exception {
         if (node == null || !MuseDockController.suppressNative()) return;
@@ -3380,23 +3501,30 @@ public final class MuseBarHook {
                             + " 颜色=" + colorDesc(fieldOf(node, "A01")));
             return;
         }
-        Method aur = null;
-        Method abv = null;
-        for (Method m : coord.getClass().getMethods()) {
-            if ("AUR".equals(m.getName()) && m.getParameterCount() == 0
-                    && m.getReturnType() == long.class) aur = m;
-            if ("Abv".equals(m.getName()) && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0] == long.class
-                    && m.getReturnType() == long.class) abv = m;
+        Method[] coordMethods = COORD_METHODS.get(coord.getClass());
+        if (coordMethods == null) {
+            Method aurFound = null;
+            Method abvFound = null;
+            for (Method m : coord.getClass().getMethods()) {
+                if ("AUR".equals(m.getName()) && m.getParameterCount() == 0
+                        && m.getReturnType() == long.class) aurFound = m;
+                if ("Abv".equals(m.getName()) && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == long.class
+                        && m.getReturnType() == long.class) abvFound = m;
+            }
+            if (aurFound != null) aurFound.setAccessible(true);
+            if (abvFound != null) abvFound.setAccessible(true);
+            coordMethods = new Method[]{aurFound, abvFound};
+            COORD_METHODS.put(coord.getClass(), coordMethods);
         }
+        Method aur = coordMethods[0];
+        Method abv = coordMethods[1];
         if (aur == null || abv == null) {
             Glass.warnOnce("muse-bottom-base-coord",
                     "Muse:coordinator坐标方法没定准 AUR=" + (aur != null)
                             + " Abv=" + (abv != null) + " 底部底色带量不到");
             return;
         }
-        aur.setAccessible(true);
-        abv.setAccessible(true);
         long size = ((Number) aur.invoke(coord)).longValue();
         int w = (int) (size >> 32);
         int h = (int) (size & 0xFFFFFFFFL);
@@ -3447,7 +3575,7 @@ public final class MuseBarHook {
                 && nodeRect.bottom <= 280f * density
                 && Math.abs(nodeRect.centerX() - screenW / 2)
                         <= 12f * density) {
-            if (BOTTOM_BASE_SEEN.add("status-pill|" + nodeRect.left
+            if (seenOnce(BOTTOM_BASE_SEEN, "status-pill|" + nodeRect.left
                     + "," + nodeRect.top + "-" + nodeRect.right
                     + "," + nodeRect.bottom + "|" + colorDesc(color))) {
                 Glass.log("Muse:状态胶囊实测 矩形=" + nodeRect.left
