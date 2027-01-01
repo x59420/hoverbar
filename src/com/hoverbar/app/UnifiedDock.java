@@ -3286,7 +3286,8 @@ public final class UnifiedDock {
             dock.setTranslationZ(0f);
             if (h.shield != null) h.shield.setTranslationZ(0f);
             applyGeometry(h);
-            dock.post(() -> { if (h.live) applyGeometry(h); });
+            final Holder fh = h;
+            dock.post(() -> { if (fh.live) applyGeometry(fh); });
             Glass.log(spec.label() + ":覆盖层真层级 Dock沉到下一层"
                     + " 原因=" + h.externalUnderReason
                     + " 覆盖层=" + viewName(overlay) + " "
