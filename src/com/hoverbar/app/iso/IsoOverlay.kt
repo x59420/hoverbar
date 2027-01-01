@@ -443,9 +443,15 @@ class IsoOverlay private constructor(
     private var onDraggingChangedCallback: Consumer<Boolean>? = null
     @Volatile private var passTouchOutsideDock = false
     @Volatile private var touchInDock = false
+    @Volatile private var disallowParentIntercept = false
+    @Volatile private var interceptDisallowed = false
 
     fun setPassTouchOutsideDock(pass: Boolean) {
         passTouchOutsideDock = pass
+    }
+
+    fun setDisallowParentInterceptOnDockTouch(on: Boolean) {
+        disallowParentIntercept = on
     }
 
     fun setSamplingIntervalMs(ms: Int) {
@@ -454,7 +460,7 @@ class IsoOverlay private constructor(
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (passTouchOutsideDock) {
+        if (passTouchOutsideDock || disallowParentIntercept) {
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     val r = tabsRect
@@ -462,15 +468,29 @@ class IsoOverlay private constructor(
                     touchInDock = r.width() > 0 && r.height() > 0 &&
                         event.x >= r.left - pad && event.x <= r.right + pad &&
                         event.y >= r.top - pad && event.y <= r.bottom + pad
-                    if (!touchInDock) return false
+                    if (disallowParentIntercept && touchInDock) {
+                        // QQ 真层级 Dock 在 DragFrameLayout 主支内：
+                        // 不禁止的话横拖 MOVE 被祖先拦截开侧边层，
+                        // Dock 收 CANCEL 拖不动。只在 Dock 矩形内
+                        // 按下禁止，矩形外内容右滑照旧开侧边。
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        interceptDisallowed = true
+                        log("Dock按下禁止祖先拦截 父层=" +
+                            (parent?.javaClass?.simpleName ?: "无"))
+                    }
+                    if (passTouchOutsideDock && !touchInDock) return false
                 }
                 android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_CANCEL -> {
                     val was = touchInDock
                     touchInDock = false
-                    if (!was) return false
+                    if (interceptDisallowed) {
+                        interceptDisallowed = false
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    if (passTouchOutsideDock && !was) return false
                 }
-                else -> if (!touchInDock) return false
+                else -> if (passTouchOutsideDock && !touchInDock) return false
             }
         }
         return super.dispatchTouchEvent(event)

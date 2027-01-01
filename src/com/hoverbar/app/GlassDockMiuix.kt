@@ -1256,8 +1256,12 @@ private fun LogPage(
         // 警告 / 错误不受这里限制，始终记录。
         ArrowRow(
             Icons.Filled.Description, "只记这几家",
-            if (state.logApps.value.isEmpty()) "未选：详细日志按上面的总开关记全部"
-            else "已选 ${state.logApps.value.size} 家：只记这几家的详细日志",
+            when {
+                state.logApps.value.isEmpty() -> "全不选：不记任何一家的详细日志"
+                state.logApps.value.containsAll(Hosts.all().toList()) ->
+                    "全选：记全部 ${Hosts.count()} 家的详细日志"
+                else -> "已选 ${state.logApps.value.size} 家：只记这几家的详细日志"
+            },
             pal,
         ) { showLogApps = true }
         ArrowRow(
@@ -1283,10 +1287,11 @@ private fun LogPage(
     ) { close ->
         Text(
             "详细日志只记勾选的宿主；警告和错误不受影响，始终记录。" +
-                "一个都不勾 = 按上面的总开关记录全部。",
+                "全不选 = 哪家都不记详细日志。",
             color = pal.sub, fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
-        // 全选/清空（山口 2026-12-27：每次还要单独一个一个选中）。
+        // 全选/全不选（山口 2026-12-27 不要一个一个勾；2027-01-01 明确要全不选）。
+        // 全不选存空名单且真不记详细日志，不再是旧「清空=记全部」。
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
             GlassDialogButton(
                 onClick = { state.setLogApps(Hosts.all().toSet()) },
@@ -1299,7 +1304,7 @@ private fun LogPage(
                 onClick = { state.setLogApps(emptySet()) },
                 modifier = Modifier.weight(1f),
                 insideMargin = PaddingValues(horizontal = 8.dp),
-            ) { Text("清空", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+            ) { Text("全不选", fontSize = 15.sp, maxLines = 1, softWrap = false) }
         }
         Hosts.all().toList().chunked(4).forEach { rowItems ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {

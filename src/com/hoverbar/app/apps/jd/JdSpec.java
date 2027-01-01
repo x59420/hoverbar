@@ -35,7 +35,12 @@ public final class JdSpec implements UnifiedDock.Spec {
             View cell) {
         // 顺带早藏悬浮岛：本方法在挂载验真前的刷新里就被问，
         // 比 onSelectedChanged（验真后）早一帧，岛不闪一下。
-        if (cell != null && cell.getParent() instanceof View
+        // 只格0问时顺带藏一次：一轮刷新五格都问实心，旧路
+        // 每格都全量跑悬浮岛藏匿（逐层描述/反射/写显隐），
+        // 滑动刷新时主线程被它占满（山口 2027-01-01：滑动
+        // 列表有点卡）。一轮一次足够，岛层不分格。
+        if (index == 0 && cell != null
+                && cell.getParent() instanceof View
                 && ((View) cell.getParent()).getClass().getName()
                         .endsWith(".AiNavigationGroup")) {
             JdIsland.hide((View) cell.getParent(), -1);

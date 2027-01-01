@@ -146,8 +146,33 @@ public final class MuseBarHook {
         return d != null && d.intValue() > 0;
     }
 
+    private static volatile int installAttempts = 0;
+    private static volatile boolean navHooked = false;
+
+    static int installAttempts() { return installAttempts; }
+
     public static synchronized int install(ClassLoader cl) {
         if (installed) return hooked;
+        // 锚点类先探活再装（2027-01-01 山口真机 0.2.222
+        // Muse 没生效）：旧路一进来就 installed=true 锁死，
+        // 装载期类加载器还看不到宿主混淆类（分包 dex 没就绪/
+        // 热重载换代类加载器不对）时四个钩子全挂不上、hooked=0，
+        // 之后 resume 只警告不重试，整个进程生命周期 Dock 再也
+        // 挂不上、原生栏原样，就是没生效。探不到锚点类就不装
+        // 任何钩子、不锁死，resume 时换 Activity 类加载器重试；
+        // 探到了才整套装并锁死，不会重复挂。宿主大版本更新
+        // 混淆类改名时探活一直失败，日志明说类名，靠日志坐实。
+        installAttempts++;
+        try {
+            Class.forName(CLS_BAR, false, cl);
+        } catch (Throwable t) {
+            Glass.warn("Muse:底栏锚点类探不到 类=" + CLS_BAR
+                    + " 第" + installAttempts + "次 类加载器="
+                    + (cl == null ? "null" : cl.getClass().getName())
+                    + " 原因=" + t + "（不锁死，resume 重试；"
+                    + "一直探不到多半是 Muse 更新混淆类改名）");
+            return 0;
+        }
         installed = true;
         int n = 0;
         n += hookBar(cl);
@@ -3747,6 +3772,8 @@ public final class MuseBarHook {
      * 重压（applyTransparentNav 记写回次数），不假报拦截已挂。
      */
     private static void hookNavColor() {
+        if (navHooked) return;
+        navHooked = true;
         try {
             Class<?> phoneWindow = Class.forName(
                     "com.android.internal.policy.PhoneWindow");

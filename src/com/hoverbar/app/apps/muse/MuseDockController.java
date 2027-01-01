@@ -47,6 +47,48 @@ public final class MuseDockController {
     }
 
     private static volatile Holder CURRENT;
+
+    /** 玻璃层/挡板标记：热重载换代后认旧代残留层靠它。 */
+    private static final String LAYER_TAG = "hoverbar-muse-dock";
+
+    static {
+        // 热重载拆除登记（2027-01-01 山口真机 0.2.222 Muse
+        // 没生效）：Muse 以前没登记，模块更新换代时旧代玻璃层
+        // 和吃触摸的挡板还留在 decor 里，隔离渲染器已被平台
+        // reset，旧层是死画面/挡点击，新代再挂一层叠上去，
+        // 画面就是没生效或点不动。换代前把本家层全摘掉。
+        com.hoverbar.app.Reload.register(new Runnable() {
+            @Override public void run() {
+                java.util.List<Holder> holders;
+                synchronized (ALL) {
+                    holders = new java.util.ArrayList<Holder>(ALL.values());
+                    ALL.clear();
+                }
+                for (Holder h : holders) {
+                    if (h == null) continue;
+                    h.live = false;
+                    try {
+                        if (h.layer != null) {
+                            View v = h.layer.view();
+                            if (v != null && v.getParent() instanceof ViewGroup) {
+                                ((ViewGroup) v.getParent()).removeView(v);
+                            }
+                            h.layer.dispose();
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (h.shield != null
+                                && h.shield.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) h.shield.getParent())
+                                    .removeView(h.shield);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                CURRENT = null;
+                Glass.log("Muse:热重载旧代 Dock 已拆除 持有=" + holders.size());
+            }
+        });
+    }
     private static volatile int screenW = 0;
     private static volatile int screenH = 0;
     private static volatile float density = 1f;
@@ -732,7 +774,22 @@ public final class MuseDockController {
             h.layer = layer;
             h.act = act;
 
+            // 摘掉旧代残留的本家层（带标记的）：旧代没登记拆除
+            // 时换代后死玻璃层/挡板还留在 decor，叠在新层下面
+            // 挡点击。只摘带本家标记的，宿主自己的层一概不碰。
             try {
+                for (int i = root.getChildCount() - 1; i >= 0; i--) {
+                    View child = root.getChildAt(i);
+                    if (child != null && LAYER_TAG.equals(child.getTag())) {
+                        root.removeViewAt(i);
+                        Glass.log("Muse:已摘旧代残留 Dock 层 类="
+                                + child.getClass().getName());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                layer.view().setTag(LAYER_TAG);
                 root.addView(layer.view(), new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             } catch (Throwable t) {
@@ -745,6 +802,7 @@ public final class MuseDockController {
             // 挡板：整条底部底栏带吃触摸，盖住（已不画的）原生底栏区域。
             try {
                 View shield = new View(act);
+                shield.setTag(LAYER_TAG);
                 shield.setBackgroundColor(android.graphics.Color.TRANSPARENT);
                 shield.setClickable(true);
                 FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(0, 0);

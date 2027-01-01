@@ -39,7 +39,10 @@ public final class TaobaoBaseColor {
         int selected; ViewGroup decor; android.view.ViewTreeObserver.OnPreDrawListener guard;
         View homeCell; String lastFgSig;
         android.view.Choreographer.FrameCallback frameGuard; boolean frameGuardRunning;
-        int guardFrames; int guardCorrections; }
+        int guardFrames; int guardCorrections;
+        // 内容容器延伸记账：原高度/原下边距，拆除/进视频还原。
+        final Map<View,int[]> extendSaved=new WeakHashMap<View,int[]>();
+        int paveGap; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -83,6 +86,28 @@ public final class TaobaoBaseColor {
             } catch (Throwable ignored) {}
         }
         st.paveSaved.clear();
+        for (Map.Entry<View,int[]> e : st.extendSaved.entrySet()) {
+            View v = e.getKey(); int[] orig = e.getValue();
+            try {
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                if (lp != null) {
+                    boolean dirty = false;
+                    if (lp.height != orig[0]) {
+                        lp.height = orig[0]; dirty = true;
+                    }
+                    if (lp instanceof ViewGroup.MarginLayoutParams
+                            && ((ViewGroup.MarginLayoutParams) lp)
+                                    .bottomMargin != orig[1]) {
+                        ((ViewGroup.MarginLayoutParams) lp)
+                                .bottomMargin = orig[1];
+                        dirty = true;
+                    }
+                    if (dirty) v.setLayoutParams(lp);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.extendSaved.clear();
+        st.paveGap = 0;
         for (Map.Entry<View,android.graphics.Rect> e
                 : st.clipSaved.entrySet()) {
             try {
@@ -162,14 +187,14 @@ public final class TaobaoBaseColor {
                 && st.frameGuardRunning) return;
         removeGuard(st);
         st.guard = () -> {
-            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            try { guardTick(bar, decor, st, false); } catch (Throwable ignored) {}
             return true;
         };
         try { decor.getViewTreeObserver().addOnPreDrawListener(st.guard); }
         catch (Throwable ignored) { st.guard = null; }
         st.frameGuard = frameTimeNanos -> {
             if (!st.frameGuardRunning || STATES.get(bar) != st) return;
-            try { guardTick(bar, decor, st); } catch (Throwable ignored) {}
+            try { guardTick(bar, decor, st, true); } catch (Throwable ignored) {}
             if (st.frameGuardRunning && STATES.get(bar) == st) {
                 android.view.Choreographer.getInstance()
                         .postFrameCallback(st.frameGuard);
@@ -204,7 +229,8 @@ public final class TaobaoBaseColor {
         }
         return null;
     }
-    private static void guardTick(View bar, ViewGroup decor, State st) {
+    private static void guardTick(View bar, ViewGroup decor, State st,
+                                  boolean fromFrame) {
         if (STATES.get(bar) != st || !bar.isAttachedToWindow()) return;
         android.view.Window w = windowOf(decor);
         int before = w == null ? 0 : w.getNavigationBarColor();
@@ -237,7 +263,7 @@ public final class TaobaoBaseColor {
             // 通知逐帧跟随（传 -1 不改选中），过渡动画帧由
             // 跟随窗逐帧取前景/mIconView 当前帧，和原生一样
             // 变过去也变回来。
-            if (st.selected == 0) {
+            if (st.selected == 0 && fromFrame) {
                 try {
                     if (st.homeCell == null
                             || !st.homeCell.isAttachedToWindow()) {
@@ -270,6 +296,13 @@ public final class TaobaoBaseColor {
                     for (View v : new java.util.ArrayList<View>(
                             st.clipSaved.keySet())) {
                         openClipBottom(v, decor, st);
+                    }
+                    // 宿主切频道/滚动可能把 tbTabFragment 下
+                    // 边距写回，内容容器又停栏上沿露底条；
+                    // 每 30 帧只读比对延伸链差值才写，不扫
+                    // 滚动层，列表不卡。视频格不延。
+                    if (st.selected != 1) {
+                        extendContentChain(bar, decor, st);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -480,6 +513,64 @@ public final class TaobaoBaseColor {
         UnifiedDock.reapplyTransparentNavExternal(bar);
     }
 
+    /**
+     * 内容容器延伸到屏底（只淘宝）：旧路只给滚动层负下
+     * 边距，滚动层底到 2772 但 tbTabFragment 内容容器和
+     * 页面背景仍停 2616，Dock 后露出条是透明窗/页面底
+     * 色，clip 延底也画不出不存在的背景（0.2.222 真机
+     * 底色还在）。LiquidTab 淘宝同口径：tbTabFragment
+     * 及祖先链 height=MATCH_PARENT、bottomMargin=0，
+     * 链到父层已满屏（>=95% decor 高）或栏父容器为止。
+     * 原高度/下边距记账，拆除/进视频格还原；差值才写。
+     * 返回本轮真改层数。代价：内容容器内底锚悬浮控件
+     * 会随容器下移露出量，真机看悬浮钮/结算栏位置。
+     */
+    private static int extendContentChain(View bar, ViewGroup decor,
+                                          State st) {
+        View content = findContent(bar);
+        if (content == null || decor == null) return 0;
+        int changed = 0;
+        View cur = content;
+        for (int i = 0; i < 8; i++) {
+            Object po = cur.getParent();
+            if (!(po instanceof ViewGroup)) break;
+            ViewGroup parent = (ViewGroup) po;
+            ViewGroup.LayoutParams lp = cur.getLayoutParams();
+            if (lp == null) break;
+            int origMargin = lp instanceof
+                    ViewGroup.MarginLayoutParams
+                    ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin
+                    : 0;
+            if (!st.extendSaved.containsKey(cur)) {
+                st.extendSaved.put(cur,
+                        new int[]{lp.height, origMargin});
+            }
+            boolean dirty = false;
+            if (lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                dirty = true;
+            }
+            if (lp instanceof ViewGroup.MarginLayoutParams
+                    && ((ViewGroup.MarginLayoutParams) lp)
+                            .bottomMargin != 0) {
+                ((ViewGroup.MarginLayoutParams) lp).bottomMargin = 0;
+                dirty = true;
+            }
+            if (dirty) {
+                cur.setLayoutParams(lp);
+                cur.requestLayout();
+                parent.requestLayout();
+                changed++;
+            }
+            if (parent.getHeight() >= decor.getHeight() * 0.95f
+                    || parent == bar.getParent()) {
+                break;
+            }
+            cur = parent;
+        }
+        return changed;
+    }
+
     // 底色未去除（山口 2026-12-28 01:57 真机截图：我的淘宝
     // 页 Dock 后黑带、内容停 Dock 上方）：真层
     // uik_navigation_tab_background@2616 1280x156 和祖先色
@@ -495,7 +586,9 @@ public final class TaobaoBaseColor {
     private static void paveContent(View bar, ViewGroup decor,
                                     int selected, State st) {
         if (selected == 1) {
-            if (!st.paveSaved.isEmpty()) restorePave(st);
+            if (!st.paveSaved.isEmpty() || !st.extendSaved.isEmpty()) {
+                restorePave(st);
+            }
             st.note = "铺底=视频格不铺保控件原生位";
             return;
         }
@@ -511,31 +604,35 @@ public final class TaobaoBaseColor {
         int contentBottom = cloc[1] + content.getHeight();
         int decorBottom = dloc[1] + decor.getHeight();
         int gap = decorBottom - contentBottom;
-        if (gap <= 2) {
-            st.note = "铺底=内容底已到屏底 内容=" + simple(content)
-                    + "#" + idName(content) + " 底=" + contentBottom
-                    + "/" + decorBottom;
-            return;
-        }
         if (gap > barH(bar) * 2) {
             st.note = "铺底=露出" + gap + "px过大不铺 内容底="
                     + contentBottom + "/" + decorBottom;
             return;
         }
+        if (gap > 2) st.paveGap = gap;
+        int paveGap = st.paveGap;
+        // 先延内容容器链到屏底（页面背景跟着铺满 Dock
+        // 后面），再给滚动层补下内边距保末项原生位。
+        // 旧路只延滚动层，容器/背景停栏上沿底条还在。
+        int extended = extendContentChain(bar, decor, st);
         View scroll = largestScroll(content, decor.getWidth(),
                 decor.getHeight(), 0);
         if (scroll == null) {
-            st.note = "铺底=tbTabFragment内没认到整宽滚动层 露出"
-                    + gap + "px";
+            st.note = "铺底=内容容器延屏底改" + extended
+                    + "层 内容底" + contentBottom + "->屏底"
+                    + decorBottom + " 露出" + Math.max(0, gap)
+                    + "px 滚动层没认到(背景已铺，末项留白未补)";
             return;
         }
         int[] sloc = new int[2];
         scroll.getLocationInWindow(sloc);
         int scrollBottom = sloc[1] + scroll.getHeight();
-        // 滚动层底离内容底太远（不是贴底那层）不铺，免误伤。
+        // 滚动层底离内容底太远（不是贴底那层）不补留白，
+        // 容器延伸照旧，免误伤。
         if (contentBottom - scrollBottom > barH(bar) * 2) {
-            st.note = "铺底=滚动层底" + scrollBottom + "离内容底"
-                    + contentBottom + "太远不铺";
+            st.note = "铺底=内容容器延屏底改" + extended
+                    + "层 滚动层底" + scrollBottom + "离内容底"
+                    + contentBottom + "太远不补留白";
             return;
         }
         try {
@@ -546,25 +643,34 @@ public final class TaobaoBaseColor {
                                 scroll.getLayoutParams();
                 int[] orig = st.paveSaved.get(scroll);
                 if (orig == null) {
-                    orig = new int[]{mlp.bottomMargin,
-                            scroll.getPaddingBottom(), -1, -1};
+                    int origMargin = mlp.bottomMargin;
+                    int origPad = scroll.getPaddingBottom();
+                    // 热重载承接旧版负边距铺底：滚动层底已
+                    // 越过内容底，记账原值要把旧延伸量加回，
+                    // 免容器延伸后再叠一截出屏。
+                    int oldExtend = scrollBottom - contentBottom;
+                    if (oldExtend > 2 && paveGap > 2) {
+                        origMargin += oldExtend;
+                        origPad = Math.max(0, origPad - oldExtend);
+                    }
+                    orig = new int[]{origMargin, origPad, -1, -1};
                     st.paveSaved.put(scroll, orig);
                 }
-                int wantMargin = orig[0] - gap;
-                if (mlp.bottomMargin != wantMargin) {
-                    mlp.bottomMargin = wantMargin;
+                // 容器已延伸，滚动层下边距回原值，不再负
+                // 边距叠延伸；下内边距补露出量保末项原生位。
+                if (mlp.bottomMargin != orig[0]) {
+                    mlp.bottomMargin = orig[0];
                     scroll.setLayoutParams(mlp);
                 }
-                int wantPad = orig[1] + gap;
+                int wantPad = orig[1] + paveGap;
                 if (scroll.getPaddingBottom() != wantPad) {
                     scroll.setPadding(scroll.getPaddingLeft(),
                             scroll.getPaddingTop(),
                             scroll.getPaddingRight(), wantPad);
                 }
             }
-            // 祖先 clip 打开，滚动层延伸段不被容器底裁掉；
-            // clipBounds 底边一并延屏底（16:51 日志滚动层底
-            // 已到 2772 底条还在，只开 clipChildren 不够）。
+            // 祖先 clip 打开，内容延伸段不被容器底裁掉；
+            // clipBounds 底边一并延屏底。
             int clipOpened = openClipBottom(scroll, decor, st);
             View cur = scroll;
             for (int i = 0; i < 10; i++) {
@@ -592,13 +698,14 @@ public final class TaobaoBaseColor {
                     && ((ViewGroup) scroll).getClipToPadding()) {
                 ((ViewGroup) scroll).setClipToPadding(false);
             }
-            st.note = "铺底=滚动层" + simple(scroll)
-                    + " " + scroll.getWidth() + "x"
-                    + scroll.getHeight() + " 底" + scrollBottom
-                    + "->屏底" + decorBottom + " 露出" + gap
-                    + "px 负边距+内边距补回 clip底延屏底改"
-                    + clipOpened + "层 内容容器clip="
-                    + content.getClipBounds();
+            st.note = "铺底=内容容器延屏底改" + extended
+                    + "层 内容底" + contentBottom + "->屏底"
+                    + decorBottom + " 露出" + Math.max(0, gap)
+                    + "px 滚动层" + simple(scroll) + " "
+                    + scroll.getWidth() + "x" + scroll.getHeight()
+                    + " 底" + scrollBottom + " 下内边距补"
+                    + paveGap + "px保末项 clip底延屏底改"
+                    + clipOpened + "层";
         } catch (Throwable t) {
             st.note = "铺底=异常" + t;
         }

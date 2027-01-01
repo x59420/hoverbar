@@ -65,8 +65,14 @@ public final class JdEntry {
                     Object entry = args.length > 1 ? args[1] : null;
                     int navId = self instanceof View
                             ? JdIcons.navigationIdOf((View) self) : -1;
-                    if (self instanceof View && navId == 0) {
-                        if (Boolean.TRUE.equals(r)) {
+                    // 回顶 mode=1 不看返回值：宿主已在顶部/引导
+                    // 状态已清时可能 return false，旧路只认 true，
+                    // 回顶通知被吞、Dock 箭头不肯变回首页图
+                    // （山口 2027-01-01 真机）。mode=0 仍只认
+                    // true，宿主拒引导图时原生本就没箭头。
+                    if (self instanceof View && (navId == 0
+                            || (mode == 1 && navId == -1))) {
+                        if (Boolean.TRUE.equals(r) || mode == 1) {
                             JdIcons.onHomeGuideChanged(
                                     (View) self, mode, entry);
                         } else if (mode == 0) {

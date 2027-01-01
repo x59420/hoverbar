@@ -28,7 +28,9 @@ public final class TaobaoEntry {
      * NavigationTabIndicatorView 有 updateForegroundView/
      * resetGuardianForegroundView/setForegroundView 换图
      * 入口（官方包拆包实证，前景层显隐/装载走这三处），
-     * 精确钩这三个（签名以声明方法为准逐个挂），宿主
+     * updateIconView 是前景生效/图标层显隐落定处（变回
+     * 只恢复 mIconView 可见时走这里），精确钩这四个
+     * （签名以声明方法为准逐个挂，签名去重防重复跟随），宿主
      * 换完当帧通知 Dock 逐帧跟随格0，animIcon 逐帧取
      * 前景/mIconView 当前帧。setSelect 不钩：点 tab 时
      * 五格逐个 setSelect，旧路通知选中格0把选中强推回
@@ -37,7 +39,6 @@ public final class TaobaoEntry {
     private static synchronized void installHomeDynamicHook(
             ClassLoader cl) {
         if (homeHookInstalled || cl == null) return;
-        homeHookInstalled = true;
         int hooked = 0;
         try {
             Class<?> cls = cl.loadClass(
@@ -47,7 +48,8 @@ public final class TaobaoEntry {
                 String name = m.getName();
                 if (!name.equals("updateForegroundView")
                         && !name.equals("resetGuardianForegroundView")
-                        && !name.equals("setForegroundView")) {
+                        && !name.equals("setForegroundView")
+                        && !name.equals("updateIconView")) {
                     continue;
                 }
                 try {
@@ -75,6 +77,7 @@ public final class TaobaoEntry {
                             + " 没挂上 " + t);
                 }
             }
+            if (hooked > 0) homeHookInstalled = true;
             Glass.log("淘宝:首页换图钩子已挂 " + hooked
                     + " 个入口，翻列表动态图当帧逐帧跟随");
         } catch (Throwable t) {

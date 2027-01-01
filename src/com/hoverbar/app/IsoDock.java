@@ -78,6 +78,7 @@ public final class IsoDock implements DockLayer {
     private final Method setUnselectedLabelColorMethod;
     private final Method setFeedCollapsedMethod;
     private final Method setPassTouchOutsideDockMethod;
+    private final Method setDisallowParentInterceptMethod;
     private final Method setSamplingIntervalMsMethod;
     private final Method setOnDraggingChangedMethod;
     private final Method isBrokenMethod;
@@ -106,6 +107,8 @@ public final class IsoDock implements DockLayer {
         this.setFeedCollapsedMethod = iso.getMethod("setFeedCollapsed", boolean.class);
         this.setPassTouchOutsideDockMethod =
                 iso.getMethod("setPassTouchOutsideDock", boolean.class);
+        this.setDisallowParentInterceptMethod = iso.getMethod(
+                "setDisallowParentInterceptOnDockTouch", boolean.class);
         this.setSamplingIntervalMsMethod =
                 iso.getMethod("setSamplingIntervalMs", int.class);
         this.setOnDraggingChangedMethod = iso.getMethod("setOnDraggingChanged", Consumer.class);
@@ -360,6 +363,12 @@ public final class IsoDock implements DockLayer {
     @Override
     public void setPassTouchOutsideDock(boolean pass) {
         invoke(setPassTouchOutsideDockMethod, "setPassTouchOutsideDock", pass);
+    }
+
+    @Override
+    public void setDisallowParentInterceptOnDockTouch(boolean on) {
+        invoke(setDisallowParentInterceptMethod,
+                "setDisallowParentInterceptOnDockTouch", on);
     }
 
     @Override

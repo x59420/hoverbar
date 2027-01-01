@@ -10,7 +10,9 @@ import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -56,17 +58,34 @@ public final class JdIsland {
     private static final Map<View, Saved> SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, Saved>());
     private static String lastDump = "";
+    private static final Map<String, Field> FIELDS =
+            Collections.synchronizedMap(new HashMap<String, Field>());
+    private static WeakReference<View> lastHideBar;
+    private static long lastHideMs;
 
     /** 挂载后/选中变化后调用：藏岛层并记证据日志。 */
     public static void hide(View bar, int selected) {
         if (bar == null) return;
+        // 限频：滑动刷新时本方法被反复调，旧路每回逐层
+        // 描述（getLocationOnScreen）+反射+写显隐全量跑，
+        // 主线程被占满滑动卡。300ms 内同栏只跑一次，
+        // 宿主切 tab 重显胶囊下一次刷新照样藏。
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (lastHideBar != null && lastHideBar.get() == bar
+                && nowMs - lastHideMs < 300L) return;
+        lastHideBar = new WeakReference<View>(bar);
+        lastHideMs = nowMs;
         try {
             StringBuilder dump = new StringBuilder();
             dump.append("京东:悬浮底栏藏匿 选中格=").append(selected)
                     .append(" 锚点=").append(describe(bar));
             // 1) 选中胶囊：先走宿主自己的藏法，再压 alpha/vis 双保险。
-            invokeNoArg(bar, "hideSelectShadowForIsland");
             Object shadow = field(bar, "tabSelectShadow");
+            if (!(shadow instanceof View)
+                    || ((View) shadow).getVisibility() == View.VISIBLE
+                    || ((View) shadow).getAlpha() > 0.01f) {
+                invokeNoArg(bar, "hideSelectShadowForIsland");
+            }
             if (shadow instanceof View) {
                 View sv = (View) shadow;
                 dump.append(" 胶囊层=").append(describe(sv));
@@ -180,8 +199,12 @@ public final class JdIsland {
         save(v, false);
         float beforeAlpha = v.getAlpha();
         int beforeVis = v.getVisibility();
-        v.setAlpha(0f);
-        v.setVisibility(View.INVISIBLE);
+        // 差值才写：同值 setAlpha/setVisibility 也请重绘，
+        // 滑动时反复写就是反复 invalidate。
+        if (v.getAlpha() != 0f) v.setAlpha(0f);
+        if (v.getVisibility() != View.INVISIBLE) {
+            v.setVisibility(View.INVISIBLE);
+        }
         dump.append('=').append(what).append("已藏(alpha ")
                 .append(beforeAlpha).append("->0 vis ")
                 .append(beforeVis).append("->4 背景=")
@@ -260,16 +283,30 @@ public final class JdIsland {
 
     private static Object field(Object target, String name) {
         if (target == null) return null;
+        String key = target.getClass().getName() + "#" + name;
+        synchronized (FIELDS) {
+            if (FIELDS.containsKey(key)) {
+                Field cached = FIELDS.get(key);
+                if (cached == null) return null;
+                try {
+                    return cached.get(target);
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+        }
         Class<?> cls = target.getClass();
         while (cls != null) {
             try {
                 Field f = cls.getDeclaredField(name);
                 f.setAccessible(true);
+                synchronized (FIELDS) { FIELDS.put(key, f); }
                 return f.get(target);
             } catch (Throwable ignored) {
                 cls = cls.getSuperclass();
             }
         }
+        synchronized (FIELDS) { FIELDS.put(key, null); }
         return null;
     }
 

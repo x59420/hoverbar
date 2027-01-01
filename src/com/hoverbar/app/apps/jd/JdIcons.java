@@ -133,6 +133,21 @@ public final class JdIcons {
     // 上次取到的引导箭头帧：composition 异步还没回来/箭头层
     // 一时画不出时退它，不让首页图在箭头状态里冒充。
     private static Bitmap lastGuideFrame;
+    // 引导箭头显隐以钩子 mode 为准（mode=0 显示/mode=1 回顶
+    // 清掉），不只靠 getGuideIconEntry 是否非空：宿主回顶
+    // 摘箭头层后该字段可能不清，旧路 guideActive 恒真、
+    // captureGuideFrame 认不到箭头层又退上次箭头帧，图标
+    // 回顶部不变回（山口 2027-01-01 真机）。钩子没响过才
+    // 退字段判据。
+    private static boolean guideStateKnown;
+    private static boolean guideShown;
+    private static boolean homeDynamicStateKnown;
+    private static boolean homeDynamicShown;
+    private static Bitmap lastHomeFrame;
+    private static long lastGuideCaptureMs;
+    private static float lastGuideProgress = -1f;
+    private static long lastHomeCaptureMs;
+    private static float lastHomeProgress = -1f;
 
     /** 选中态（实心）直取：clickDrawable.bitmap。 */
     public static Bitmap selectedIcon(int index, View cell) {
@@ -210,6 +225,18 @@ public final class JdIcons {
      */
     public static void onHomeDynamicChanged(View iconView, int mode,
             Object entry) {
+        // 同状态重复通知（滑动中宿主反复调）不重启跟帧/
+        // 不刷日志：旧路每次都 post 逐帧跟随+跟帧续命，
+        // 滑动列表被刷新占满主线程。
+        if (homeDynamicStateKnown
+                && homeDynamicShown == (mode == 0)) return;
+        homeDynamicStateKnown = true;
+        homeDynamicShown = mode == 0;
+        if (mode == 1) {
+            lastHomeFrame = null;
+            lastHomeProgress = -1f;
+            clearPollutedFillCache();
+        }
         Object tabType = field(entry, "tabType");
         Object lottie = field(entry, "lottieString");
         Object icon = field(entry, "icon");
@@ -248,7 +275,7 @@ public final class JdIcons {
                         "京东:首页换图没认到 AiNavigationGroup 祖先，"
                                 + "逐帧跟随没启动，只靠跟帧兜底");
             }
-            ensureHomeTicker(cell);
+            ensureHomeTicker(cell, true);
         });
     }
 
@@ -282,6 +309,17 @@ public final class JdIcons {
      */
     public static void onHomeGuideChanged(View button, int mode,
             Object entry) {
+        // 同状态重复通知不重启跟帧/不刷日志（滑动中宿主
+        // 反复调 changeTabGuideState 时旧路每回都逐帧
+        // 跟随 240 帧+跟帧续命 3 秒，滑动卡）。
+        if (guideStateKnown && guideShown == (mode == 0)) return;
+        guideStateKnown = true;
+        guideShown = mode == 0;
+        if (mode == 1) {
+            lastGuideFrame = null;
+            lastGuideProgress = -1f;
+            clearPollutedFillCache();
+        }
         View iconView = findIconView(button);
         View guide = guideLottieView(button, iconView, 0);
         Glass.log("京东:首页引导箭头 mode=" + mode
@@ -301,7 +339,6 @@ public final class JdIcons {
                         ? "在" : "无")
                 + " 播放中=" + (guide != null && isAnimating(guide))
                 + "，当帧逐帧跟随格0");
-        if (mode == 1) lastGuideFrame = null;
         View bar = null;
         View cur = button;
         for (int i = 0; i < 6 && cur != null; i++) {
@@ -323,7 +360,7 @@ public final class JdIcons {
                                 + " 祖先，逐帧跟随没启动，"
                                 + "只靠跟帧兜底");
             }
-            ensureHomeTicker(button);
+            ensureHomeTicker(button, true);
         });
     }
 
@@ -334,7 +371,19 @@ public final class JdIcons {
     }
 
     private static boolean guideActive(View iconView) {
+        if (guideStateKnown) return guideShown;
         return guideEntryOf(iconView) != null;
+    }
+
+    /** 箭头/动图帧曾进实心缓存（旧 remember）时回顶清掉，
+     * 免得取图节流退路把箭头当落定实心图退回来。 */
+    private static void clearPollutedFillCache() {
+        String desc = LAST_FILL_DESC[0];
+        if (desc != null && (desc.contains("箭头")
+                || desc.contains("动图") || desc.contains("joy"))) {
+            LAST_FILL[0] = null;
+            LAST_FILL_DESC[0] = null;
+        }
     }
 
     /**
@@ -374,6 +423,23 @@ public final class JdIcons {
         try {
             View guide = guideLottieView(cell, iconView, 0);
             if (guide == null) {
+                // 箭头层被宿主摘掉=已回顶变回，原图标层
+                // 恢复显示就清引导状态走首页图，绝不退
+                // 上次箭头帧（旧路回顶部不变回的根因）。
+                // 原图标层还藏着才是 composition 异步未到，
+                // 退上次帧等跟帧。
+                if (iconView == null || iconView.getVisibility()
+                        == View.VISIBLE) {
+                    guideStateKnown = true;
+                    guideShown = false;
+                    lastGuideFrame = null;
+                    lastGuideProgress = -1f;
+                    clearPollutedFillCache();
+                    Glass.logOnce("jd-guide-layer-removed",
+                            "京东:首页箭头层已摘、原图标层恢复，"
+                                    + "引导状态清掉变回首页图");
+                    return null;
+                }
                 Glass.warnOnce("jd-guide-layer-missing",
                         "京东:首页引导状态在但格内没认到独立"
                                 + " LottieAnimationView 箭头层，"
@@ -381,6 +447,21 @@ public final class JdIcons {
                 return lastGuideFrame != null
                         && !lastGuideFrame.isRecycled()
                         ? lastGuideFrame : null;
+            }
+            // 取帧限约 30fps+落定帧缓存：逐帧跟随 120Hz
+            // 每帧画 Lottie+扫墨迹+建三张位图，滑动时
+            // 主线程被取图占满。progress 没变/刚取过直接
+            // 退上次帧同一对象，跟随早停也能停。
+            Object progObj = callNoArg(guide, "getProgress");
+            float progress = progObj instanceof Number
+                    ? ((Number) progObj).floatValue() : -1f;
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (lastGuideFrame != null && !lastGuideFrame.isRecycled()
+                    && ((progress >= 0f
+                            && progress == lastGuideProgress
+                            && !isAnimating(guide))
+                        || nowMs - lastGuideCaptureMs < 33L)) {
+                return lastGuideFrame;
             }
             int w = guide.getWidth();
             int h = guide.getHeight();
@@ -407,7 +488,7 @@ public final class JdIcons {
                                 + " 播放中=" + isAnimating(guide)
                                 + "（composition 异步未到，"
                                 + "跟帧续跑等它）");
-                ensureHomeTicker(cell);
+                ensureHomeTicker(cell, false);
                 return lastGuideFrame != null
                         && !lastGuideFrame.isRecycled()
                         ? lastGuideFrame : null;
@@ -415,9 +496,11 @@ public final class JdIcons {
             Entry entry = trimToSquare(frame, ink, cell);
             if (entry == null) return null;
             entry.route = "首页引导箭头当前帧(独立Lottie层)";
-            remember(index, true, entry);
+            // 不 remember 进实心缓存：箭头是临时状态，回顶后
+            // 退路退它就变不回来。只存 lastGuideFrame。
             lastGuideFrame = entry.out;
-            Object progress = callNoArg(guide, "getProgress");
+            lastGuideCaptureMs = nowMs;
+            lastGuideProgress = progress;
             Glass.logOnce("jd-guide-frame",
                     "京东:首页引导箭头 格0 来源=" + entry.route
                             + " 箭头层=" + w + "x" + h
@@ -441,8 +524,13 @@ public final class JdIcons {
 
     /** 首页特殊入口（回顶部箭头等）在场：引导状态、joy 静态图或 Lottie 播放中。 */
     private static boolean homeDynamicActive(View iconView) {
-        return guideActive(iconView)
-                || field(iconView, "joyRadioStateDrawable") != null
+        if (guideActive(iconView)) return true;
+        if (homeDynamicStateKnown) {
+            // 回顶 mode=1 后 joy 字段可能不清，只认状态+
+            // 回顶动画播放中，不让旧 joy 入口恒真。
+            return homeDynamicShown || isAnimating(iconView);
+        }
+        return field(iconView, "joyRadioStateDrawable") != null
                 || isAnimating(iconView);
     }
 
@@ -475,6 +563,17 @@ public final class JdIcons {
     private static Bitmap captureHomeFrame(int index, View cell,
             View iconView) {
         try {
+            Object progObj = callNoArg(iconView, "getProgress");
+            float progress = progObj instanceof Number
+                    ? ((Number) progObj).floatValue() : -1f;
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (lastHomeFrame != null && !lastHomeFrame.isRecycled()
+                    && ((progress >= 0f
+                            && progress == lastHomeProgress
+                            && !isAnimating(iconView))
+                        || nowMs - lastHomeCaptureMs < 33L)) {
+                return lastHomeFrame;
+            }
             int w = iconView.getWidth();
             int h = iconView.getHeight();
             Bitmap frame = null;
@@ -508,8 +607,10 @@ public final class JdIcons {
             Entry entry = trimToSquare(frame, ink, cell);
             if (entry == null) return null;
             entry.route = route;
-            remember(index, true, entry);
-            Object progress = callNoArg(iconView, "getProgress");
+            // 同箭头帧：不进实心缓存，免回顶退路退旧动图。
+            lastHomeFrame = entry.out;
+            lastHomeCaptureMs = nowMs;
+            lastHomeProgress = progress;
             Glass.logOnce("jd-home-dynamic-frame",
                     "京东:首页动图 格0 来源=" + route
                             + " 图标层=" + iconView.getClass().getName()
@@ -539,15 +640,20 @@ public final class JdIcons {
      * 停时补刷一次落定帧。不调图标层 setImageDrawable，
      * LottieAnimationView 换图会清动画本体。
      */
-    private static void ensureHomeTicker(final View cell) {
+    private static void ensureHomeTicker(final View cell,
+            boolean force) {
         synchronized (JdIcons.class) {
-            // 每次换图都续命：异步 composition 还没回来时
-            // isAnimating=false，旧版一轮就停、动画出画时
-            // 没人取帧。现在 joy 入口在场或刚换图 3 秒内
-            // 都续跑，见过播放且播完才停。
-            tickerDeadlineMs = android.os.SystemClock.uptimeMillis()
-                    + 3000L;
-            tickerSawPlaying = false;
+            // 只有真换图（force）才续命 3 秒等异步
+            // composition。旧路取图每轮都调这里重置
+            // deadline+sawPlaying，跟帧永远停不下来、
+            // 每 33ms 借标签全量刷新，滑动列表卡。
+            if (tickerRunning && tickerCell != null
+                    && tickerCell.get() == cell && !force) return;
+            if (force || !tickerRunning) {
+                tickerDeadlineMs =
+                        android.os.SystemClock.uptimeMillis() + 3000L;
+                tickerSawPlaying = false;
+            }
             if (tickerRunning && tickerCell != null
                     && tickerCell.get() == cell) return;
             tickerRunning = true;
@@ -568,8 +674,28 @@ public final class JdIcons {
                         && (isAnimating(iconView)
                                 || (guide != null
                                         && isAnimating(guide)));
-                if (playing) tickerSawPlaying = true;
-                triggerHomeRefresh(cell);
+                if (playing && !tickerSawPlaying) {
+                    tickerSawPlaying = true;
+                    // composition 晚到才开始播时逐帧跟随
+                    // 可能已早停，补启动一次跟随取动画帧；
+                    // 之后播放中靠跟随取帧，这里不触发。
+                    View cur = cell;
+                    for (int i = 0; i < 6 && cur != null; i++) {
+                        if (cur.getClass().getName()
+                                .endsWith(".AiNavigationGroup")) {
+                            UnifiedDock.selectedChangedExternal(cur, 0);
+                            break;
+                        }
+                        Object parent = cur.getParent();
+                        cur = parent instanceof View
+                                ? (View) parent : null;
+                    }
+                }
+                // 播放中逐帧跟随已在取帧，这里只在等
+                // composition（没播但状态在）时低频触发
+                // 刷新探它到没到，不再每 33ms 全量刷新
+                // 和滑动抢主线程。
+                if (!playing) triggerHomeRefresh(cell);
                 long now = android.os.SystemClock.uptimeMillis();
                 boolean keep = attached && (playing
                         || (!tickerSawPlaying && now < tickerDeadlineMs
@@ -585,7 +711,7 @@ public final class JdIcons {
                             + "，已补刷落定帧");
                     return;
                 }
-                cell.postDelayed(this, 33L);
+                cell.postDelayed(this, playing ? 33L : 100L);
             }
         }, 33L);
     }
@@ -661,6 +787,27 @@ public final class JdIcons {
                 return fallback(index, selected, state,
                         "格内没认到 AiNavigationIconView");
             }
+            if (selected && index == 0 && guideActive(iconView)
+                    && guideStateKnown) {
+                // 选中态下箭头层 GONE 且原图标层已恢复=
+                // 回顶已变回（钩子 mode=1 可能没响到），
+                // 清状态走首页图。切走未选中时箭头层也
+                // GONE，那是拖动要露的落定箭头，不清。
+                View guideNow = guideLottieView(cell, iconView, 0);
+                if (guideNow != null
+                        && guideNow.getVisibility() == View.GONE
+                        && iconView.getVisibility() == View.VISIBLE
+                        && Boolean.TRUE.equals(
+                                field(iconView, "isCheck"))) {
+                    guideShown = false;
+                    lastGuideFrame = null;
+                    lastGuideProgress = -1f;
+                    clearPollutedFillCache();
+                    Glass.logOnce("jd-guide-gone-reverted",
+                            "京东:首页箭头层GONE原图标层恢复，"
+                                    + "引导状态清掉变回首页图");
+                }
+            }
             if (selected && index == 0 && guideActive(iconView)) {
                 // Ai 界面箭头真路子：原图标层已被宿主藏起来，
                 // 箭头在格内独立 Lottie 层，取它当前帧/落定
@@ -671,7 +818,7 @@ public final class JdIcons {
                 if (guideFrame != null) {
                     View guide = guideLottieView(cell, iconView, 0);
                     if (guide != null && isAnimating(guide)) {
-                        ensureHomeTicker(cell);
+                        ensureHomeTicker(cell, false);
                     }
                     return guideFrame;
                 }
@@ -681,7 +828,7 @@ public final class JdIcons {
                 Bitmap frame = captureHomeFrame(index, cell, iconView);
                 if (frame != null) {
                     if (isAnimating(iconView)) {
-                        ensureHomeTicker(cell);
+                        ensureHomeTicker(cell, false);
                     }
                     return frame;
                 }

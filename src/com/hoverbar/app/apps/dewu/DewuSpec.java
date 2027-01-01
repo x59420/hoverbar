@@ -31,9 +31,9 @@ public final class DewuSpec implements UnifiedDock.Spec {
     @Override public boolean keepNavTransparentWhenBarHidden() {
         return true;
     }
-    // 条带采样全格：整树采样每 16ms 把宿主树重画一遍，
-    // 得物动态图层/主题层绘制带失效，Dock 周围一直闪；
-    // 只画 Dock 条带相交层、33ms 重录，玻璃跟滚动不冻。
+    // 采样降帧全格：得物动态图层/主题层绘制带失效，Dock
+    // 周围一直闪；全家保留层采样下本家仍 33ms 重录，
+    // 玻璃跟滚动不冻。
     @Override public boolean stripSamplingOnTab(int selected) {
         return true;
     }

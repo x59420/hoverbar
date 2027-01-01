@@ -128,6 +128,17 @@ import java.util.WeakHashMap;
  * 进直播晚挂的粉条不用切走切回就抬对。可见底认主导
  * 子层放宽右内缩容差（发电波钮右 margin 15dp，旧门
  * 右贴 4px 认不到子层、按容器底多抬内缩量）。
+ *
+ * 右下悬浮先跳底部再抬高（2027-01-01 山口真机 0.2.222
+ * 直播截图粉条贴 Dock 后）：旧路悬浮补扫每 180 帧才
+ * due、还走 postOnAnimation 的 apply，悬浮原生低位先
+ * 上屏几帧到几秒才被抬；切格藏起的已记账层又被还原
+ * 销账，切回来原生低位重演一遍。改法只陌陌：守卫
+ * preDraw 当帧抬（切格后 240 帧内每 3 帧扫、之后每
+ * 30 帧、页签名变当帧扫），绘制前纠正低位不上屏；
+ * 已记账层藏起不还原不销账（还挂着就留抬量，切回来
+ * 首帧就在 Dock 上方，位置不对由当帧重算降回），
+ * 脱离窗口才还原销账防泄漏。
  */
 public final class MomoBaseColor {
 
@@ -425,15 +436,26 @@ public final class MomoBaseColor {
                 }
                 // 没去净重试隔 60 帧扫一次防切格卡顿，签名变/
                 // 目标失效隔 20 帧立刻补。
-                // 右下悬浮运营层异步出现、页根签名不变：
-                // 每 180 帧顺带扫一次抬高，不等切格。
-                boolean floatDue = state.guardFrames
-                        - state.lastFloatScanFrame >= 180;
+                // 右下悬浮先跳底部再抬高（2027-01-01）：
+                // 旧路每 180 帧 due 后 postOnAnimation 跑
+                // apply，悬浮原生低位先上屏才被抬。改守卫
+                // preDraw 当帧扫抬：切格后 240 帧内每 3 帧
+                // （异步挂上/布局落定都在这窗）、之后每 30
+                // 帧、页签名变（子层挂上）当帧扫，绘制前
+                // 纠正低位不上屏。栏藏着二级页不扫不抬。
+                boolean floatEarly = state.guardFrames
+                        - state.selectFrame <= 240;
+                boolean floatDue = barNow.getVisibility()
+                        == View.VISIBLE
+                        && (sigChanged
+                        || state.guardFrames
+                                - state.lastFloatScanFrame
+                                >= (floatEarly ? 3 : 30));
                 if (floatDue) {
                     state.lastFloatScanFrame = state.guardFrames;
+                    raiseFloats(barNow, decorNow, state);
                 }
-                boolean due = floatDue
-                        || (sigChanged || sparse || regressed)
+                boolean due = (sigChanged || sparse || regressed)
                         && state.guardFrames - state.lastApplyFrame
                         >= 20
                         || retryDirty
@@ -902,15 +924,18 @@ public final class MomoBaseColor {
             List<View> floats = new ArrayList<>();
             collectFloats(host, wrapper, decor, dloc, density,
                     targetBottom, state, 0, floats);
-            // 已记账但本轮没扫到（切格藏起/换层/脱离）：
-            // 还原原下边距/translationY 并销账，下一格出现
-            // 时按原生位置重新认，不带着上一格的抬量。
+            // 已记账但本轮没扫到：还挂着只是藏起（切格）
+            // 不还原不销账——旧路还原后切回来悬浮原生
+            // 低位先上屏、扫到才抬，就是先跳底部再抬高；
+            // 留着抬量切回来首帧就在 Dock 上方，本格原生
+            // 位置不同由下面按原值重算降回/补抬。脱离
+            // 窗口的才还原销账防强引用泄漏旧层。
             List<View> stale = new ArrayList<>();
             for (Map.Entry<View, FloatRec> e
                     : state.floatSaved.entrySet()) {
                 View v = e.getKey();
                 if (!floats.contains(v)
-                        && (!v.isAttachedToWindow() || !v.isShown())) {
+                        && !v.isAttachedToWindow()) {
                     stale.add(v);
                 }
             }

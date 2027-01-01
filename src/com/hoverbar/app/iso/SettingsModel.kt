@@ -11,7 +11,7 @@ internal interface SettingsModel {
     /** 启用着玻璃 Dock 的宿主包名。 */
     val hostsEnabled: MutableState<Set<String>>
     val logEnabled: MutableState<Boolean>
-    /** 按家日志开关：只记这些宿主的 I 级流水（空 = 全部按总开关）。 */
+    /** 按家日志开关：只记这些宿主的 I 级流水（空 = 全不选，哪家都不记）。 */
     val logApps: MutableState<Set<String>>
     val themeMode: MutableState<Int>
     /** 设置页悬浮底栏：0=Miuix（默认），1=玻璃。 */
@@ -33,7 +33,7 @@ internal interface SettingsModel {
     fun setCatExpanded(cat: String, expanded: Boolean)
     fun setLogEnabled(value: Boolean)
     fun setLogApp(pkg: String, value: Boolean)
-    /** 日志宿主一键全选/清空（山口 2026-12-27：不要一个一个勾）。 */
+    /** 日志宿主一键全选/全不选（山口 2026-12-27 不要一个一个勾；2027-01-01 要全不选）。 */
     fun setLogApps(pkgs: Set<String>)
     fun setThemeMode(value: Int)
     fun setFloatingBar(value: Int)

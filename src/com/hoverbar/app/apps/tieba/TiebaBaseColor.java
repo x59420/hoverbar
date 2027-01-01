@@ -33,6 +33,10 @@ import java.util.WeakHashMap;
  * 绘制前守卫常驻（只贴吧）：消息页管理按钮对位+导航栏
  * 色/分隔线/对比度，复查窗过期后宿主异步写回当帧压掉，
  * 只在原生栏可见时守导航栏，栏藏着的二级页不碰。
+ * 2027-01-01 山口真机 0.2.222：消息底色又回来了、我的
+ * 底部内容被 Dock 挡住。消息/我的格守卫每 30 帧绘制前
+ * 重跑本家 apply（压色带+铺底）补晚建/写回层，我的格
+ * 铺底下内边距补到导航区+76dp 保末项停 Dock 上方。
  * 日志只报实测：清了几层、父链名字、导航栏色、原生栏背景/alpha。
  */
 public final class TiebaBaseColor {
@@ -54,7 +58,9 @@ public final class TiebaBaseColor {
         Window guardWindow;
         int navGuardCorrections;
         // 进吧已认到的铺底滚动层缓存：复查窗内不逐帧全树重找。
-        View jinbaTarget; }
+        View jinbaTarget;
+        // 消息/我的常驻补清帧计数（见 installPreDrawGuard）。
+        int guardFrames; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -563,6 +569,26 @@ public final class TiebaBaseColor {
                     if (st.selected == 3) {
                         raiseManage(bar, decor, st);
                     }
+                    // 消息底色回来/我的底部被挡（2027-01-01）：
+                    // 复查窗（消息 240 帧/我的 60 帧）过期后
+                    // 宿主晚建色带、写回背景/边距/内边距没人
+                    // 补，底色停着、末项沉回 Dock 后。只消息/
+                    // 我的两格每 30 帧绘制前重跑 apply 补压
+                    // 补铺，写只写差值（press/pave 幂等），
+                    // 栏藏着的二级页不碰。宿主写回/晚建层
+                    // 本身请重绘，preDraw 当帧纠正不上屏。
+                    st.guardFrames++;
+                    if ((st.selected == 3 || st.selected == 4)
+                            && bar.getVisibility() == View.VISIBLE
+                            && st.guardFrames % 30 == 0) {
+                        try {
+                            apply(bar, decor, st.selected, st, 0);
+                        } catch (Throwable t) {
+                            if (st.errNote.isEmpty()) {
+                                st.errNote = "常驻补清异常=" + t;
+                            }
+                        }
+                    }
                 }
                 return true;
             }
@@ -664,6 +690,22 @@ public final class TiebaBaseColor {
         } catch (Throwable ignored) {}
     }
 
+    /** 主屏导航区高度：虚拟屏 0，Dock 坐在导航区上方。 */
+    private static int navInset(View decor) {
+        try {
+            android.view.WindowInsets wi =
+                    decor.getRootWindowInsets();
+            if (wi == null) return 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return wi.getInsets(android.view.WindowInsets
+                        .Type.navigationBars()).bottom;
+            }
+            return wi.getSystemWindowInsetBottom();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
     /**
      * 内容铺到屏底（山口 2026-12-30：只有首页去除了底色）。
      * 原因：本家旧版只压祖先/兄弟色带透明，不动内容位置；
@@ -761,6 +803,34 @@ public final class TiebaBaseColor {
                     + (idName(target) == null ? ""
                             : "#" + idName(target));
             if (gap <= 2) {
+                // 我的格末项让开 Dock（2027-01-01 底部被挡）：
+                // 旧路下内边距只补到原生栏上沿，Dock 高
+                // 64+离底 8 比原生栏高一截，末项停在 Dock
+                // 后。只我的格把下内边距补到末项停 Dock
+                // 上沿上方 4dp（导航区+76dp），clip 关照旧
+                // 内容从 Dock 后滚过，原值记账拆除还原。
+                if (selected == 4) {
+                    int wantPad = bottom - screenBottom
+                            + navInset(decor)
+                            + (int) (76 * density);
+                    if (target.getPaddingBottom() < wantPad) {
+                        int[] rec0 = st.paved.get(target);
+                        if (rec0 == null) {
+                            ViewGroup.LayoutParams lp0 =
+                                    target.getLayoutParams();
+                            int origMargin = lp0 instanceof
+                                    ViewGroup.MarginLayoutParams
+                                    ? ((ViewGroup.MarginLayoutParams)
+                                            lp0).bottomMargin : 0;
+                            rec0 = new int[] {0, origMargin,
+                                    target.getPaddingBottom()};
+                            st.paved.put(target, rec0);
+                        }
+                        target.setPadding(target.getPaddingLeft(),
+                                target.getPaddingTop(),
+                                target.getPaddingRight(), wantPad);
+                    }
+                }
                 // 层底到屏底但下内边距留位+clipToPadding 时
                 // 条目仍切在栏上沿，条带露层背景纯色（消息页
                 // 就是这路）。关 clip 让条目填进条带，下内边距
@@ -791,6 +861,17 @@ public final class TiebaBaseColor {
             }
             int[] rec = st.paved.get(target);
             int applied = rec == null ? 0 : rec[0];
+            // 宿主把下边距重置回原值时已补量归零重算，
+            // 不拿累计量撞封顶拒绝再铺（常驻补清每 30 帧
+            // 重跑，累计不归零迟早超封顶、底色就停着）。
+            if (rec != null
+                    && target.getLayoutParams() instanceof
+                            ViewGroup.MarginLayoutParams) {
+                int curMargin = ((ViewGroup.MarginLayoutParams)
+                        target.getLayoutParams()).bottomMargin;
+                applied = Math.max(0, rec[1] - curMargin);
+                rec[0] = applied;
+            }
             if (applied + gap > maxGap) {
                 st.paveNote = name + "缺口" + gap
                         + "px超封顶不铺";
@@ -810,9 +891,16 @@ public final class TiebaBaseColor {
             }
             mlp.bottomMargin -= gap;
             target.setLayoutParams(mlp);
+            int wantPad2 = target.getPaddingBottom() + gap;
+            if (selected == 4) {
+                // 伸到屏底后下内边距至少导航区+76dp，
+                // 末项停 Dock 上方 4dp 不被挡（同上）。
+                wantPad2 = Math.max(wantPad2, navInset(decor)
+                        + (int) (76 * density));
+            }
             target.setPadding(target.getPaddingLeft(),
                     target.getPaddingTop(), target.getPaddingRight(),
-                    target.getPaddingBottom() + gap);
+                    wantPad2);
             rec[0] = applied + gap;
             // 祖先 clip 关，伸进条带的部分才画得出来；顶边
             // 不动，内容位置/末项靠下内边距保原生。

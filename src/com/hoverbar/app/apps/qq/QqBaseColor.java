@@ -44,7 +44,7 @@ import java.util.WeakHashMap;
 public final class QqBaseColor {
     private QqBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); View blur; float blurOrigAlpha=1f; boolean blurSaved;
-        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="频道色带未认"; }
+        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="频道色带未认"; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -66,6 +66,14 @@ public final class QqBaseColor {
                 try { st.blur.setAlpha(st.blurOrigAlpha); }
                 catch (Throwable ignored) {}
             }
+            for (Map.Entry<View,float[]> e : st.nativeSaved.entrySet()) {
+                try {
+                    e.getKey().setAlpha(e.getValue()[0]);
+                    e.getKey().setElevation(e.getValue()[1]);
+                    e.getKey().setTranslationZ(e.getValue()[2]);
+                } catch (Throwable ignored) {}
+            }
+            st.nativeSaved.clear();
         }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -85,7 +93,7 @@ public final class QqBaseColor {
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
                 + " 模糊底=" + blurDesc(bar, st)
-                + " 守卫导航纠正=" + st.navCorrections + "次"
+                + " 守卫导航纠正=" + st.navCorrections + "次 原生图标藏净=" + st.nativeHiddenCount + "层"
                 + (selected == 1 ? " " + st.stripNote : "")
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " " + truth;
@@ -205,6 +213,9 @@ public final class QqBaseColor {
     }
     private static void guardTick(View bar, State st) {
         if (!bar.isAttachedToWindow() || st.decor == null) return;
+        // 右滑侧边主支缩放/平移逐帧变：每帧喂 Dock 钉住
+        // 检查，变换变了才重算反变换，静止只读比对。
+        UnifiedDock.pinDockGeometryExternal(bar);
         android.view.Window w = windowOf(st.decor);
         int before = w == null ? 0 : w.getNavigationBarColor();
         if (before != 0) {
@@ -287,7 +298,47 @@ public final class QqBaseColor {
         }
         return false;
     }
+    // 原生图标文字影子（山口 2027-01-01 18:16 真机 0.2.222：
+    // QQ/微信 Dock 有图标文字影子）：原生栏只压 alpha=0，栏和
+    // 格子的 elevation 投影不随 alpha 没，宿主把子层 alpha
+    // 写回（QQ 切格/Lottie、微信 TabIconView focusAlpha 交叉
+    // 淡化）时图标文字本身也会透过玻璃。只 QQ：栏+全部子层
+    // alpha/elevation/translationZ 压 0，原值记账拆除还原；
+    // 角标层 alpha 不压（QqBadge 靠层 alpha 判真有角标，格子
+    // alpha=0 已把它藏在画面外）。取图抓帧临时抬 alpha 再
+    // 还原到 0 不受影响；守卫每 30 帧 apply 重压写回。
+    private static void hideNativeIcons(View bar, State st) {
+        st.nativeHiddenCount = hideNativeIcons(bar, st, 0);
+        if (!st.nativeHiddenLogged) {
+            st.nativeHiddenLogged = true;
+            Glass.log("QQ:原生栏图标文字藏净 层数=" + st.nativeHiddenCount
+                    + " alpha/elevation全压0 栏alpha=" + bar.getAlpha()
+                    + " 栏elevation=" + bar.getElevation());
+        }
+    }
+    private static int hideNativeIcons(View v, State st, int depth) {
+        if (v == null || depth > 8) return 0;
+        if (!st.nativeSaved.containsKey(v)) {
+            st.nativeSaved.put(v, new float[]{v.getAlpha(),
+                    v.getElevation(), v.getTranslationZ()});
+        }
+        boolean badge = v.getClass().getName().contains("QUIBadge");
+        try {
+            if (!badge && v.getAlpha() != 0f) v.setAlpha(0f);
+            if (v.getElevation() != 0f) v.setElevation(0f);
+            if (v.getTranslationZ() != 0f) v.setTranslationZ(0f);
+        } catch (Throwable ignored) {}
+        int n = 1;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                n += hideNativeIcons(g.getChildAt(i), st, depth + 1);
+            }
+        }
+        return n;
+    }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
+        hideNativeIcons(bar, st);
         ancestors(bar, decor, st);
         siblings(bar, st, 1.5f);
         blurSibling(bar, st);

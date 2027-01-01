@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
  */
 public final class WechatBaseColor {
     private WechatBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); int pending=-1; }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); int pending=-1; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -39,7 +39,17 @@ public final class WechatBaseColor {
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) st.generation++;
+        if (st != null) {
+            st.generation++;
+            for (Map.Entry<View,float[]> e : st.nativeSaved.entrySet()) {
+                try {
+                    e.getKey().setAlpha(e.getValue()[0]);
+                    e.getKey().setElevation(e.getValue()[1]);
+                    e.getKey().setTranslationZ(e.getValue()[2]);
+                } catch (Throwable ignored) {}
+            }
+            st.nativeSaved.clear();
+        }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
                                 State st, int gen, int left) {
@@ -56,6 +66,7 @@ public final class WechatBaseColor {
                 + " 原生栏背景=" + (bar.getBackground()==null?"已清":"还在")
                 + " 原生栏alpha=" + bar.getAlpha()
                 + " 导航栏=" + (nav==0?"透明":"未透明(0x"+Integer.toHexString(nav)+")")
+                + " 原生图标藏净=" + st.nativeHiddenCount + "层"
                 + (st.note.isEmpty()?"":" "+st.note)
                 + " " + truth;
         if (bar.getBackground()==null && bar.getAlpha()<=0.01f && nav==0
@@ -128,7 +139,51 @@ public final class WechatBaseColor {
     }
 
 
+    // 原生图标文字影子（山口 2027-01-01 18:16 真机 0.2.222：
+    // QQ/微信 Dock 有图标文字影子）：微信原生栏 alpha 写回已
+    // 拦截，但栏和格子的 elevation 投影不随 alpha 没，
+    // TabIconView focusAlpha 交叉淡化把子层 alpha 写回时
+    // 图标文字也会透过玻璃。只微信：栏+全部子层
+    // alpha/elevation/translationZ 压 0，原值记账拆除还原；
+    // 角标层 alpha 不压（通用角标读法靠层显隐/alpha 判，
+    // 格子 alpha=0 已把它藏在画面外）。取图直取字段不靠
+    // 层 alpha，抓帧临时抬 alpha 再还原到 0 不受影响。
+    private static void hideNativeIcons(View bar, State st) {
+        st.nativeHiddenCount = hideNativeIcons(bar, st, 0);
+        if (!st.nativeHiddenLogged) {
+            st.nativeHiddenLogged = true;
+            Glass.log("微信:原生栏图标文字藏净 层数=" + st.nativeHiddenCount
+                    + " alpha/elevation全压0 栏alpha=" + bar.getAlpha()
+                    + " 栏elevation=" + bar.getElevation());
+        }
+    }
+    private static int hideNativeIcons(View v, State st, int depth) {
+        if (v == null || depth > 8) return 0;
+        if (!st.nativeSaved.containsKey(v)) {
+            st.nativeSaved.put(v, new float[]{v.getAlpha(),
+                    v.getElevation(), v.getTranslationZ()});
+        }
+        String cls = v.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+        String id = idName(v);
+        boolean badge = cls.contains("badge")
+                || (id != null && (id.contains("badge")
+                        || id.contains("unread") || id.contains("red")));
+        try {
+            if (!badge && v.getAlpha() != 0f) v.setAlpha(0f);
+            if (v.getElevation() != 0f) v.setElevation(0f);
+            if (v.getTranslationZ() != 0f) v.setTranslationZ(0f);
+        } catch (Throwable ignored) {}
+        int n = 1;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                n += hideNativeIcons(g.getChildAt(i), st, depth + 1);
+            }
+        }
+        return n;
+    }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
+        hideNativeIcons(bar, st);
         ancestors(bar, st, 4, 2.5f);
         siblings(bar, st, 1.5f);
         UnifiedDock.reapplyTransparentNavExternal(bar);

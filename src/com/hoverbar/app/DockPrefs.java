@@ -18,8 +18,9 @@ public final class DockPrefs {
     /** 日志开关：关掉之后只留警告/错误，LSPosed 里不再刷日常流程。 */
     private static final String KEY_LOG = "verbose_log";
     /**
-     * 按家日志开关（2026-12-23 用户定）：非空时只记这些宿主的 I 级流水，
+     * 按家日志开关（2026-12-23 用户定）：只记名单里宿主的 I 级流水，
      * 哪家出问题单独开哪家、修完关掉；警告/错误不受这个开关限制。
+     * 从没设置过 = 全选；明确存了空名单 = 全不选（2027-01-01 山口定）。
      */
     private static final String KEY_LOG_APPS = "verbose_apps";
     /** 日志自动上传用的 GitHub 令牌：只存模块自己的配置，不广播、不进 Provider。 */
@@ -358,15 +359,24 @@ public final class DockPrefs {
     }
 
     /**
-     * 按家日志开关：勾了哪几家，就只记哪几家的 I 级流水（空 = 全部按总开关）。
+     * 按家日志开关：勾了哪几家，就只记哪几家的 I 级流水。
+     * 从没设置过（配置里没有这一项）= 全选全部宿主；明确存了空名单
+     * = 全不选、哪家都不记 I 级流水（2027-01-01 山口「弄个全不选」）。
+     * 旧版「清空」存的也是空名单，升级后按全不选显示，要记全部点全选。
      * 警告 / 错误不受这个开关限制，永远落盘（2026-12-23 用户定）。
      */
     public static java.util.Set<String> logApps(Context context) {
         try {
             java.util.Set<String> v = prefs(context).getStringSet(KEY_LOG_APPS, null);
-            return v == null ? new java.util.HashSet<String>() : new java.util.HashSet<String>(v);
+            if (v == null) {
+                return new java.util.HashSet<String>(
+                        java.util.Arrays.asList(Hosts.all()));
+            }
+            return new java.util.HashSet<String>(v);
         } catch (Throwable t) {
-            return new java.util.HashSet<String>();
+            // 配置读不到时按从没设置过处理（全选），不静默吞掉全部流水。
+            return new java.util.HashSet<String>(
+                    java.util.Arrays.asList(Hosts.all()));
         }
     }
 

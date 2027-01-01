@@ -47,15 +47,15 @@ public final class PddSpec implements UnifiedDock.Spec {
             java.util.List<View> cells, int selected) {
         return PddIcons.labelColors(cells, selected);
     }
-    // 领券格+多多视频格条带采样：只画 Dock 条带相交层+降
-    // 33ms，玻璃跟滚动不冻结（山口 2026-12-31 否冻结不协调；
+    // 领券格+多多视频格采样降帧 33ms，玻璃跟滚动不冻结
+    // （山口 2026-12-31 否冻结不协调；
     // 2027-01-01 领券又没采样、多多视频也改方式：采样源走
     // LiquidTab 硬件层直采，见 PddSampling）。
     @Override public boolean stripSamplingOnTab(int selected) {
         return selected == 1 || selected == 2;
     }
     // 领券/视频保留层直采（0.2.220 中间还是没采样：上一批
-    // 挂硬件层却仍条带递归 v.draw 重放，LiquidTab 是直画
+    // 挂硬件层却仍递归 v.draw 重放，LiquidTab 是直画
     // 已提交 mRenderNode 且领券禁软件采样，见 PddSampling）。
     @Override public boolean drawRetainedSampling(
             android.graphics.Canvas canvas, ViewGroup decor,

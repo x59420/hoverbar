@@ -100,7 +100,8 @@ final class InstagramLog {
         syncSwitches(ctx);
         boolean master = DockPrefs.logEnabled(ctx);
         Set<String> apps = DockPrefs.logApps(ctx);
-        String appFilter = apps == null || apps.isEmpty() ? "不限"
+        String appFilter = apps == null ? "不限"
+                : apps.isEmpty() ? "全不选(I级流水会被过滤，关键行走心跳通道)"
                 : apps.contains(InstagramSpec.PKG) ? "含Instagram"
                 : "不含Instagram(I级流水会被过滤，关键行走心跳通道)";
         if (master) heartbeatSent = true;

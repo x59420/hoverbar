@@ -14,6 +14,7 @@ import android.widget.ImageView;
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
+import java.util.Collections;
 
 /**
  * 淘宝图标两态直取（只淘宝分类）。
@@ -92,7 +93,32 @@ public final class TaobaoIcons {
     public static Bitmap selectedIcon(int index, View cell) {
         if (index == 0) {
             Bitmap fg = foregroundFrame(cell);
-            if (fg != null) return fg;
+            if (fg != null) {
+                // 前景生效但 mIconView 还可见时原生画面是两层
+                // 叠加（前景 addView index2 在图标层上），只取
+                // 前景会丢图标层、变回交叉淡化时还停在变后图。
+                // 图标层可见就把前景叠到落定实心图副本上，
+                // 缓存原图不许画脏。
+                View icon = fieldView(cell, "mIconView");
+                if (icon != null
+                        && icon.getVisibility() == View.VISIBLE
+                        && icon.getAlpha() > 0.02f) {
+                    Bitmap base = capture(index, cell, true);
+                    if (base != null && !base.isRecycled()) {
+                        Bitmap out = base.copy(
+                                Bitmap.Config.ARGB_8888, true);
+                        if (out != null) {
+                            Canvas c = new Canvas(out);
+                            c.drawBitmap(fg, null,
+                                    new Rect(0, 0, out.getWidth(),
+                                            out.getHeight()), null);
+                            fg.recycle();
+                            return out;
+                        }
+                    }
+                }
+                return fg;
+            }
         }
         return capture(index, cell, true);
     }
@@ -104,7 +130,33 @@ public final class TaobaoIcons {
     public static Bitmap liveFrame(int index, View cell) {
         if (index != 0 || cell == null) return selectedIcon(index, cell);
         Bitmap fg = foregroundFrame(cell);
-        if (fg != null) return fg;
+        if (fg != null) {
+            View icon0 = fieldView(cell, "mIconView");
+            if (icon0 == null
+                    || icon0.getVisibility() != View.VISIBLE
+                    || icon0.getAlpha() <= 0.02f
+                    || icon0.getWidth() <= 0) {
+                return fg;
+            }
+            // 交叉淡化帧：图标层当前帧打底、前景帧叠上，
+            // 和原生两层同帧画面一致，变回过程看得见。
+            try {
+                float d0 = cell.getResources()
+                        .getDisplayMetrics().density;
+                Bitmap base = drawGlyphBand(icon0, null, true, d0,
+                        null);
+                if (base != null && hasInk(base)) {
+                    Canvas c = new Canvas(base);
+                    c.drawBitmap(fg, null,
+                            new Rect(0, 0, base.getWidth(),
+                                    base.getHeight()), null);
+                    fg.recycle();
+                    return base;
+                }
+                if (base != null) base.recycle();
+            } catch (Throwable ignored) {}
+            return fg;
+        }
         try {
             View iconView = fieldView(cell, "mIconView");
             if (iconView == null || iconView.getWidth() <= 0) {
@@ -124,7 +176,8 @@ public final class TaobaoIcons {
         try {
             View fg = fieldView(cell, "mIconForegroundView");
             if (fg == null || fg.getVisibility() != View.VISIBLE
-                    || fg.getWidth() <= 0 || fg.getHeight() <= 0) {
+                    || fg.getWidth() <= 0 || fg.getHeight() <= 0
+                    || !foregroundEffective(fg)) {
                 return null;
             }
             float density = cell.getResources().getDisplayMetrics().density;
@@ -151,6 +204,44 @@ public final class TaobaoIcons {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /**
+     * 前景真生效（照官方 isForegroundEffective 口径再加
+     * alpha）：可见、alpha 没淡没、ViewGroup 有子层且
+     * 至少一子层可见没淡没、ImageView 有 drawable。
+     * 变回若只把前景/子层 alpha 淡到 0 不藏层，旧路
+     * 只看 VISIBLE 还取变后图，Dock 就停在变后图标。
+     */
+    private static boolean foregroundEffective(View fg) {
+        if (fg == null || fg.getVisibility() != View.VISIBLE
+                || fg.getAlpha() <= 0.02f) {
+            return false;
+        }
+        if (fg instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) fg;
+            if (g.getChildCount() == 0) return false;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View c = g.getChildAt(i);
+                if (c.getVisibility() == View.VISIBLE
+                        && c.getAlpha() > 0.02f) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (fg instanceof ImageView) {
+            return ((ImageView) fg).getDrawable() != null;
+        }
+        return true;
+    }
+
+    /** alpha 分桶：交叉淡化每跨一桶签名变一次触发跟随，
+     * 不逐帧重启跟随窗（列表不卡）。 */
+    private static int alphaBucket(float a) {
+        if (a <= 0.02f) return 0;
+        if (a >= 0.98f) return 4;
+        return Math.max(1, Math.min(3, Math.round(a * 4f)));
     }
 
     /** 补 View 自身变换（alpha 用 saveLayerAlpha）。 */
@@ -195,7 +286,8 @@ public final class TaobaoIcons {
         try {
             View fg = fieldView(cell, "mIconForegroundView");
             if (fg == null || fg.getVisibility() != View.VISIBLE
-                    || fg.getWidth() <= 0 || fg.getHeight() <= 0) {
+                    || fg.getWidth() <= 0 || fg.getHeight() <= 0
+                    || !foregroundEffective(fg)) {
                 return null;
             }
             return fg;
@@ -206,8 +298,9 @@ public final class TaobaoIcons {
 
     /**
      * 首页前景签名：变图/变回任一入口没走换图钩子时，守卫
-     * 靠签名变化认出来。只认身份/显隐/有效/drawable 身份，
-     * 不认 alpha/scale 动画中间值（过渡帧跟随窗逐帧取）。
+     * 靠签名变化认出来。认身份/显隐/drawable 身份/内容
+     * 身份，alpha 只分桶（变回只淡 alpha 不藏层时旧签名
+     * 不变、Dock 停变后图；分桶跨桶才触发不逐帧重启）。
      */
     public static String homeForegroundSignature(View cell) {
         try {
@@ -217,6 +310,7 @@ public final class TaobaoIcons {
             sb.append("fg=").append(fg == null ? "无"
                     : System.identityHashCode(fg)
                             + "/" + fg.getVisibility()
+                            + "/a" + alphaBucket(fg.getAlpha())
                             + "/" + fg.getWidth() + "x"
                             + fg.getHeight());
             if (fg instanceof ImageView) {
@@ -229,7 +323,9 @@ public final class TaobaoIcons {
                 sb.append("/子层=").append(g.getChildCount());
                 for (int i = 0; i < g.getChildCount() && i < 4; i++) {
                     View c = g.getChildAt(i);
-                    sb.append(',').append(c.getVisibility());
+                    sb.append(',').append(c.getVisibility())
+                            .append('a')
+                            .append(alphaBucket(c.getAlpha()));
                     if (c instanceof ImageView) {
                         Drawable d = ((ImageView) c).getDrawable();
                         sb.append(':').append(d == null ? "无"
@@ -238,9 +334,20 @@ public final class TaobaoIcons {
                 }
             }
             sb.append(" icon=").append(icon == null ? "无"
-                    : String.valueOf(icon.getVisibility()));
+                    : icon.getVisibility() + "a"
+                            + alphaBucket(icon.getAlpha())
+                            + "/bg" + (icon.getBackground() == null
+                                    ? "无" : String.valueOf(System
+                                            .identityHashCode(icon
+                                                    .getBackground()))));
             sb.append(" mode=").append(
                     fieldValue(cell, "mForegroundViewDisplayMode"));
+            sb.append(" sel=").append(fieldValue(cell, "mSelected"));
+            sb.append(" content=").append(
+                    System.identityHashCode(
+                            fieldValue(cell, "mContentSelected")))
+                    .append('/').append(System.identityHashCode(
+                            fieldValue(cell, "mContentUnSelected")));
             return sb.toString();
         } catch (Throwable t) {
             return "签名异常" + t;
@@ -271,6 +378,8 @@ public final class TaobaoIcons {
      * 旧路任何格 setSelect 都通知选中格0，点其它 tab 宿主
      * 对五格逐个 setSelect，通知把选中强推回首页，就是
      * 点 tab 老跳首页。跟随通知传 -1 只逐帧取图、不改选中。 */
+    private static String lastHookSig;
+
     public static void onHomeIconChanged(View cell, String why) {
         if (cell == null) return;
         int idx = cellIndex(cell);
@@ -296,6 +405,14 @@ public final class TaobaoIcons {
             return;
         }
         if (currentTab(bar) != 0) return;
+        // updateIconView 钩子在每次 setSelect/updateIndicator
+        // 都会响，签名没变不重复重启跟随窗，免滑动卡。
+        String sig = homeForegroundSignature(cell);
+        if (sig.equals(lastHookSig)
+                && !"setForegroundView".equals(why)) {
+            return;
+        }
+        lastHookSig = sig;
         Glass.log("淘宝:首页换图入口=" + why
                 + " 当前格=首页 当帧逐帧跟随不改选中");
         final View targetBar = bar;
@@ -587,17 +704,35 @@ public final class TaobaoIcons {
         return v instanceof Drawable ? (Drawable) v : null;
     }
 
+    // 字段缓存：守卫每帧比对签名要读多个字段，旧路每帧
+    // 逐层 getDeclaredField 反射扫描，滑动时白吃主线程。
+    private static final java.util.Map<String, Field> FIELD_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, Field>();
+    private static final java.util.Set<String> FIELD_MISSING =
+            Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String,
+                            Boolean>());
+
     private static Object fieldValue(View cell, String name) {
+        String key = cell.getClass().getName() + "#" + name;
+        Field cached = FIELD_CACHE.get(key);
+        if (cached != null) {
+            try { return cached.get(cell); }
+            catch (Throwable ignored) { return null; }
+        }
+        if (FIELD_MISSING.contains(key)) return null;
         Class<?> cls = cell.getClass();
         while (cls != null) {
             try {
                 Field f = cls.getDeclaredField(name);
                 f.setAccessible(true);
+                FIELD_CACHE.put(key, f);
                 return f.get(cell);
             } catch (Throwable ignored) {
                 cls = cls.getSuperclass();
             }
         }
+        FIELD_MISSING.add(key);
         return null;
     }
 

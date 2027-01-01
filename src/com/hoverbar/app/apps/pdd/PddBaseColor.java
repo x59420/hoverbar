@@ -68,6 +68,19 @@ import java.util.WeakHashMap;
  * 照旧排除），真机看评论/分享弹层底边。
  * 钩子挂不上明说，退到 decor 预绘制守卫逐帧查色重压。
  *
+ * 领券第一次进去底色没去除、切别的 tab 再进去才去除
+ * （山口 2027-01-01 18:53 真机 0.2.222）：领券页是异步
+ * 建的 Meco WebView 页（PddSampling 探源都要 250ms 一探、
+ * 最多约 5 秒），底色复查却只跑 60 帧约 1 秒。首进时
+ * 宿主在复查窗之后才把主内容高度/内边距/分隔线/导航栏
+ * 色写回，窗外没人补清，底色停着；切走再切回页面已建
+ * 好，新一轮复查当场压住，所以第二次才去除。改法只领
+ * 券格：复查照旧 60 帧防闪，另加 1.2/3/5.5/9 秒四次
+ * 有界晚到补清探针，还停在领券格才跑，清已写登记后
+ * 重跑 apply 把晚写回的层真压回去（不是只记打架），
+ * 导航栏色同探重压；切走/拆除/新一轮触发探针自动作废，
+ * 不常驻、不逐帧抢。
+ *
  * 领券一直闪（山口同日 20:17，日志同上）：日志领券格2只
  * 跑一轮复查、打架0次、停留约5秒无触发无写入，本家复查
  * 逐帧抢写环在日志里不成立。还剩的逐帧环在共用层（玻璃
@@ -308,7 +321,45 @@ public final class PddBaseColor {
             // 不入这一轮判据，免得打过一次以后永远报没去净。
             st.fightsAtRoundStart = st.fights;
             st.cleared = 0; st.note = ""; st.seen.clear();
-            recheck(bar, decor, selected, st, ++st.generation, 60);
+            int gen = ++st.generation;
+            recheck(bar, decor, selected, st, gen, 60);
+            // 领券首进晚到补清（见类注释）：页面异步建、宿主
+            // 写回在 60 帧复查窗之后，四次有界探针补清。
+            if (selected == 2) {
+                long[] probes = {1200L, 3000L, 5500L, 9000L};
+                for (int i = 0; i < probes.length; i++) {
+                    final int probeNo = i + 1;
+                    decor.postDelayed(() -> lateCouponProbe(
+                            bar, decor, st, gen, probeNo), probes[i]);
+                }
+            }
+        }
+    }
+
+    /**
+     * 领券晚到补清探针：还停在领券格、还是同一轮触发才跑。
+     * 清已写登记后重跑 apply，晚写回的主内容高度/分隔线
+     * 真压回去；导航栏色同探重压。只写有差的层（apply
+     * 本就只写一次口径），四次封顶不逐帧抢、不重启复查。
+     */
+    private static void lateCouponProbe(View bar, ViewGroup decor,
+                                        State st, int gen, int probeNo) {
+        synchronized (st) {
+            if (gen != st.generation || st.lastSelected != 2
+                    || guardSelected != 2
+                    || !bar.isAttachedToWindow()) {
+                return;
+            }
+            int fightsBefore = st.fights;
+            st.stretched.clear(); st.pressed.clear();
+            try { apply(bar, decor, 2, st, 1); } catch (Throwable ignored) {}
+            int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
+            Glass.log("拼多多:领券晚到补清 第" + probeNo + "探"
+                    + " 清唯一层=" + st.cleared + "层"
+                    + " 导航栏=" + (nav == 0 ? "透明"
+                            : "未透明(0x" + Integer.toHexString(nav) + ")")
+                    + " 本探打架=" + (st.fights - fightsBefore) + "次"
+                    + " " + UnifiedDock.ancestorWindowTruthExternal(bar));
         }
     }
     public static void onTeardown(View bar) {

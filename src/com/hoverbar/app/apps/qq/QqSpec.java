@@ -119,6 +119,32 @@ public final class QqSpec implements UnifiedDock.Spec {
     @Override public boolean keepNavTransparentWhenBarHidden() {
         return true;
     }
+    // 原生栏 alpha 写回拦截（山口 2027-01-01 18:16 真机：
+    // Dock 有图标文字影子）：QQ 之前没开，宿主切格/Lottie
+    // 把原生栏 alpha 写回，图标文字透过玻璃成影子。开已有
+    // 默认关钩子只 QQ，宿主抬 alpha 当场吞掉；子层影子由
+    // QqBaseColor.hideNativeIcons 压 alpha/elevation。
+    @Override public boolean keepNativeBarAlphaZero() { return true; }
+    // Dock 几何钉住窗口（山口 2027-01-01 18:17 真机：
+    // 右滑出侧边新界面时 Dock 会上移、还会影响拖动）。
+    // 真层级 Dock 挂主支 DragFrameLayout 内，宿主开侧边
+    // 对主支缩放/平移让位，Dock 跟着缩小上移、触摸坐标
+    // 被祖先变换缩放胶囊跟手对不上。开已有默认关钩子只
+    // QQ：几何按 decor 算、玻璃层/挡板反变换抵消祖先
+    // 变换，位置大小拖动都钉原位，侧边层照旧盖 Dock。
+    // QqBaseColor 常驻守卫每帧喂变换变化。
+    @Override public boolean pinDockToDecorGeometry() {
+        return true;
+    }
+    // Dock 按下禁止祖先拦截（山口 2027-01-01 18:22 真机：
+    // 拖动 Dock 的时候会触发右滑新界面的手势）。真层级
+    // Dock 挂 DragFrameLayout 主支内，横拖胶囊的 MOVE 被
+    // 祖先拦截抢去开侧边层。开已有默认关钩子只 QQ：只在
+    // Dock 矩形内按下禁止祖先拦截、松手放行，内容区右滑
+    // 开侧边照旧，侧边层盖 Dock 的层级不变。
+    @Override public boolean disallowParentInterceptOnDockTouch() {
+        return true;
+    }
     // 两态图直取 TabDragAnimationView 图标层本身
     // （QqIcons）：宿主 setPressChanged 代码切 ENTER/BACK
     // 播 xxx.json/xxx_back.json，翻 selected 不换图，通用

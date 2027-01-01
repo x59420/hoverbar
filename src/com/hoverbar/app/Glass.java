@@ -184,8 +184,9 @@ public final class Glass {
 
     private static volatile boolean verbose = false;
     /**
-     * 按家开关（2026-12-23 用户定）：非空时只有这些宿主的 I 级流水会记录，
-     * 哪家出问题单独开哪家、修完关掉。空 = 全局开关说了算。
+     * 按家开关（2026-12-23 用户定）：只有名单里宿主的 I 级流水会记录，
+     * 哪家出问题单独开哪家、修完关掉。null = 没同步到名单不限制；
+     * 空名单 = 全不选、哪家都不记（2027-01-01 山口定）。
      */
     private static volatile Set<String> VERBOSE_APPS = null;
     private static volatile long appsReadAt;
@@ -210,10 +211,12 @@ public final class Glass {
         }
     }
 
-    /** 设置页「只记录这几家」的开关：传空集合表示不限制（回到全局开关）。 */
+    /**
+     * 设置页「只记这几家」的开关：null 表示还没同步到名单、不限制；
+     * 空集合是用户明确全不选，哪家的 I 级流水都不记。
+     */
     public static void setVerboseApps(Set<String> pkgs) {
-        VERBOSE_APPS = pkgs == null || pkgs.isEmpty()
-                ? null : new HashSet<String>(pkgs);
+        VERBOSE_APPS = pkgs == null ? null : new HashSet<String>(pkgs);
     }
 
     public static boolean verbose() {

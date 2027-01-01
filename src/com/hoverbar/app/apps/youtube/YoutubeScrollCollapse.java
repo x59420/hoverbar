@@ -13,9 +13,10 @@ import com.hoverbar.app.UnifiedDock;
 
 /**
  * YouTube 滑动方向旁观（收圆总规则的方向信号）：首页（非视频区）
- * 上滑收圆、下滑不展开、滑回列表顶部才展开；Shorts（视频区）进
- * 界面不直接收圆、上滑收圆、下滑展开、展开停留 30 秒自动收圆
- * （计时在 UnifiedDock）。钩 Activity 的 dispatchTouchEvent 只看
+ * 上滑收圆、下滑不展开、点圆手动展开或滑回列表顶部才展开，
+ * 首页不计 30 秒；Shorts（视频区）进界面不直接收圆、上滑收圆、
+ * 下滑/点圆展开、展开停留 30 秒自动收圆（计时在 UnifiedDock）。
+ * 钩 Activity 的 dispatchTouchEvent 只看
  * 不拦，事件原样交给宿主，不扫页面、不拿几何猜页面；方向结果交
  * UnifiedDock 判定，首页到顶与否由它实测已登记的首页列表能不能
  * 再往上滚。按下点落在 Dock 本体那一条带上不判定，免得点格子/
@@ -35,6 +36,7 @@ public final class YoutubeScrollCollapse {
     private static boolean homeTopCheckPending;
     private static boolean lastDirectionUp;
     private static int homeTopGen;
+    private static boolean downOnCircle;
 
     private YoutubeScrollCollapse() {}
 
@@ -56,7 +58,8 @@ public final class YoutubeScrollCollapse {
                 return chain.proceed(chain.getArgs().toArray());
             });
             Glass.logPublic("YouTube:滑动方向旁观已挂上"
-                    + "（上滑收圆，Shorts下滑展开，首页滑到顶部才展开，"
+                    + "（上滑收圆，Shorts下滑/点圆展开，"
+                    + "首页点圆或滑到顶部才展开且不计30秒，"
                     + "Shorts停留30秒自动收圆，只看不拦）");
         } catch (Throwable t) {
             installed = false;
@@ -82,9 +85,12 @@ public final class YoutubeScrollCollapse {
             crossed = false;
             lastDirectionUp = false;
             armed = !downOnDockBand(act, e.getRawY(), density);
+            downOnCircle = downOnCollapsedCircle(act, e.getRawX(),
+                    e.getRawY(), density);
         } else if (action == MotionEvent.ACTION_POINTER_DOWN
                 || action == MotionEvent.ACTION_CANCEL) {
             armed = false;
+            downOnCircle = false;
             homeTopGen++;
         } else if (action == MotionEvent.ACTION_MOVE) {
             if (!armed) return;
@@ -120,6 +126,24 @@ public final class YoutubeScrollCollapse {
                 }
             }
         } else if (action == MotionEvent.ACTION_UP) {
+            if (downOnCircle) {
+                float tapDx = e.getRawX() - downX;
+                float tapDy = e.getRawY() - downY;
+                float tapSlop = Math.max(12f * density,
+                        ViewConfiguration.get(act).getScaledTouchSlop());
+                downOnCircle = false;
+                if (Math.abs(tapDx) <= tapSlop
+                        && Math.abs(tapDy) <= tapSlop
+                        && UnifiedDock.onCollapsedTapExternal(act)) {
+                    // 点圆手动展开已受理：这一手势不再走方向/
+                    // 到顶判定。渲染层点圆回调会被子格 clickable
+                    // 先消费（拼多多同款实证），旁观认圆上点按
+                    // 走共用入口；展开态点第一格不受理、照旧点格。
+                    armed = false;
+                    homeTopGen++;
+                    return;
+                }
+            }
             // 快速甩动 MOVE 帧少、没跨阈值就抬手：按总位移兜底一次。
             if (armed && !crossed) {
                 float dx = e.getRawX() - downX;
@@ -209,6 +233,45 @@ public final class YoutubeScrollCollapse {
                 }
             }, delays[step]);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 按下点在收起圆上：YouTube 四格 Dock 左留白 40dp、圆
+     * 直径 50dp、离底 8dp（DockPrefs 固定几何+渲染层圆径），
+     * 圆区再放 8dp 容差。坐标按 decor 在屏幕上的位置换算，
+     * 导航区在 decor 内外都对得上。
+     */
+    private static boolean downOnCollapsedCircle(Activity act,
+            float rawX, float rawY, float density) {
+        try {
+            View decor = act.getWindow().getDecorView();
+            if (decor.getWidth() <= 0 || decor.getHeight() <= 0) {
+                return false;
+            }
+            int[] loc = new int[2];
+            decor.getLocationOnScreen(loc);
+            float x = rawX - loc[0];
+            float y = rawY - loc[1];
+            float left = (40f - 8f) * density;
+            float right = (40f + 50f + 8f) * density;
+            int nav = 0;
+            try {
+                android.view.WindowInsets wi =
+                        decor.getRootWindowInsets();
+                if (wi != null) {
+                    nav = android.os.Build.VERSION.SDK_INT >= 30
+                            ? wi.getInsets(android.view.WindowInsets
+                                    .Type.navigationBars()).bottom
+                            : wi.getSystemWindowInsetBottom();
+                }
+            } catch (Throwable ignored) {}
+            float visibleBottom = decor.getHeight() - nav;
+            float top = visibleBottom - (8f + 50f + 8f) * density;
+            return x >= left && x <= right
+                    && y >= top && y <= visibleBottom;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

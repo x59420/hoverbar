@@ -35,6 +35,9 @@ public final class YoutubeSpec implements UnifiedDock.Spec {
     @Override public boolean scrollDirectionCollapse() { return true; }
     /** 只在 Shorts 界面本身展开停留 30 秒自动收圆（视频区总规则）。 */
     @Override public long scrollSurfaceAutoCollapseMs() { return 30_000L; }
+    /** Shorts 格1本身是视频区，播放根层信号没认到时也计 30 秒；
+     *  首页格0非视频区，不计时（山口 2027-01-01）。 */
+    @Override public int scrollSurfaceTab() { return 1; }
     /** 原生没有文字：不许拿格子无障碍描述顶标签。 */
     @Override public boolean noLabels() { return true; }
     /**

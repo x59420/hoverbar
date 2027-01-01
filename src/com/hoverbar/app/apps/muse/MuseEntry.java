@@ -19,6 +19,7 @@ import com.hoverbar.app.Hooks;
 public final class MuseEntry {
 
     private static volatile boolean done = false;
+    private static volatile long lastInstallRetryMs = 0L;
 
     private MuseEntry() {}
 
@@ -105,18 +106,36 @@ public final class MuseEntry {
                     + " 记录日志总开关=" + (DockPrefs.logEnabled(a)
                             ? "开" : "关")
                     + " 详细开关已同步=" + Glass.verbose()
-                    + " 按家名单=" + (apps == null || apps.isEmpty()
-                            ? "不限" : apps.contains(MuseAssets.PKG)
+                    + " 按家名单=" + (apps == null
+                            ? "不限" : apps.isEmpty()
+                                    ? "全不选(I级流水被过滤)" : apps.contains(MuseAssets.PKG)
                                     ? "含Muse" : "不含Muse(I级流水被过滤)"));
-            // 钩子探针已挂上 → 给前台页铺 Dock（钩子驱动的底栏替换）。
+            // 钩子没挂上先重试再铺 Dock（2027-01-01 山口真机
+            // 0.2.222 Muse 没生效）：装载期探不到锚点类不锁死，
+            // resume 时宿主 dex 已就绪、Activity 类加载器是对的
+            // 那份，有界重试（最多 30 次、间隔至少 3 秒），成功
+            // 当场铺 Dock；一直失败明说次数，不许静默没生效。
+            if (!MuseBarHook.installed()) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (MuseBarHook.installAttempts() < 30
+                        && now - lastInstallRetryMs >= 3000L) {
+                    lastInstallRetryMs = now;
+                    int n = MuseBarHook.install(a.getClassLoader());
+                    Glass.keyOnce("muse-hooks-retry",
+                            "Muse:底栏钩子 resume重试结果 挂上=" + n
+                                    + "/4 第" + MuseBarHook.installAttempts()
+                                    + "次 installed=" + MuseBarHook.installed());
+                }
+            }
             if (MuseBarHook.installed()) {
                 MuseDockController.attach(a);
             } else {
-                // 旧代码这里静默跳过：钩子没挂上时 Dock 不铺、日志
-                // 也一行没有。现在明说原因，不许静默失败。
                 Glass.warnOnce("muse-attach-skip",
                         "Muse:Dock没铺，原因=底栏钩子未挂上(installed=false)，"
-                                + "Activity=" + name);
+                                + "已试" + MuseBarHook.installAttempts() + "次，"
+                                + "Activity=" + name
+                                + "（一直挂不上把日志发回，锚点类探不到"
+                                + "多半是 Muse 更新混淆类改名）");
             }
         } catch (Throwable ignored) {
         }

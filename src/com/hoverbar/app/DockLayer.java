@@ -72,6 +72,9 @@ public interface DockLayer {
     /** Dock 矩形外触摸穿透（默认关；小红书真层级挂载顶栏被整屏覆盖层挡）。 */
     default void setPassTouchOutsideDock(boolean pass) {}
 
+    /** Dock 矩形内按下禁止祖先拦截（默认关；QQ 拖 Dock 触发右滑侧边手势）。 */
+    default void setDisallowParentInterceptOnDockTouch(boolean on) {}
+
     /** 采样重录间隔 ms（默认 16；拼多多领券格条带采样降 33）。 */
     default void setSamplingIntervalMs(int ms) {}
 

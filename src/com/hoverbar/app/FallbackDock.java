@@ -182,6 +182,11 @@ public final class FallbackDock implements DockLayer {
         glass.setUnselectedLabelColor(color);
     }
 
+    @Override
+    public void setDisallowParentInterceptOnDockTouch(boolean on) {
+        glass.disallowParentIntercept = on;
+    }
+
     /** 兜底渲染器不收圆：收起时仍画整条，点按照常转发。 */
     @Override
     public void setFeedCollapsed(boolean collapsed) {
@@ -223,6 +228,7 @@ public final class FallbackDock implements DockLayer {
         private final IntConsumer onTab;
 
         private Rect tabs = new Rect();
+        private boolean disallowParentIntercept;
         private String[] labels = new String[0];
         private int[] badges = new int[0];
         private String[] badgeTexts = new String[0];
@@ -738,6 +744,9 @@ public final class FallbackDock implements DockLayer {
                     downX = event.getX();
                     downY = event.getY();
                     if (!inside(downX, downY) || cell <= 0f) return false;
+                    if (disallowParentIntercept && getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
                     dragStartIndex = selected;
                     int pressed = Math.max(0, Math.min(count - 1,
                             (int) ((downX - tabs.left) / cell)));
@@ -758,6 +767,9 @@ public final class FallbackDock implements DockLayer {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
+                    if (disallowParentIntercept && getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                    }
                     // 上游取消同松手：落点格胜出。
                     boolean wasDown = downX >= 0f;
                     boolean onCapsule = dragOnCapsule;
