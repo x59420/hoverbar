@@ -91,12 +91,66 @@ public final class JdSpec implements UnifiedDock.Spec {
     @Override public void onSelectedChanged(View bar, ViewGroup decor,
             int selected) {
         JdIsland.hide(bar, selected);
+        JdOverlay.onSelectedChanged(bar, decor, selected);
     }
+    // 赚现金/三杠真层级（山口 2027-01-02：逛点右上赚现金
+    // 出新界面、左上三杠点开时 Dock 要在下一层，未盖住
+    // 部分照常在）。认层在 JdOverlay（抽屉门面精确钩子+
+    // 逛格新整屏层守卫），共用层新增默认关外部沉层钩子
+    // 只京东开：挡板+玻璃搬到覆盖层父支紧贴覆盖层前一位。
+    // 沉层后玻璃整屏在内容支里，Dock 矩形外触摸穿透放行
+    // 顶栏按钮、挡板平移落 Dock 带免落顶部吃点按（小红书/
+    // Instagram 同坑同口径已有默认关钩子）；采样只采 Dock
+    // 下面层，覆盖层不进玻璃折射假画面（QQ 聊天同口径），
+    // 禁重放格在这条路同样禁软件重放。京东不去底色不动。
+    @Override public boolean dockUnderOverlayExternal() {
+        return true;
+    }
+    @Override public boolean passTouchOutsideDock() { return true; }
+    @Override public boolean shieldByTranslation() { return true; }
+    @Override public boolean sampleBelowDockOnly() { return true; }
     @Override public void onTeardown(View bar) {
         JdIsland.restore(bar);
     }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 1; }
+    // 逛页一直闪（山口 2027-01-02 真机 0.2.223：和拼多多
+    // 领券那个情况一样；同日追加：点右上赚现金出新界面
+    // 一直闪、逛频道里 AI穿搭界面也一直闪）。赚现金/AI穿搭
+    // 文案不在官方包 16.2.85 dex 里，是逛格内服务端下发
+    // 的二级页/频道页（AI穿搭有 aigc-tryon TaroNative 包），
+    // 选中格仍是逛格，同一口径覆盖：采样降 33ms，只直画
+    // 已提交保留节点、禁软件重放退旧路——认不到节点的
+    // 容器下钻子层直画、叶子 WebView 挂硬件层等节点提交、
+    // 其余叶子跳过空采记首个跳过类名，绝不 v.draw 重放
+    // Taro/H5 页绘制自激闪，也不冻结一帧，玻璃后内容跟
+    // 页面/滚动走。只逛格，其它格 16ms 全家口径不变；
+    // 京东不去底色不动。
+    @Override public boolean stripSamplingOnTab(int selected) {
+        return selected == 1;
+    }
+    @Override public boolean retainedOnlySamplingOnTab(
+            int selected) {
+        return selected == 1;
+    }
+    // 逛收圆总规则（山口 2027-01-02：逛收圆那一套加上）。
+    // 旧路只有 collapseOnHide 等宿主藏栏才收，切进逛可能
+    // 直接收、下滑/点圆不展开、无 30 秒自动收。改滑动方向
+    // 机制：切到逛格先展开，上滑收圆、下滑/点圆展开、停留
+    // 30 秒自动收；方向信号本家 JdVideoSwipe 旁观喂入。
+    // 逛页宿主本身会藏原生栏（collapseOnHide 原口径），判定
+    // 不要求原生栏显示，不然上滑藏栏当帧就被判二级页全藏、
+    // 圆都出不来。代价：逛页点进同窗口二级页可能还留圆/
+    // 展开态，真机看。京东不去底色不动。
+    @Override public boolean swipeDirectionCollapseTab() {
+        return true;
+    }
+    @Override public boolean swipeCollapseNativeBarMayHide() {
+        return true;
+    }
+    @Override public long scrollSurfaceAutoCollapseMs() {
+        return 30_000L;
+    }
     @Override public String category() { return "购物"; }
     @Override public String shortName() { return "JD"; }
     @Override public String desc() { return "底部五格"; }
@@ -148,6 +202,6 @@ public final class JdSpec implements UnifiedDock.Spec {
         return true;
     }
     // 京东只留：认栏替换（本规格）、角标（取原生格子）、京东逛
-    // 收起（collapseOnHide）、两态图标直取（JdIcons）、悬浮岛
+    // 收起（collapseOnHide+JdVideoSwipe 方向收圆）、两态图标直取（JdIcons）、悬浮岛
     // 藏匿（JdIsland）。其余京东机制已整套删除。
 }

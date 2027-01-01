@@ -5,8 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.view.View;
 
@@ -33,10 +31,8 @@ public final class XhsIcons {
     private XhsIcons() {}
 
     private static final int CELLS = 5;
-    private static final int ACCENT = 0;
     // 每格元素串：F|色|填充规则|路径，S|色|描边宽|路径，
-    // R|色|x,y,宽,高,圆角，M|色|主路径|挖空路径。色 content
-    // 按深浅烘焙、accent 用本家选中色、其余为存图原色。
+    // R|色|x,y,宽,高,圆角。色 content 按深浅烘焙、其余为存图原色。
     private static final String[][] LINE = {
             { // 01-首页-line-官方矢量转换.svg
                     "S|content|1.7|M3.3 10.4 L12 3.4 L20.7 10.4",
@@ -129,13 +125,6 @@ public final class XhsIcons {
                 Bitmap bmp = render(filled ? FILL[index] : LINE[index],
                         px, dark);
                 CACHE[filled ? 1 : 0][index] = bmp;
-                Glass.logOnce("xhs-stored-" + (filled ? "fill" : "line")
-                                + "-" + (dark ? "dark" : "light"),
-                        "小红书:存图标喂 Dock "
-                                + (filled ? "选中一套" : "未选中一套")
-                                + " 来源=icons-svg/xhs 存档"
-                                + " 格数=" + CELLS + " 栅格=" + px + "px"
-                                + " 深色=" + dark);
                 return bmp;
             }
         } catch (Throwable t) {
@@ -182,14 +171,6 @@ public final class XhsIcons {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawRoundRect(new RectF(x, y, x + w, y + h),
                         r, r, paint);
-            } else if ("M".equals(parts[0])) {
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawPath(parsePath(parts[2]), paint);
-                Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
-                cut.setStyle(Paint.Style.FILL);
-                cut.setXfermode(new PorterDuffXfermode(
-                        PorterDuff.Mode.CLEAR));
-                canvas.drawPath(parsePath(parts[3]), cut);
             }
         }
         return bmp;
@@ -199,7 +180,6 @@ public final class XhsIcons {
         if ("content".equals(token)) {
             return dark ? 0xFFEDEDED : 0xFF161616;
         }
-        if ("accent".equals(token)) return ACCENT;
         String hex = token.startsWith("#") ? token.substring(1) : token;
         if (hex.length() == 3) {
             hex = "" + hex.charAt(0) + hex.charAt(0)

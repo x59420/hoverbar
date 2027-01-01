@@ -2,7 +2,10 @@ package com.hoverbar.app.apps.chatgpt;
 
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
+
+import java.lang.reflect.Method;
 
 import com.hoverbar.app.UnifiedDock;
 
@@ -46,31 +49,74 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
     }
     @Override public String anchorId() { return null; }
     @Override public boolean pressTransparentBase() { return true; }
+    // Valdi 格子/文字异步落树：attach 当帧 validate 可能还没标签，
+    // 只 ChatGPT 开已有默认关重试，失败有界重挂等落定。
+    @Override public int mountVerifyFrames() { return 240; }
+    @Override public boolean retryMountAfterFail() { return true; }
     @Override public boolean collapseOnHide() { return false; }
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "CG"; }
     @Override public String desc() { return "底部导航"; }
     @Override public String sortKey() { return "CG"; }
 
-    /** 子树里找底栏标签文字（TextView 文字或无障碍描述），限深限量。 */
-    private static String labelIn(View v, int depth, int[] budget) {
-        if (v == null || depth > 6 || budget[0]-- <= 0) return null;
+    /** 一层上能读到的文字：描述/TextView/Valdi backing TextView/无障碍。 */
+    private static String textOf(View v) {
         CharSequence desc = v.getContentDescription();
-        if (desc != null) {
-            String s = desc.toString().trim();
-            for (String t : TAB_LABELS) if (s.equals(t)) return t;
-        }
+        if (desc != null && desc.length() > 0) return desc.toString().trim();
         if (v instanceof TextView) {
-            CharSequence text = ((TextView) v).getText();
-            if (text != null) {
-                String s = text.toString().trim();
-                for (String t : TAB_LABELS) if (s.equals(t)) return t;
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && t.length() > 0) return t.toString().trim();
+        }
+        // ValdiTextViewBase 不是 TextView 子类（官方包 dex 实证：
+        // extends cei1/ViewGroup），文字在 getBackingTextView() 里，
+        // 该方法名 dex 保留。旧路只认 TextView，标签永远读不到，
+        // validate 恒假、Dock 从没挂上（2027-01-02 山口没变化）。
+        try {
+            Method m = v.getClass().getMethod("getBackingTextView");
+            Object backing = m.invoke(v);
+            if (backing instanceof TextView) {
+                CharSequence t = ((TextView) backing).getText();
+                if (t != null && t.length() > 0) return t.toString().trim();
+            }
+        } catch (Throwable ignored) {}
+        AccessibilityNodeInfo n = null;
+        try {
+            n = v.createAccessibilityNodeInfo();
+            if (n != null) {
+                try {
+                    Method seal = AccessibilityNodeInfo.class
+                            .getDeclaredMethod("setSealed", boolean.class);
+                    seal.setAccessible(true);
+                    seal.invoke(n, true);
+                } catch (Throwable ignored) {}
+                CharSequence t = n.getText();
+                if (t == null || t.length() == 0) t = n.getContentDescription();
+                if (t != null && t.length() > 0) return t.toString().trim();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (n != null) {
+                try { n.recycle(); } catch (Throwable ignored) {}
             }
         }
+        return null;
+    }
+
+    private static String matchLabel(String text) {
+        if (text == null) return null;
+        for (String t : TAB_LABELS) if (text.equals(t)) return t;
+        return null;
+    }
+
+    /** 子树里找底栏标签文字，限深限量。 */
+    private static String labelIn(View v, int depth, int[] budget) {
+        if (v == null || depth > 6 || budget[0]-- <= 0) return null;
+        String found = matchLabel(textOf(v));
+        if (found != null) return found;
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                String found = labelIn(g.getChildAt(i), depth + 1, budget);
+                found = labelIn(g.getChildAt(i), depth + 1, budget);
                 if (found != null) return found;
             }
         }
@@ -102,13 +148,18 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
         // 内容文字也可能撞标签，格数+每格恰一标签先挡一层，
         // 高度落定后 40-140dp 再挡整页。未布局时只看标签结构。
         List<View> cells = cellViews(bar);
-        if (cells.size() < 2 || cells.size() > 6) return false;
+        if (cells.size() < 2 || cells.size() > 7) return false;
         List<String> seen = new ArrayList<>();
+        float d0 = bar.getResources().getDisplayMetrics().density;
         for (View cell : cells) {
+            // 分隔线/背景薄层不是格子，不要求带标签。
+            if (cell.getHeight() > 0 && cell.getHeight() <= 4f * d0) continue;
+            if (cell.getWidth() > 0 && cell.getWidth() <= 4f * d0) continue;
             String label = labelIn(cell, 0, new int[]{120});
             if (label == null || seen.contains(label)) return false;
             seen.add(label);
         }
+        if (seen.size() < 2 || seen.size() > 6) return false;
         int h = bar.getHeight();
         if (h > 0) {
             float d = bar.getResources().getDisplayMetrics().density;

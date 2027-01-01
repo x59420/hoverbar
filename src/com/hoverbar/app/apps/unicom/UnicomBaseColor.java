@@ -60,7 +60,10 @@ public final class UnicomBaseColor {
         int arrowSearchCooldown; boolean arrowLogged; String arrowNote="";
         final Map<View,int[]> scrollSaved=new WeakHashMap<>();
         final Map<View,Integer> marginSaved=new WeakHashMap<>();
-        String scrollNote=""; int guardFrames; }
+        String scrollNote=""; int guardFrames;
+        java.lang.ref.WeakReference<View> h5Web;
+        long h5JsAt; String h5JsNote=""; boolean h5Applied;
+        int stableNavInset; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -76,6 +79,9 @@ public final class UnicomBaseColor {
         if (selected == 0) st.cityIntensive = 480;
         else restoreCity(st);
         if (selected != 0 && selected != 2) restoreArrows(st);
+        // 离开我的格撤掉 H5 页内垫/固定栏抬高，原值还原，
+        // 不把留白留在页面里带到下次进来叠加。
+        if (selected != 4) clearH5(st);
         installCityGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
@@ -93,6 +99,7 @@ public final class UnicomBaseColor {
             }
             restoreCity(st);
             restoreArrows(st);
+            clearH5(st);
             restoreScrollClearance(st);
             for (Map.Entry<View,int[]> e : st.paveSaved.entrySet()) {
                 View v = e.getKey(); int[] orig = e.getValue();
@@ -223,7 +230,7 @@ public final class UnicomBaseColor {
             int screenBottom = decorLoc[1] + decor.getHeight();
             float density = bar.getResources()
                     .getDisplayMetrics().density;
-            int navInset = navBottomInset(decor);
+            int navInset = navBottomInset(decor, st);
             int dockTop = screenBottom - navInset
                     - (int) ((DockPrefs.HEIGHT_DP
                     + DockPrefs.BOTTOM_GAP_DP) * density);
@@ -337,7 +344,7 @@ public final class UnicomBaseColor {
             // 主屏差一个导航区高、条底落在 Dock 里面就是
             // 山口说的抬不够高。目标扣导航区内边距，虚拟屏
             // 为 0 行为不变。
-            int navInset = navBottomInset(decor);
+            int navInset = navBottomInset(decor, st);
             int dockTop = screenBottom - navInset
                     - (int) ((DockPrefs.HEIGHT_DP
                     + DockPrefs.BOTTOM_GAP_DP) * density);
@@ -407,18 +414,35 @@ public final class UnicomBaseColor {
      * 0，定位条/箭头/底部留白的目标底跟着沉一个导航
      * 区高；和 Dock 定位同口径钉住，虚拟屏仍为 0。
      */
-    private static int navBottomInset(ViewGroup decor) {
+    private static int navBottomInset(ViewGroup decor,
+            State st) {
+        int v = 0;
         try {
             WindowInsets wi = decor.getRootWindowInsets();
-            if (wi == null) return 0;
-            if (Build.VERSION.SDK_INT >= 30) {
-                return wi.getInsetsIgnoringVisibility(
-                        WindowInsets.Type.navigationBars()).bottom;
+            if (wi != null) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    v = wi.getInsetsIgnoringVisibility(
+                            WindowInsets.Type.navigationBars())
+                            .bottom;
+                } else {
+                    v = wi.getSystemWindowInsetBottom();
+                }
             }
-            return wi.getSystemWindowInsetBottom();
-        } catch (Throwable ignored) {
-            return 0;
+        } catch (Throwable ignored) {}
+        // 瞬时读到 0（insets 还没到/转场中）不许把定位条/
+        // 箭头/留白目标沉一个导航区高（Dock 偶尔下沉同
+        // 根）：正值记账，读 0 时用记账值；超过 64dp 的
+        // 不记账（不是导航区量级，防键盘/异常值污染）。
+        float density = decor.getResources()
+                .getDisplayMetrics().density;
+        if (v > 0 && v <= 64 * density) {
+            st.stableNavInset = v;
+            return v;
         }
+        if (v <= 0 && st.stableNavInset > 0) {
+            return st.stableNavInset;
+        }
+        return Math.max(0, v);
     }
 
     /** 按实测 id+子层认定位条，认不到返回 null 不猜。 */
@@ -548,7 +572,7 @@ public final class UnicomBaseColor {
             }
             float density = bar.getResources()
                     .getDisplayMetrics().density;
-            int navInset = navBottomInset(decor);
+            int navInset = navBottomInset(decor, st);
             int wantPad = navInset + (int) ((DockPrefs.HEIGHT_DP
                     + DockPrefs.BOTTOM_GAP_DP + 4) * density);
             int[] dloc = new int[2];
@@ -561,9 +585,68 @@ public final class UnicomBaseColor {
                     new java.util.ArrayList<>();
             java.util.List<View> webs =
                     new java.util.ArrayList<>();
-            findScrolls(content, decor, dockTop, st.selected,
-                    scrolls, webs, new int[] {6000});
             StringBuilder note = new StringBuilder();
+            if (st.selected == 0) {
+                // 首页（山口 2027-01-02：滑不全、滑不动、
+                // 下面还有很多内容）：官方包 13.3 首页是
+                // SmartRefreshLayout 里
+                // ConsecutiveScrollerLayout2#scrollerLayout
+                // 套 ConsecutiveViewPager，页内再套
+                // ConsecutiveScrollerLayout+HomeWebView/
+                // 推荐列表，滚动是外层连续滚动器分发给
+                // 内层的。旧路认不到连续滚动器，转去给内
+                // 层 WebView/列表写下内边距——内层视口/
+                // 交接量被改，可滚范围被截，下面一大截
+                // 滑不上来。改法只首页：留白加在最外层
+                // ConsecutiveScrollerLayout2 下内边距上
+                // （它的可滚范围=子层高和-自身高+下内边
+                // 距，范围多 wantPad，整页能多滑 wantPad，
+                // 末项停 Dock 上方），内层一字不动、旧版
+                // 写进内层的下内边距先按记账还原。认不到
+                // 外层如实警告，不退内层乱垫。
+                View outer = findHomeOuterScroller(content,
+                        decor, new int[] {6000});
+                if (outer == null) {
+                    note.append("首页外层连续滚动器没认到"
+                            + "(ConsecutiveScrollerLayout2"
+                            + "#scrollerLayout)");
+                } else {
+                    restoreHomeInnerPadding(content, outer, st);
+                    int[] saved = st.scrollSaved.get(outer);
+                    if (saved == null) {
+                        saved = new int[] {
+                                outer.getPaddingBottom(),
+                                outer instanceof ViewGroup
+                                        && ((ViewGroup) outer)
+                                                .getClipToPadding()
+                                        ? 1 : 0};
+                        st.scrollSaved.put(outer, saved);
+                    }
+                    int want = saved[0] + wantPad;
+                    if (outer.getPaddingBottom() != want) {
+                        outer.setPadding(
+                                outer.getPaddingLeft(),
+                                outer.getPaddingTop(),
+                                outer.getPaddingRight(), want);
+                    }
+                    if (outer instanceof ViewGroup) {
+                        try { ((ViewGroup) outer)
+                                .setClipToPadding(false); }
+                        catch (Throwable ignored) {}
+                    }
+                    note.append("首页外层").append(simple(outer))
+                            .append('#').append(idName(outer))
+                            .append(' ').append(outer.getWidth())
+                            .append('x').append(outer.getHeight())
+                            .append("下内边距").append(saved[0])
+                            .append("→").append(want)
+                            .append("px");
+                }
+            } else {
+                findScrolls(content, decor, dockTop,
+                        st.selected, scrolls, webs,
+                        new int[] {6000});
+            }
             for (View v : scrolls) {
                 int[] saved = st.scrollSaved.get(v);
                 if (saved == null) {
@@ -593,20 +676,24 @@ public final class UnicomBaseColor {
                         .append("→").append(Math.max(saved[0],
                                 wantPad)).append("px");
             }
-            // 我的格（格4）H5 页（山口 2027-01-01）：
-            // 官方包 user_h5_fragment 根
-            // SmartRefreshLayout#user_refreshLayout，
-            // 内容 LinearLayout#user_login_layout 里
-            // FrameLayout#user_h5_framelayout 装 H5
-            // WebView。WebView 加下内边距网页视口不
-            // 跟着让，最后一截还是停 Dock 后面；改负
-            // 下边距把 H5 视口下延 wantPad，内容照旧
-            // 铺满 Dock 后面滚过，滚到底最后一项停
-            // Dock 上沿上方 4dp。只格4，其它格 WebView
-            // 照旧下内边距口径不动。
+            // 我的格（格4）H5 页：官方包 13.3 布局
+            // user_h5_fragment 根 SmartRefreshLayout
+            // #user_refreshLayout，内容 LinearLayout
+            // #user_login_layout（paddingTop 43dp）里
+            // 头部行 + FrameLayout#user_h5_framelayout
+            // （match_parent、无 weight）装 H5 WebView
+            // （dex 字符串有 UserH5Fragment 与腾讯 X5
+            // WebView，壳加密拆不到类体）。
+            // 上一版负下边距把视口撑高 wantPad 是反的
+            // （山口 2027-01-02：很多内容滑不上来）：
+            // 视口越高可滚范围越小，滚到底文档底停在
+            // 屏底下方 wantPad，最底下一截永远滑不上
+            // 屏，贴视口底的固定栏也沉到屏外。改法见
+            // applyH5Clearance：视口不动、页内加垫。
+            // 只格4，其它格 WebView 下内边距口径不动。
             if (st.selected == 4) {
-                String ext = extendH5(content, webs,
-                        wantPad, dockTop, st);
+                String ext = applyH5Clearance(content, webs,
+                        decor, wantPad, dockTop, density, st);
                 if (note.length() > 0) note.append(',');
                 note.append(ext);
             }
@@ -618,13 +705,86 @@ public final class UnicomBaseColor {
             String n = "格" + st.selected + " " + note;
             if (!n.equals(st.scrollNote)) {
                 st.scrollNote = n;
-                Glass.log("中国联通:列表底部留白 " + n
-                        + " dockTop=" + dockTop
-                        + " navInset=" + navInset);
+                // 没认到/异常如实警告，不报干净。
+                if (n.contains("没认到") || n.contains("异常")
+                        || n.contains("注入不了")) {
+                    Glass.warn("中国联通:列表底部留白没加上 "
+                            + n + " dockTop=" + dockTop
+                            + " navInset=" + navInset);
+                } else {
+                    Glass.log("中国联通:列表底部留白 " + n
+                            + " dockTop=" + dockTop
+                            + " navInset=" + navInset);
+                }
             }
         } catch (Throwable t) {
             st.scrollNote = "留白异常=" + t;
         }
+    }
+
+    /** 首页最外层连续滚动器：类名
+     *  ConsecutiveScrollerLayout2 + id scrollerLayout +
+     *  整宽高过七成屏，认不到返回 null 不猜。 */
+    private static View findHomeOuterScroller(View root,
+            ViewGroup decor, int[] budget) {
+        if (root == null || budget[0]-- <= 0
+                || root.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (root.getClass().getName()
+                        .contains("ConsecutiveScrollerLayout2")
+                && "scrollerLayout".equals(idName(root))
+                && root.getWidth() >= decor.getWidth() * 0.8f
+                && root.getHeight()
+                        >= decor.getHeight() * 0.7f) {
+            return root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = findHomeOuterScroller(
+                        g.getChildAt(i), decor, budget);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /** 旧版写进首页内层 WebView/列表的下内边距按记账
+     *  还原（外层留白接管后内层不许再垫，防双垫/截
+     *  滚动交接）；只动首页内容子树内的记账层。 */
+    private static void restoreHomeInnerPadding(View content,
+            View outer, State st) {
+        java.util.Iterator<Map.Entry<View,int[]>> it =
+                st.scrollSaved.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<View,int[]> e = it.next();
+            View v = e.getKey();
+            if (v == outer || !isDescendant(v, content)) {
+                continue;
+            }
+            try {
+                v.setPadding(v.getPaddingLeft(),
+                        v.getPaddingTop(), v.getPaddingRight(),
+                        e.getValue()[0]);
+                if (v instanceof ViewGroup) {
+                    ((ViewGroup) v).setClipToPadding(
+                            e.getValue()[1] == 1);
+                }
+            } catch (Throwable ignored) {}
+            it.remove();
+        }
+    }
+
+    private static boolean isDescendant(View v, View root) {
+        View cur = v;
+        int guard = 0;
+        while (cur != null && guard++ < 64) {
+            if (cur == root) return true;
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     /**
@@ -638,7 +798,7 @@ public final class UnicomBaseColor {
      * 两列表全挡在认层外，底部留白从没加上。只格1
      * 按这四个官方 id 精确认（不靠几何猜），高/底
      * 门槛照旧；其它格认法不变。格4 WebView 不进
-     * 下内边距名单，单独下延视口（见 scrollClearance）。
+     * 下内边距名单，单独页内加垫（见 scrollClearance）。
      */
     private static void findScrolls(View root, ViewGroup decor,
             int dockTop, int selected,
@@ -684,47 +844,377 @@ public final class UnicomBaseColor {
     }
 
     /**
-     * 我的格 H5 视口下延：优先认到的整宽 WebView，
-     * 没认到退官方容器 #user_h5_framelayout。只对
-     * 高 match_parent 的层写负下边距（固定高写了
-     * 也不伸，如实记日志不猜）；原下边距记账拆除
-     * 还原，守卫补认时同值重写防宿主写回。
+     * 我的格 H5 底部留白（山口 2027-01-02：很多内容
+     * 滑不上来、不能被 Dock 挡）：视口一字不动，底
+     * 照旧铺到屏底、内容照旧从 Dock 后面滚过；往页
+     * 面滚动末尾加一块 wantPad 高的透明垫，可滚范
+     * 围多 wantPad，滚到底最后一项停 Dock 上沿上方
+     * 约 4dp（wantPad=导航区+64+8+4dp）。贴视口底
+     * 的 H5 固定栏（position:fixed、底贴视口底、整
+     * 宽矮条）同步抬 wantPad，不沉进 Dock 带，原
+     * bottom 记在元素 dataset、离开我的格/拆除由
+     * clearH5 还原。认层认准官方 id
+     * #user_h5_framelayout 里最大的可见 WebView
+     * （系统 WebView/X5 同口径，evaluateJavascript
+     * 反射调用、回调接口按宿主类认），容器认不到才
+     * 退几何认到的整宽 WebView 并在日志明说。JS
+     * 节流 1.5 秒一次（守卫 30 帧补认不逐帧注入），
+     * 页内自己再节流固定栏扫描/滚动层重认；注入结
+     * 果（垫高/固定栏抬了几条/文档高/视口高/可滚
+     * 量）回日志，垫没加上/跨域 iframe/JS 异常警告
+     * 不报干净。旧版负下边距残留（记账的/量级恰为
+     * -wantPad 的）先还原归零，不叠加。
      */
-    private static String extendH5(View content,
-            java.util.List<View> webs, int wantPad,
-            int dockTop, State st) {
-        View target = webs.isEmpty() ? null : webs.get(0);
-        if (target == null) {
-            target = findByIdName(content,
-                    "user_h5_framelayout", new int[] {6000});
+    private static String applyH5Clearance(View content,
+            java.util.List<View> webs, ViewGroup decor,
+            int wantPad, int dockTop, float density,
+            State st) {
+        View frame = findByIdName(content,
+                "user_h5_framelayout", new int[] {6000});
+        View web = frame == null ? null
+                : findWebDescendant(frame, new int[] {2000});
+        String how = "官方容器#user_h5_framelayout内";
+        if (web == null && frame == null
+                && !webs.isEmpty()) {
+            web = webs.get(0);
+            how = "容器没认到退几何整宽WebView";
         }
-        if (target == null) return "H5层没认到(WebView/"
-                + "user_h5_framelayout都没有)";
-        ViewGroup.LayoutParams lp = target.getLayoutParams();
-        if (!(lp instanceof ViewGroup.MarginLayoutParams)
-                || lp.height != ViewGroup.LayoutParams
-                        .MATCH_PARENT) {
-            return "H5层" + simple(target) + "#"
-                    + idName(target) + "高非match_parent不下延"
-                    + " 高=" + target.getHeight();
+        if (web == null) {
+            return frame == null
+                    ? "H5层没认到(WebView/"
+                            + "user_h5_framelayout都没有)"
+                    : "H5容器#user_h5_framelayout认到但"
+                            + "里面还没WebView";
         }
-        ViewGroup.MarginLayoutParams mlp =
-                (ViewGroup.MarginLayoutParams) lp;
-        Integer saved = st.marginSaved.get(target);
-        if (saved == null) {
-            saved = mlp.bottomMargin;
-            st.marginSaved.put(target, saved);
+        StringBuilder note = new StringBuilder();
+        note.append(restoreH5Margins(frame, web, wantPad,
+                st));
+        int[] loc = new int[2];
+        web.getLocationInWindow(loc);
+        int webBottom = loc[1] + web.getHeight();
+        View cached = st.h5Web == null ? null
+                : st.h5Web.get();
+        long now = System.currentTimeMillis();
+        if (web != cached || now - st.h5JsAt >= 1500) {
+            st.h5Web = new java.lang.ref.WeakReference<>(
+                    web);
+            st.h5JsAt = now;
+            float clearDp = wantPad / density;
+            int screenDp = Math.round(
+                    decor.getWidth() / density);
+            if (!evalJs(web, h5Script(clearDp, screenDp,
+                    true), st)) {
+                return note + "H5层" + how + simple(web)
+                        + " JS注入不了(evaluateJavascript"
+                        + "认不到)";
+            }
+            st.h5Applied = true;
         }
-        int wantMargin = saved - wantPad;
-        if (mlp.bottomMargin != wantMargin) {
-            mlp.bottomMargin = wantMargin;
-            target.setLayoutParams(mlp);
+        note.append("H5页内垫").append(how)
+                .append(simple(web)).append(' ')
+                .append(web.getWidth()).append('x')
+                .append(web.getHeight())
+                .append("视口底").append(webBottom)
+                .append(" dockTop=").append(dockTop)
+                .append("垫高").append(wantPad).append("px");
+        return note.toString();
+    }
+
+    /** 旧版负下边距残留还原：记账的按原值，没记账
+     *  但量级恰为 -wantPad 的归零（官方布局容器/Web
+     *  View 原下边距为 0），其它值不碰。 */
+    private static String restoreH5Margins(View frame,
+            View web, int wantPad, State st) {
+        StringBuilder note = new StringBuilder();
+        View[] targets = {frame, web};
+        for (View v : targets) {
+            if (v == null) continue;
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (!(lp instanceof ViewGroup
+                    .MarginLayoutParams)) continue;
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams) lp;
+            Integer saved = st.marginSaved.remove(v);
+            if (saved != null) {
+                if (mlp.bottomMargin != saved) {
+                    mlp.bottomMargin = saved;
+                    v.setLayoutParams(mlp);
+                    note.append("旧负下边距还原")
+                            .append(simple(v)).append('#')
+                            .append(idName(v)).append('→')
+                            .append(saved).append("px,");
+                }
+            } else if (mlp.bottomMargin < 0
+                    && Math.abs(mlp.bottomMargin
+                            + wantPad) <= 2) {
+                mlp.bottomMargin = 0;
+                v.setLayoutParams(mlp);
+                note.append("旧版负下边距残留归零")
+                        .append(simple(v)).append('#')
+                        .append(idName(v)).append(',');
+            }
         }
-        return "H5视口下延" + simple(target) + "#"
-                + idName(target) + " " + target.getWidth()
-                + "x" + target.getHeight() + "下边距"
-                + saved + "→" + wantMargin + "px"
-                + " dockTop=" + dockTop;
+        return note.toString();
+    }
+
+    /** 离开我的格/拆除：撤页内垫、固定栏 bottom 还
+     *  原、边距记账还原。WebView 已没了就只清记账。 */
+    private static void clearH5(State st) {
+        if (!st.h5Applied && st.marginSaved.isEmpty()) {
+            return;
+        }
+        View web = st.h5Web == null ? null : st.h5Web.get();
+        if (web != null && st.h5Applied) {
+            float density = web.getResources()
+                    .getDisplayMetrics().density;
+            int screenDp = Math.round(web.getResources()
+                    .getDisplayMetrics().widthPixels
+                    / density);
+            evalJs(web, h5Script(0, screenDp, false), st);
+        }
+        st.h5Applied = false;
+        st.h5JsAt = 0;
+        for (Map.Entry<View,Integer> e
+                : st.marginSaved.entrySet()) {
+            try {
+                ViewGroup.LayoutParams lp =
+                        e.getKey().getLayoutParams();
+                if (lp instanceof ViewGroup
+                        .MarginLayoutParams) {
+                    ((ViewGroup.MarginLayoutParams) lp)
+                            .bottomMargin = e.getValue();
+                    e.getKey().setLayoutParams(lp);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.marginSaved.clear();
+    }
+
+    /** 容器内最大的可见 WebView（类名含 WebView，
+     *  系统/X5 同认），认不到返回 null 不猜。 */
+    private static View findWebDescendant(View root,
+            int[] budget) {
+        if (root == null || budget[0]-- <= 0) return null;
+        View best = null;
+        if (root.getClass().getName().contains("WebView")
+                && root.getVisibility() == View.VISIBLE
+                && root.getWidth() > 0
+                && root.getHeight() > 0) {
+            best = root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = findWebDescendant(
+                        g.getChildAt(i), budget);
+                if (hit != null && (best == null
+                        || (long) hit.getWidth()
+                                * hit.getHeight()
+                                > (long) best.getWidth()
+                                        * best.getHeight())) {
+                    best = hit;
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 反射调 WebView.evaluateJavascript：系统 WebView
+     * 回调是 android.webkit.ValueCallback，X5 是
+     * com.tencent.smtt.sdk.ValueCallback，按方法第二
+     * 参接口动态代理，两家同路。结果回日志（去重），
+     * 垫没加上/跨域/异常警告不报干净。认不到方法返
+     * 回 false 由调用方如实记。
+     */
+    private static boolean evalJs(final View web,
+            String script, final State st) {
+        try {
+            for (java.lang.reflect.Method m
+                    : web.getClass().getMethods()) {
+                Class<?>[] ps = m.getParameterTypes();
+                if (!"evaluateJavascript".equals(m.getName())
+                        || ps.length != 2
+                        || ps[0] != String.class
+                        || !ps[1].isInterface()) {
+                    continue;
+                }
+                Object cb = java.lang.reflect.Proxy
+                        .newProxyInstance(
+                        web.getClass().getClassLoader(),
+                        new Class<?>[] {ps[1]},
+                        (proxy, method, args) -> {
+                            if ("onReceiveValue".equals(
+                                    method.getName())
+                                    && args != null
+                                    && args.length == 1) {
+                                String r = String.valueOf(
+                                        args[0]);
+                                if (r.length() >= 2
+                                        && r.startsWith("\"")
+                                        && r.endsWith("\"")) {
+                                    r = r.substring(1,
+                                            r.length() - 1);
+                                }
+                                if (!r.equals(st.h5JsNote)) {
+                                    st.h5JsNote = r;
+                                    if (r.contains("异常")
+                                            || r.contains(
+                                                    "跨域")
+                                            || (r.contains(
+                                                    "spacer=0")
+                                                    && !r.startsWith(
+                                                            "已撤"))) {
+                                        Glass.warn("中国联通"
+                                                + ":我的H5底部"
+                                                + "留白没加上 "
+                                                + r);
+                                    } else {
+                                        Glass.log("中国联通"
+                                                + ":我的H5底部"
+                                                + "留白 " + r);
+                                    }
+                                }
+                            }
+                            return null;
+                        });
+                m.invoke(web, script, cb);
+                return true;
+            }
+        } catch (Throwable t) {
+            Glass.warn("中国联通:我的H5底部留白JS注入异常 "
+                    + t);
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * 页内脚本：滚动末尾透明垫 + 贴底固定栏抬高。
+     * 垫加在真滚动层末尾（内层滚动容器优先认
+     * overflow auto/scroll 且整宽高过半视口的最大
+     * 者，没有退 body），框架重渲染把垫冲掉下一次
+     * 注入补回、位置不在末尾挪回末尾；同源整屏
+     * iframe 一并处理，跨域如实回报。clearDp 按屏
+     * 宽 dp 换算 CSS px，H5 缩放口径不同也不差。
+     * 固定栏扫描限 body 下 4 层/600 节点、4 秒一
+     * 次，只抬整宽矮条贴视口底的，整屏弹层不碰。
+     */
+    private static String h5Script(float clearDp,
+            int screenDp, boolean apply) {
+        return "(function(){try{"
+            + "var W=Math.round(" + clearDp
+            + "*window.innerWidth/" + screenDp + ");"
+            + "var CLEAR=" + (apply ? "false" : "true") + ";"
+            + "function applyDoc(doc,win){"
+            + "var out={spacer:0,fixed:0,sh:0,ch:0,"
+            + "maxScroll:0,scroller:'',iframe:0};"
+            + "if(!doc||!doc.body)return out;"
+            + "var se=doc.scrollingElement||doc.documentElement;"
+            + "var now=Date.now();"
+            + "var target=win.__hbTarget;"
+            + "if(!target||!doc.contains(target)"
+            + "||!win.__hbScan||now-win.__hbScan>8000){"
+            + "win.__hbScan=now;var scroller=null,best=0;"
+            + "var els=doc.querySelectorAll("
+            + "'div,section,main,article,ul');"
+            + "for(var i=0;i<els.length&&i<4000;i++){"
+            + "var e=els[i];"
+            + "if(e.clientHeight>win.innerHeight*0.5"
+            + "&&e.clientWidth>win.innerWidth*0.8"
+            + "&&e.scrollHeight>e.clientHeight+4){"
+            + "var oy=win.getComputedStyle(e).overflowY;"
+            + "if(oy=='auto'||oy=='scroll'){"
+            + "var area=e.clientWidth*e.clientHeight;"
+            + "if(area>best){best=area;scroller=e;}}}}"
+            + "target=scroller||doc.body;"
+            + "win.__hbTarget=target;}"
+            + "out.scroller=target===doc.body?'body':"
+            + "(target.tagName+(target.id?'#'+target.id:'')"
+            + "+(target.className?'.'+String("
+            + "target.className).split(' ')[0]:''));"
+            + "var sp=doc.getElementById("
+            + "'__hb_unicom_clearance');"
+            + "if(CLEAR){if(sp&&sp.parentNode)"
+            + "sp.parentNode.removeChild(sp);"
+            + "win.__hbTarget=null;}"
+            + "else{if(!sp){sp=doc.createElement('div');"
+            + "sp.id='__hb_unicom_clearance';"
+            + "sp.style.cssText='display:block;width:100%;"
+            + "pointer-events:none;background:transparent;"
+            + "flex:none;';}"
+            + "if(sp.parentNode!==target"
+            + "||target.lastElementChild!==sp)"
+            + "target.appendChild(sp);"
+            + "sp.style.height=W+'px';out.spacer=W;}"
+            + "if(CLEAR||!win.__hbFixedScan"
+            + "||now-win.__hbFixedScan>4000){"
+            + "win.__hbFixedScan=now;"
+            + "var queue=[[doc.body,0]],qi=0,seen=0;"
+            + "while(qi<queue.length&&seen<600){"
+            + "var it=queue[qi++],e=it[0],d=it[1];seen++;"
+            + "if(e!==doc.body"
+            + "&&e.id!=='__hb_unicom_clearance'){"
+            + "var cs=win.getComputedStyle(e);"
+            + "if(cs.position==='fixed'){"
+            + "var b=parseFloat(cs.bottom);"
+            + "var r=e.getBoundingClientRect();"
+            + "if(CLEAR){"
+            + "if(e.dataset&&e.dataset.hbOrigBottom"
+            + "!==undefined){e.style.bottom="
+            + "e.dataset.hbOrigBottom==='0px'?'':"
+            + "e.dataset.hbOrigBottom;"
+            + "delete e.dataset.hbOrigBottom;"
+            + "out.fixed++;}}"
+            + "else if(e.dataset&&!isNaN(b)&&b<=4"
+            + "&&r.height>0"
+            + "&&r.height<win.innerHeight*0.3"
+            + "&&r.width>win.innerWidth*0.8"
+            + "&&Math.abs(r.bottom-win.innerHeight)<=6){"
+            + "if(e.dataset.hbOrigBottom===undefined)"
+            + "e.dataset.hbOrigBottom=cs.bottom;"
+            + "e.style.bottom=(parseFloat("
+            + "e.dataset.hbOrigBottom)+W)+'px';"
+            + "out.fixed++;}"
+            + "else if(e.dataset"
+            + "&&e.dataset.hbOrigBottom!==undefined"
+            + "&&b<W*0.5){"
+            + "e.style.bottom=(parseFloat("
+            + "e.dataset.hbOrigBottom)+W)+'px';"
+            + "out.fixed++;}}}"
+            + "if(d<4){var ch=e.children;"
+            + "for(var j=0;j<ch.length;j++)"
+            + "queue.push([ch[j],d+1]);}}}"
+            + "out.sh=se?se.scrollHeight:0;"
+            + "out.ch=win.innerHeight;"
+            + "out.maxScroll=Math.max(0,target===doc.body"
+            + "?out.sh-out.ch"
+            + ":target.scrollHeight-target.clientHeight);"
+            + "return out;}"
+            + "var main=applyDoc(document,window);"
+            + "var ifr='';"
+            + "var frames=document.querySelectorAll('iframe');"
+            + "for(var i=0;i<frames.length;i++){"
+            + "var f=frames[i];"
+            + "var r=f.getBoundingClientRect();"
+            + "if(r.height>window.innerHeight*0.8"
+            + "&&r.width>window.innerWidth*0.8){"
+            + "main.iframe=1;"
+            + "try{var sub=applyDoc(f.contentDocument,"
+            + "f.contentWindow);"
+            + "ifr=' iframe同源 spacer='+sub.spacer"
+            + "+' fixed抬='+sub.fixed"
+            + "+' 可滚='+sub.maxScroll"
+            + "+' scroller='+sub.scroller;}"
+            + "catch(e){ifr=' iframe跨域注入不了';}"
+            + "break;}}"
+            + "return (CLEAR?'已撤':'已加')"
+            + "+' W='+W+'csspx scroller='+main.scroller"
+            + "+' spacer='+main.spacer"
+            + "+' fixed抬='+main.fixed"
+            + "+' doc高='+main.sh+' 视口高='+main.ch"
+            + "+' 可滚='+main.maxScroll+ifr;"
+            + "}catch(e){return 'JS异常='+e;}})()";
     }
 
     private static View findByIdName(View root, String id,

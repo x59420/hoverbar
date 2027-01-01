@@ -20,7 +20,15 @@ import java.util.WeakHashMap;
  */
 public final class WechatBaseColor {
     private WechatBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); int pending=-1; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount; }
+    private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); int pending=-1; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount;
+        // 滑动卡优化缓存（2027-01-02，只微信）：60 帧复查旧路
+        // 每帧全走原生栏子树（逐层类名小写+资源名查询）+
+        // 祖先/兄弟扫描+导航栏重压，切回首页立刻滑动时和列表
+        // 抢主线程。节点/压透明目标弱引用缓存，全量扫描只在
+        // 首帧/每 15 帧/末帧，中间帧只对缓存层差值重压。
+        final java.util.List<java.lang.ref.WeakReference<View>> nativeNodes=new java.util.ArrayList<>();
+        final java.util.List<Boolean> nativeBadge=new java.util.ArrayList<>();
+        final java.util.List<java.lang.ref.WeakReference<View>> pressTargets=new java.util.ArrayList<>(); }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -49,6 +57,8 @@ public final class WechatBaseColor {
                 } catch (Throwable ignored) {}
             }
             st.nativeSaved.clear();
+            st.nativeNodes.clear(); st.nativeBadge.clear();
+            st.pressTargets.clear();
         }
     }
     private static void recheck(View bar, ViewGroup decor, int selected,
@@ -108,9 +118,21 @@ public final class WechatBaseColor {
     }
     private static String simple(View v){ String n=v.getClass().getName(); int i=n.lastIndexOf('.'); return i<0?n:n.substring(i+1); }
     private static boolean press(View bar, View v, State st){
+        return press(bar, v, st, false);
+    }
+    private static boolean press(View bar, View v, State st,
+                                 boolean collect){
         if(v==null||v==bar) return false;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         if(ok && st.seen.add(v)) st.cleared++;
+        if(collect){
+            boolean known=false;
+            for(java.lang.ref.WeakReference<View> r:st.pressTargets){
+                if(r.get()==v){ known=true; break; }
+            }
+            if(!known) st.pressTargets.add(
+                    new java.lang.ref.WeakReference<>(v));
+        }
         return ok;
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
@@ -118,7 +140,7 @@ public final class WechatBaseColor {
     private static void ancestors(View bar, State st, int levels, float maxBarMul){
         View cur=bar; int bh=barH(bar);
         for(int i=0;i<levels;i++){ Object p=cur.getParent(); if(!(p instanceof View))break;
-            View a=(View)p; if(a.getHeight()>0 && a.getHeight()<=bh*maxBarMul) press(bar,a,st); cur=a; }
+            View a=(View)p; if(a.getHeight()>0 && a.getHeight()<=bh*maxBarMul) press(bar,a,st,true); cur=a; }
     }
     private static void siblings(View bar, State st, float maxBarMul){
         Object p=bar.getParent(); if(!(p instanceof ViewGroup))return; ViewGroup g=(ViewGroup)p; int bh=barH(bar);
@@ -128,7 +150,7 @@ public final class WechatBaseColor {
             if(c instanceof TextView && ((TextView)c).getText()!=null && ((TextView)c).getText().length()>0)continue;
             if(g.getWidth()>0 && c.getWidth()<g.getWidth()*0.8f)continue;
             if(c.getHeight()>bh*maxBarMul)continue;
-            press(bar,c,st); }
+            press(bar,c,st,true); }
     }
     private static String chain(View bar){
         StringBuilder sb=new StringBuilder(); View cur=bar;
@@ -148,7 +170,31 @@ public final class WechatBaseColor {
     // 角标层 alpha 不压（通用角标读法靠层显隐/alpha 判，
     // 格子 alpha=0 已把它藏在画面外）。取图直取字段不靠
     // 层 alpha，抓帧临时抬 alpha 再还原到 0 不受影响。
-    private static void hideNativeIcons(View bar, State st) {
+    private static void hideNativeIcons(View bar, State st,
+                                        boolean full) {
+        if (!full && !st.nativeNodes.isEmpty()) {
+            // 中间帧只差值重压缓存层：宿主把子层 alpha/elevation
+            // 写回当帧仍压回 0，不再逐层查类名/资源名判角标。
+            int n = 0;
+            for (int i = 0; i < st.nativeNodes.size(); i++) {
+                View v = st.nativeNodes.get(i).get();
+                if (v == null) continue;
+                n++;
+                try {
+                    if (!st.nativeBadge.get(i) && v.getAlpha() != 0f) {
+                        v.setAlpha(0f);
+                    }
+                    if (v.getElevation() != 0f) v.setElevation(0f);
+                    if (v.getTranslationZ() != 0f) {
+                        v.setTranslationZ(0f);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            st.nativeHiddenCount = n;
+            return;
+        }
+        st.nativeNodes.clear();
+        st.nativeBadge.clear();
         st.nativeHiddenCount = hideNativeIcons(bar, st, 0);
         if (!st.nativeHiddenLogged) {
             st.nativeHiddenLogged = true;
@@ -168,6 +214,8 @@ public final class WechatBaseColor {
         boolean badge = cls.contains("badge")
                 || (id != null && (id.contains("badge")
                         || id.contains("unread") || id.contains("red")));
+        st.nativeNodes.add(new java.lang.ref.WeakReference<>(v));
+        st.nativeBadge.add(badge);
         try {
             if (!badge && v.getAlpha() != 0f) v.setAlpha(0f);
             if (v.getElevation() != 0f) v.setElevation(0f);
@@ -183,9 +231,25 @@ public final class WechatBaseColor {
         return n;
     }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
-        hideNativeIcons(bar, st);
-        ancestors(bar, st, 4, 2.5f);
-        siblings(bar, st, 1.5f);
-        UnifiedDock.reapplyTransparentNavExternal(bar);
+        // 全量扫描首帧/每 15 帧/末帧（60 帧窗共 5 次，旧路
+        // 60 次）：晚建/写回的层最迟 15 帧内被全量扫到，
+        // 已认到的层中间帧差值重压不放松；导航栏色写回有
+        // 写入钩子当帧拦截，全量帧再重压对账即可。底色口径
+        // （压哪些层、压到什么）一字不变，只删重复扫描。
+        boolean full = left >= 60 || left % 15 == 0 || left <= 1
+                || st.nativeNodes.isEmpty();
+        hideNativeIcons(bar, st, full);
+        if (full) {
+            st.pressTargets.clear();
+            ancestors(bar, st, 4, 2.5f);
+            siblings(bar, st, 1.5f);
+            UnifiedDock.reapplyTransparentNavExternal(bar);
+        } else {
+            for (java.lang.ref.WeakReference<View> r
+                    : st.pressTargets) {
+                View v = r.get();
+                if (v != null) press(bar, v, st);
+            }
+        }
     }
 }

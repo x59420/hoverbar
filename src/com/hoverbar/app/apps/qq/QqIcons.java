@@ -84,6 +84,33 @@ public final class QqIcons {
             new boolean[SLOTS][2];
     private static final int[][] CACHE_INK = new int[SLOTS][2];
     private static final Set<String> ANIM_LOGGED = new HashSet<>();
+    // 每格每态最近一张本家正常大小图（暂显/落定都记）：
+    // 抓图失败/冷却/加载半截时返回它，不许返回 null 让
+    // 共用层拿通用裁格小图暂显（山口 2027-01-02：打开
+    // 图标小变大、不要小图标）。
+    private static final Bitmap[][] PROVISIONAL =
+            new Bitmap[SLOTS][2];
+    private static final String[][] PROVISIONAL_KEY =
+            new String[SLOTS][2];
+
+    private static Bitmap provisional(int index, boolean fill,
+            String key) {
+        Bitmap b = PROVISIONAL[index][fill ? 1 : 0];
+        if (b != null && !b.isRecycled()
+                && key != null
+                && key.equals(PROVISIONAL_KEY[index]
+                        [fill ? 1 : 0])) {
+            return b;
+        }
+        return null;
+    }
+
+    private static void rememberProvisional(int index,
+            boolean fill, String key, Bitmap b) {
+        if (b == null) return;
+        PROVISIONAL[index][fill ? 1 : 0] = b;
+        PROVISIONAL_KEY[index][fill ? 1 : 0] = key;
+    }
 
     /** 未选中线框图：翻 BACK 末帧画图标层。 */
     public static Bitmap lineIcon(int index, View cell) {
@@ -110,6 +137,31 @@ public final class QqIcons {
             if (frame == null || !hasInk(frame)) {
                 if (frame != null) frame.recycle();
                 return null;
+            }
+            // 动画起始/中间帧字形比落定小（Lottie 从小长
+            // 大），原样推画面就是打开小变大（山口
+            // 2027-01-02 不要小图标）：占框不到落定 82%
+            // 的帧按墨迹归一到 82% 再推，形状动画照旧、
+            // 大小不跳；占框已到/超过落定的帧原样推，
+            // 不压宿主弹跳过冲。
+            int[] frameInk = inkRect(frame);
+            if (frameInk != null) {
+                int frameLong = Math.max(
+                        frameInk[2] - frameInk[0] + 1,
+                        frameInk[3] - frameInk[1] + 1);
+                float frameRatio = frameLong
+                        / (float) frame.getWidth();
+                if (frameRatio < 0.82f) {
+                    Bitmap shown = normalizeGlyph(frame,
+                            frameInk);
+                    if (shown != frame) frame.recycle();
+                    frame = shown;
+                    Glass.logOnce("qq-anim-small-" + index,
+                            "QQ:动画帧字形占框"
+                                    + Math.round(frameRatio * 100)
+                                    + "%小于落定，归一到82%推"
+                                    + "画面不小变大 格" + index);
+                }
             }
             String key = "qq-anim-" + index + "-"
                     + stringField(icon, "o");
@@ -158,7 +210,7 @@ public final class QqIcons {
                         "QQ:" + stateName + "直取 格" + index
                                 + " 格内没找到 TabDragAnimationView"
                                 + " 子层=" + childClasses(cell, 0)
-                                + " 没学到，退通用取图");
+                                + " 没学到");
                 return null;
             }
             int dark = (cell.getResources().getConfiguration().uiMode
@@ -187,6 +239,8 @@ public final class QqIcons {
                 }
             }
             if (now - FAIL_AT[index][fill ? 1 : 0] < 400L) {
+                Bitmap held = provisional(index, fill, key);
+                if (held != null) return held;
                 return null;
             }
 
@@ -296,24 +350,47 @@ public final class QqIcons {
                     : inkLong / (float) shot.getWidth();
             boolean glyphTooSmall = inkRatio < 0.72f;
             boolean glyphPartial = inkRatio < 0.40f;
-            if (shot == null || !hasInk(shot) || glyphPartial
-                    || (flippedFromOpposite && baseline != null
-                            && visuallySame(shot, baseline))) {
+            boolean sameAsBaseline = flippedFromOpposite
+                    && baseline != null && shot != null
+                    && visuallySame(shot, baseline);
+            if (shot == null || !hasInk(shot)
+                    || sameAsBaseline) {
                 FAIL_AT[index][fill ? 1 : 0] = now;
+                Bitmap held = provisional(index, fill, key);
                 Glass.warnOnce("qq-icon-fail-" + index + stateName
                                 + json + dark,
                         diag + " 结果=没学到（"
                                 + (shot == null || !hasInk(shot)
-                                        ? "空图" : glyphPartial
-                                        ? "字形占框"
-                                                + Math.round(
-                                                        inkRatio * 100)
-                                                + "%加载半截"
+                                        ? "空图"
                                         : "翻反态与基线同图")
-                                + "），退通用取图");
+                                + "）"
+                                + (held != null
+                                        ? "，返回本家正常大小暂显图"
+                                                + "不退通用小图"
+                                        : "，本家暂显图也没有"
+                                                + "退通用取图"));
                 if (shot != null) shot.recycle();
                 if (baseline != null) baseline.recycle();
-                return null;
+                return held;
+            }
+            if (glyphPartial) {
+                // 加载半截字形占框 <40%：旧路判没学到返回
+                // null，共用层拿通用裁格小图暂显，落定后
+                // 换大图就是小变大。改法只 QQ：半截图也
+                // 按墨迹归一到落定 82% 暂显（略糊但大小
+                // 对），不进落定缓存，400ms 后重抓替换。
+                FAIL_AT[index][fill ? 1 : 0] = now;
+                if (baseline != null) baseline.recycle();
+                Bitmap held = normalizeGlyph(shot, shotInk);
+                if (held != shot) shot.recycle();
+                rememberProvisional(index, fill, key, held);
+                Glass.warnOnce("qq-icon-partial-" + index
+                                + stateName + json + dark,
+                        diag + " 结果=字形占框"
+                                + Math.round(inkRatio * 100)
+                                + "%加载半截，归一到82%暂显"
+                                + "不退通用小图，400ms后重抓");
+                return held;
             }
             if (baseline != null) baseline.recycle();
             if (glyphTooSmall) {
@@ -326,6 +403,8 @@ public final class QqIcons {
                                 + "%未落定，不进本家缓存，归一到"
                                 + "82%暂显不退通用小图，400ms后重抓");
                 if (provisional != shot) shot.recycle();
+                rememberProvisional(index, fill, key,
+                        provisional);
                 return provisional;
             }
             // 占框 >=72% 才进本家缓存；72%-80% 可能是中间
@@ -350,6 +429,7 @@ public final class QqIcons {
                 CACHE_CONFIRMED[index][fill ? 1 : 0] = confirmed;
                 CACHE_INK[index][fill ? 1 : 0] = inkLong;
             }
+            rememberProvisional(index, fill, key, shown);
             Glass.logOnce("qq-icon-ok-" + index + stateName + json
                             + dark + (confirmed ? "-settled"
                                     : "-recheck"),
@@ -364,7 +444,7 @@ public final class QqIcons {
                     android.os.SystemClock.uptimeMillis();
             Glass.warnOnce("qq-icon-err-" + index + stateName,
                     "QQ:" + stateName + "直取 格" + index + " 异常 "
-                            + t + " 没学到，退通用取图");
+                            + t + " 没学到");
             return null;
         }
     }

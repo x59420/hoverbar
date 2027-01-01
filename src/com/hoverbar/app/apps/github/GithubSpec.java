@@ -10,10 +10,13 @@ import android.view.ViewGroup;
 import com.hoverbar.app.Glass;
 import com.hoverbar.app.UnifiedDock;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,6 +59,13 @@ public final class GithubSpec implements UnifiedDock.Spec {
     @Override public boolean pressTransparentBase() { return true; }
     @Override public boolean collapseOnHide() { return false; }
     @Override public boolean virtualCells() { return true; }
+    // 冷启动挂载时栏还没布局、Compose 语义树还没建（2027-01-02
+    // 00:36 真机日志：挂载栏 0x0 语义格=0，90 帧验真过期拆除后
+    // 没人重挂，诊断时栏已 1280x260 仍无 Dock）。只 GitHub 开
+    // 已有默认关重试钩子：验真窗放宽到 240 帧，失败后 800ms
+    // 有界重挂 10 次，其它家不变。
+    @Override public int mountVerifyFrames() { return 240; }
+    @Override public boolean retryMountAfterFail() { return true; }
     @Override public String category() { return "工具"; }
     @Override public String shortName() { return "GH"; }
     @Override public String desc() { return "底部导航"; }
@@ -74,6 +84,24 @@ public final class GithubSpec implements UnifiedDock.Spec {
     }
 
     // ------------------------------------------------ Compose 语义格
+    //
+    // 2027-01-02 00:36 真机日志（0.2.223）语义格=0 根因三条，
+    // 官方包 1.289.1 dex 实证：
+    // ① getSemanticsOwner 在栏的子层 AndroidComposeView（混淆名
+    //    g12，日志子层同名）上，栏 ComposeView 本身没有这个方法，
+    //    旧路对栏反射 owner 恒 null，诊断语义根=无；
+    // ② SemanticsOwner/SemanticsNode 的方法名全被 R8 混淆
+    //    （dex 无 getRootSemanticsNode/getBoundsInRoot 字符串），
+    //    按名字反射 root/config/children/bounds 全落空；
+    // ③ config 的 toString 是「Text : [Home]」冒号格式，旧正则
+    //    认的是等号，就算读到也匹配不上。
+    // 改法只 GitHub：owner 在栏子树里找带 getSemanticsOwner 的层
+    // （该名在官方包 dex 实证保留），root/children/config/bounds
+    // 全按形状认不认混淆名——节点类形状=int+boolean+自引用字段、
+    // 有 (boolean,boolean)->List 子节点方法和无参->Iterable 的
+    // config 方法；config 逐条目读 key 名（Text/ContentDescription/
+    // Selected）与值；几何认无参->四 float 字段 Rect 的方法，
+    // 取落在栏尺寸内的那份。认不到记警告说清卡在哪一步，不猜格。
 
     private static final class Tab {
         String label;
@@ -85,119 +113,318 @@ public final class GithubSpec implements UnifiedDock.Spec {
     private static List<Tab> cachedTabs;
     private static long cachedAtMs;
     private static String lastDiag = "";
+    private static String lastFail = "";
 
-    private static Object call(Object o, String name) {
-        if (o == null) return null;
-        Class<?> c = o.getClass();
-        while (c != null) {
-            try {
-                Method m = c.getDeclaredMethod(name);
-                m.setAccessible(true);
-                return m.invoke(o);
-            } catch (NoSuchMethodException e) {
-                c = c.getSuperclass();
-            } catch (Throwable t) {
-                return null;
+    // 形状反射缓存（按宿主类记，宿主更新换类自动重认）。
+    private static Class<?> ownerClass;
+    private static Method rootMethod;
+    private static Class<?> nodeClass;
+    private static Method childrenMethod;
+    private static Method configMethod;
+    private static List<Method> rectMethods;
+
+    /** 栏子树里找语义 owner：带公开无参 getSemanticsOwner 的层。 */
+    private static Object semanticsOwner(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        try {
+            Method m = v.getClass().getMethod("getSemanticsOwner");
+            Object owner = m.invoke(v);
+            if (owner != null) return owner;
+        } catch (Throwable ignored) {}
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                Object owner = semanticsOwner(g.getChildAt(i), depth + 1);
+                if (owner != null) return owner;
             }
         }
         return null;
     }
 
-    private static float num(Object o, String name) {
-        Object v = call(o, name);
-        return v instanceof Number ? ((Number) v).floatValue() : Float.NaN;
+    /** 节点类形状：int 字段 + boolean 字段 + 自引用字段。 */
+    private static boolean isNodeClass(Class<?> c) {
+        if (c == null || c.isPrimitive() || c == String.class) return false;
+        boolean hasInt = false, hasBool = false, hasSelf = false;
+        for (Field f : c.getDeclaredFields()) {
+            if (f.getType() == int.class) hasInt = true;
+            if (f.getType() == boolean.class) hasBool = true;
+            if (f.getType() == c) hasSelf = true;
+        }
+        return hasInt && hasBool && hasSelf;
     }
 
-    private static final Pattern TEXT_PAT =
-            Pattern.compile("(?:Text|ContentDescription)=\\[([^\\]]*)\\]");
+    private static Method findChildrenMethod(Class<?> c) {
+        for (Method m : c.getDeclaredMethods()) {
+            Class<?>[] ps = m.getParameterTypes();
+            if (ps.length == 2 && ps[0] == boolean.class
+                    && ps[1] == boolean.class
+                    && List.class.isAssignableFrom(m.getReturnType())) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
 
-    private static String tabLabelOf(String config) {
-        Matcher m = TEXT_PAT.matcher(config);
-        while (m.find()) {
-            String raw = m.group(1).trim();
-            for (String t : TAB_LABELS) {
-                if (raw.equals(t) || raw.startsWith(t + ",")
-                        || raw.startsWith(t + "，")
-                        || raw.startsWith(t + " ")) {
-                    return t;
+    private static Method findConfigMethod(Class<?> c) {
+        for (Method m : c.getDeclaredMethods()) {
+            if (m.getParameterTypes().length == 0
+                    && Iterable.class.isAssignableFrom(m.getReturnType())
+                    && m.getDeclaringClass() == c) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static List<Method> findRectMethods(Class<?> c) {
+        List<Method> out = new ArrayList<>();
+        for (Method m : c.getDeclaredMethods()) {
+            if (m.getParameterTypes().length != 0) continue;
+            Class<?> r = m.getReturnType();
+            if (r.isPrimitive() || r == String.class
+                    || Iterable.class.isAssignableFrom(r)) continue;
+            int floats = 0;
+            for (Field f : r.getDeclaredFields()) {
+                if (f.getType() == float.class) floats++;
+            }
+            if (floats == 4) {
+                m.setAccessible(true);
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    /** owner 的无参方法里认 root 节点（返回节点类形状的那份）。 */
+    private static Object rootNode(Object owner) {
+        try {
+            if (ownerClass == owner.getClass() && rootMethod != null) {
+                return rootMethod.invoke(owner);
+            }
+            for (Method m : owner.getClass().getDeclaredMethods()) {
+                if (m.getParameterTypes().length != 0) continue;
+                Class<?> r = m.getReturnType();
+                if (!isNodeClass(r)) continue;
+                if (findChildrenMethod(r) == null
+                        || findConfigMethod(r) == null) continue;
+                m.setAccessible(true);
+                Object root = m.invoke(owner);
+                if (root != null) {
+                    ownerClass = owner.getClass();
+                    rootMethod = m;
+                    nodeClass = r;
+                    childrenMethod = findChildrenMethod(r);
+                    configMethod = findConfigMethod(r);
+                    rectMethods = findRectMethods(r);
+                    return root;
+                }
+            }
+        } catch (Throwable t) {
+            lastFail = "root反射失败 " + t;
+        }
+        return null;
+    }
+
+    /** config 逐条目读成 key名->值字符串（Text/Selected 等）。 */
+    private static Map<String, String> configMap(Object node) {
+        Map<String, String> out = new HashMap<>();
+        try {
+            Object config = configMethod.invoke(node);
+            if (config instanceof Iterable) {
+                for (Object entry : (Iterable<?>) config) {
+                    if (entry instanceof Map.Entry) {
+                        Map.Entry<?, ?> e = (Map.Entry<?, ?>) entry;
+                        String key = keyName(e.getKey());
+                        if (key != null) {
+                            out.put(key, String.valueOf(e.getValue()));
+                        }
+                    }
+                }
+            }
+            if (out.isEmpty() && config != null) {
+                // 条目形状对不上时退 config 文本「Text : [Home]」口径。
+                String text = String.valueOf(config);
+                Matcher m = Pattern.compile(
+                        "(Text|ContentDescription|Selected)\\s*:\\s*"
+                                + "(\\[[^\\]]*\\]|[^,]+)").matcher(text);
+                while (m.find()) out.put(m.group(1), m.group(2).trim());
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static String keyName(Object key) {
+        if (key == null) return null;
+        // SemanticsPropertyKey 的 name 字段是 String（官方包实证
+        // toString 拼的就是它），取类里唯一的 String 字段。
+        String found = null;
+        for (Field f : key.getClass().getDeclaredFields()) {
+            if (f.getType() == String.class) {
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(key);
+                    if (v != null) found = String.valueOf(v);
+                } catch (Throwable ignored) {}
+            }
+        }
+        return found != null ? found : String.valueOf(key);
+    }
+
+    private static String tabLabelOf(Map<String, String> config) {
+        for (String field : new String[]{"Text", "ContentDescription"}) {
+            String raw = config.get(field);
+            if (raw == null) continue;
+            String cleaned = raw.replace("[", " ").replace("]", " ");
+            for (String part : cleaned.split("[,，]")) {
+                String s = part.trim();
+                for (String t : TAB_LABELS) {
+                    if (s.equals(t) || s.startsWith(t + " ")) return t;
                 }
             }
         }
         return null;
     }
 
-    private static int badgeOf(String config, String label) {
+    private static int badgeOf(Map<String, String> config, String label) {
         // 通知角标常拼在描述里（Notifications, 3 unread 类），
         // 只认标签后紧跟的数字，不猜其它数字。
-        Matcher m = Pattern.compile(Pattern.quote(label)
-                + "[,， ]+(\\d+)").matcher(config);
-        if (m.find()) {
-            try { return Integer.parseInt(m.group(1)); }
-            catch (Throwable ignored) {}
+        for (String v : config.values()) {
+            Matcher m = Pattern.compile(Pattern.quote(label)
+                    + "[,， ]+(\\d+)").matcher(v);
+            if (m.find()) {
+                try { return Integer.parseInt(m.group(1)); }
+                catch (Throwable ignored) {}
+            }
         }
         return 0;
     }
 
-    private static void scanSemantics(Object node, List<Tab> out,
-                                      int[] visited, int depth) {
-        if (node == null || depth > 30 || visited[0]-- <= 0) return;
-        Object configObj = call(node, "getConfig");
-        String config = configObj != null ? String.valueOf(configObj) : "";
-        String label = tabLabelOf(config);
-        if (label != null) {
-            Object bounds = call(node, "getBoundsInRoot");
-            if (bounds != null) {
-                float l = num(bounds, "getLeft");
-                float t = num(bounds, "getTop");
-                float r = num(bounds, "getRight");
-                float b = num(bounds, "getBottom");
-                if (r > l && b > t) {
-                    boolean dup = false;
-                    for (Tab tab : out) {
-                        if (tab.label.equals(label)
-                                && Math.abs(tab.left - l) < 4f) dup = true;
-                    }
-                    if (!dup) {
-                        Tab tab = new Tab();
-                        tab.label = label;
-                        tab.left = l; tab.top = t;
-                        tab.right = r; tab.bottom = b;
-                        tab.selected = config.contains("Selected=true");
-                        tab.badge = badgeOf(config, label);
-                        out.add(tab);
+    /** 节点几何：四 float Rect 方法里取落在栏尺寸内的最大一份。 */
+    private static float[] nodeRect(Object node, View bar) {
+        float[] best = null;
+        if (rectMethods == null) return null;
+        for (Method m : rectMethods) {
+            try {
+                Object rect = m.invoke(node);
+                if (rect == null) continue;
+                float[] v = new float[4];
+                int i = 0;
+                for (Field f : rect.getClass().getDeclaredFields()) {
+                    if (f.getType() == float.class && i < 4) {
+                        f.setAccessible(true);
+                        v[i++] = f.getFloat(rect);
                     }
                 }
+                if (i < 4 || v[2] <= v[0] || v[3] <= v[1]) continue;
+                if (bar.getWidth() > 0 && bar.getHeight() > 0) {
+                    if (v[0] < -4f || v[1] < -4f
+                            || v[2] > bar.getWidth() + 4f
+                            || v[3] > bar.getHeight() + 4f) continue;
+                }
+                if (best == null
+                        || (v[2] - v[0]) * (v[3] - v[1])
+                                > (best[2] - best[0]) * (best[3] - best[1])) {
+                    best = v;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return best;
+    }
+
+    private static void scanSemantics(Object node, View bar, boolean merged,
+                                      List<Tab> out, int[] visited,
+                                      int depth) {
+        if (node == null || depth > 30 || visited[0]-- <= 0) return;
+        Map<String, String> config = configMap(node);
+        String label = tabLabelOf(config);
+        if (label != null) {
+            float[] rect = nodeRect(node, bar);
+            Tab tab = new Tab();
+            tab.label = label;
+            if (rect != null) {
+                tab.left = rect[0]; tab.top = rect[1];
+                tab.right = rect[2]; tab.bottom = rect[3];
+            } else {
+                tab.left = out.size();
+                tab.right = tab.left + 1;
+                tab.bottom = 1;
+            }
+            tab.selected = "true".equals(config.get("Selected"));
+            tab.badge = badgeOf(config, label);
+            // 同标签重复（合并格+子文字节点）留宽的那份=整格。
+            Tab dup = null;
+            for (Tab t : out) if (t.label.equals(label)) dup = t;
+            if (dup == null) {
+                out.add(tab);
+            } else if (tab.right - tab.left > dup.right - dup.left) {
+                out.set(out.indexOf(dup), tab);
             }
         }
-        Object kids = call(node, "getChildren");
-        if (kids instanceof List) {
-            for (Object kid : (List<?>) kids) {
-                scanSemantics(kid, out, visited, depth + 1);
+        try {
+            Object kids = childrenMethod.invoke(node, merged, true);
+            if (kids instanceof List) {
+                for (Object kid : (List<?>) kids) {
+                    scanSemantics(kid, bar, merged, out, visited,
+                            depth + 1);
+                }
             }
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static synchronized List<Tab> tabs(View bar) {
         long now = SystemClock.uptimeMillis();
-        if (cachedTabs != null && now - cachedAtMs < 120L) return cachedTabs;
+        if (cachedTabs != null && cachedTabs.size() >= 2
+                && now - cachedAtMs < 120L) return cachedTabs;
         List<Tab> out = new ArrayList<>();
+        lastFail = "";
         try {
-            Object owner = call(bar, "getSemanticsOwner");
-            Object root = owner != null
-                    ? call(owner, "getRootSemanticsNode") : null;
-            if (root == null && owner != null) {
-                root = call(owner, "getUnmergedSemanticsNode");
-            }
-            if (root != null) {
-                scanSemantics(root, out, new int[]{3000}, 0);
+            Object owner = semanticsOwner(bar, 0);
+            if (owner == null) {
+                lastFail = "栏子树无getSemanticsOwner层";
+            } else {
+                Object root = rootNode(owner);
+                if (root == null) {
+                    lastFail = "owner=" + owner.getClass().getName()
+                            + " root节点形状没认到 " + lastFail;
+                } else {
+                    scanSemantics(root, bar, true, out,
+                            new int[]{3000}, 0);
+                    if (out.size() < 2) {
+                        List<Tab> unmerged = new ArrayList<>();
+                        scanSemantics(root, bar, false, unmerged,
+                                new int[]{3000}, 0);
+                        if (unmerged.size() > out.size()) out = unmerged;
+                    }
+                }
             }
             out.sort(Comparator.comparingDouble(t -> t.left));
-            // 只留栏高范围内的格（语义树若含整页，底栏格 top 在栏内）。
-            if (bar.getHeight() > 0) {
-                out.removeIf(t -> t.top < -4f
-                        || t.bottom > bar.getHeight() + 4f);
+            // 几何没认到（栏未布局/Rect 形状变）时按格序等分，
+            // 栏落定后下一轮刷新换真几何；格数/文字/选中先成立，
+            // 挂载验真不因几何晚到整段失败。
+            if (bar.getWidth() > 0 && bar.getHeight() > 0
+                    && out.size() >= 2) {
+                boolean degenerate = false;
+                for (Tab t : out) {
+                    if (t.right - t.left <= 1f
+                            || t.bottom > bar.getHeight() + 4f) {
+                        degenerate = true;
+                    }
+                }
+                if (degenerate) {
+                    float cellW = bar.getWidth() / (float) out.size();
+                    for (int i = 0; i < out.size(); i++) {
+                        Tab t = out.get(i);
+                        t.left = i * cellW;
+                        t.right = (i + 1) * cellW;
+                        t.top = 0;
+                        t.bottom = bar.getHeight();
+                    }
+                }
             }
         } catch (Throwable t) {
+            lastFail = "语义读取异常 " + t;
             Glass.warnOncePublic("GitHub-semantics",
                     "GitHub:Compose语义格读取失败 " + t);
         }
@@ -212,19 +439,48 @@ public final class GithubSpec implements UnifiedDock.Spec {
                     .append(" 角标=").append(t.badge).append(']');
         }
         String text = "GitHub:Compose语义底栏格=" + out.size() + " " + diag
-                + " 栏=" + bar.getWidth() + "x" + bar.getHeight();
+                + " 栏=" + bar.getWidth() + "x" + bar.getHeight()
+                + (lastFail.isEmpty() ? "" : " 失败=" + lastFail);
         if (!text.equals(lastDiag)) {
             lastDiag = text;
             if (out.size() < 2) {
-                Glass.warnOncePublic("GitHub-tabs-" + out.size(), text + "（认不到格不挂假Dock，"
-                        + "看入口底部诊断日志语义config）");
+                Glass.warnOncePublic("GitHub-tabs-" + out.size()
+                                + "-" + lastFail.hashCode(),
+                        text + "（认不到格不挂假Dock）");
             } else {
                 Glass.logPublic(text);
             }
         }
-        cachedTabs = out;
-        cachedAtMs = now;
+        if (out.size() >= 2) {
+            cachedTabs = out;
+            cachedAtMs = now;
+        }
         return out;
+    }
+
+    /** 入口诊断用：一行说清 owner/root/格数卡在哪一步。 */
+    static String diagSummary(View bar) {
+        try {
+            Object owner = semanticsOwner(bar, 0);
+            if (owner == null) return "语义owner=无（栏子树无getSemanticsOwner层）";
+            Object root = rootNode(owner);
+            if (root == null) {
+                return "语义owner=" + owner.getClass().getName()
+                        + " root=无 " + lastFail;
+            }
+            List<Tab> tabs = tabs(bar);
+            StringBuilder sb = new StringBuilder();
+            sb.append("语义owner=").append(owner.getClass().getName())
+                    .append(" root=").append(root.getClass().getName())
+                    .append(" 格=").append(tabs.size());
+            for (Tab t : tabs) {
+                sb.append('[').append(t.label)
+                        .append(t.selected ? " 选中" : "").append(']');
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "语义诊断异常 " + t;
+        }
     }
 
     @Override public int virtualCellCount(View bar) {

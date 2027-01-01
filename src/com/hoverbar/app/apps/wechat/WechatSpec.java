@@ -110,6 +110,25 @@ public final class WechatSpec implements UnifiedDock.Spec {
     // 原生栏藏时不全藏 Dock、不还原导航栏色，Dock 一直
     // 展开留在下面被聊天/后位层盖，返回不用重新出现。
     @Override public boolean keepDockUnderOverlay() { return true; }
+    // 首页下拉小程序真层级（山口 2027-01-02）：下拉桌面层
+    // AppBrandDesktopDragView 在首页 MainUIView 内（官方包
+    // 8.0.81 布局 bvn 实证，match_parent、默认 GONE、排在
+    // ConversationListView 后），Dock 挂栏支末尾恒压它。
+    // 该层显示时 Dock 沉到下一层被它盖住、没盖住的部分
+    // 照常在，藏起恢复，不隐藏又出现。
+    @Override public String dockUnderVisibleViewClass() {
+        return "com.tencent.mm.plugin.appbrand.widget.desktop"
+                + ".AppBrandDesktopDragView";
+    }
+    // 首页滑动卡（山口 2027-01-02 真机 0.2.223）：玻璃采样
+    // 默认 16ms 重录一遍保留层+模糊，首页会话列表本身重，
+    // 采样和列表滚动抢同一帧。只首页格采样降 33ms（已有
+    // 默认关钩子，拼多多领券/得物同口径），保留层直画不变、
+    // 不退旧路重放、不冻结，玻璃后内容仍跟滚动只是半帧率；
+    // 其它格恢复 16ms。日志「玻璃采样降帧 格=0」坐实。
+    @Override public boolean stripSamplingOnTab(int selected) {
+        return selected == 0;
+    }
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动微信）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         WechatBaseColor.onSelectedChanged(bar, decor, selected);
@@ -121,30 +140,36 @@ public final class WechatSpec implements UnifiedDock.Spec {
     @Override public boolean keepNativeBarAlphaZero() { return true; }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
-    // 原生 TabIconView focusAlpha 交叉淡化是点击切换
-    // 动画，不是拖动口径。
-    // 实心图直取 TabIconView 字段 d（icons_filled_*_hl）+
-    // paint m，宿主翻 selected 不换图、通用探针学不到
-    // （2026-12-27 山口真机：拖动没高亮、点一下就有了）。
+    // 图标换存的那一套（山口 2027-01-02）：两态都喂
+    // icons-svg/wechat/ 官方 iOS 矢量存图，实心不要绿色、
+    // 两态烘内容色，旧 TabIconView 字段直取整套删除。
     @Override public Bitmap fillIconOverride(int index, int count,
             View cell) {
-        return WechatIcons.selectedIcon(index, cell);
+        return WechatIcons.fillIcon(index, count, cell);
     }
-    // 线框图直取 TabIconView 字段 e（icons_outlined_*）+
-    // paint n，和实心同尺寸同对齐。只微信实现线框覆盖，
-    // 通用裁格线框不再进缓存。
     @Override public Bitmap lineIconOverride(int index, int count,
             View cell) {
-        return WechatIcons.lineIcon(index, cell);
+        return WechatIcons.lineIcon(index, count, cell);
     }
-    // 原生图标层 TabIconView 28x28dp（官方包布局 by5 实测，
-    // 24dp 矢量解码放大 1.1666 到 28dp 等效），照原生定
-    // 28dp；旧 24dp 框装 44dp 宽裁格图墨迹只剩约 13dp，
-    // 山口 2026-12-27 真机说图标太小。
+    // 文字两态色与存图同源：实心不要绿色，选中文字也不绿，
+    // 两态都内容色（深 0xFFEDEDED/浅 0xFF161616）。
+    @Override public int[] labelColors(View bar,
+            java.util.List<View> cells, int selected) {
+        boolean dark = bar != null && (bar.getResources()
+                .getConfiguration().uiMode
+                & android.content.res.Configuration
+                        .UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration
+                        .UI_MODE_NIGHT_YES;
+        int content = dark ? 0xFFEDEDED : 0xFF161616;
+        return new int[]{content, content};
+    }
+    // 原生图标层 TabIconView 28x28dp（官方包布局 by5 实测），
+    // 存图照同一显示框 28dp，换图不换大小。
     @Override public float iconDisplayDp() { return 28f; }
     @Override public String category() { return "社交"; }
     @Override public String shortName() { return "WX"; }
-    @Override public String desc() { return "原生四格"; }
+    @Override public String desc() { return "存图标四格"; }
     @Override public String sortKey() { return "WX"; }
     @Override public int accent() { return 0xFF07C160; }
 }

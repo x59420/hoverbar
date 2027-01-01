@@ -22,14 +22,13 @@ import java.util.WeakHashMap;
  * 切格/挂载后有界 240 帧复查，之后常驻绘制前守卫只读比对、差值才补
  * （2026-12-31 主屏：复查只切格跑，页晚建/宿主写回后整格没人补，
  * 消息/我整片 #19191f、导航行两侧露底色）；清到的层登记进背景
- * 写入钩子，宿主写回同帧吞掉。日志只报实测。
+ * 写入钩子，宿主写回同帧吞掉。山口 2027-01-02 确认整家 OK
+ * 后清理：成功不记日志，没去净/异常警告照旧报实测。
  */
 public final class XhsBaseColor {
     private XhsBaseColor() {}
     private static final class State {
-        int generation; int cleared; String note = "";
-        final java.util.Set<View> seen =
-                Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+        int generation; String note = "";
         String paveNote = ""; int paveGap = -1;
         // 记账数组：0原下边距 1原下内边距 2原clipToPadding
         // 3原clipChildren 4原高度 5首次底差 6上次底边
@@ -37,8 +36,6 @@ public final class XhsBaseColor {
         final Map<View, int[]> paveSaved = new WeakHashMap<>();
         final Map<View, Rect> origClipBounds = new WeakHashMap<>();
         final Map<View, float[]> nativeSaved = new WeakHashMap<>();
-        boolean nativeHiddenLogged;
-        java.lang.ref.WeakReference<View> pavedScroll;
         java.util.List<java.lang.ref.WeakReference<View>> pavedScrolls;
         int retries; boolean applyWarned;
         int selected = -1;
@@ -46,7 +43,7 @@ public final class XhsBaseColor {
         ViewTreeObserver.OnPreDrawListener guard;
         ViewGroup guardDecor;
         long drawFrames; long lastGuardApply = -1000L;
-        long lastRefind = -1000L; int guardFixes; boolean guardWarned;
+        long lastRefind = -1000L; boolean guardWarned;
     }
     private static final Map<View, State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View, State>());
@@ -55,12 +52,11 @@ public final class XhsBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.paveNote = ""; st.paveGap = -1;
-        st.seen.clear();
+        st.note = ""; st.paveNote = ""; st.paveGap = -1;
         st.selected = selected;
         st.decorRef = new java.lang.ref.WeakReference<>(decor);
         // 缓存跨格不清会拿上一页滚动层铺当前页（2026-12-30 全格无效其一），每格重认。
-        st.pavedScroll = null; st.pavedScrolls = null;
+        st.pavedScrolls = null;
         st.retries = 0; st.applyWarned = false;
         installGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 240);
@@ -156,29 +152,15 @@ public final class XhsBaseColor {
         Integer nav = navColor(decor);
         if (nav != null && nav != 0) {
             UnifiedDock.reapplyTransparentNavExternal(bar);
-            if (++st.guardFixes == 1 || st.guardFixes % 20 == 0) {
-                Glass.log("小红书:底色守卫压回导航栏色 清前=0x"
-                        + Integer.toHexString(nav) + " 格=" + st.selected
-                        + " 累计纠正=" + st.guardFixes + "次");
-            }
         }
         boolean periodic = st.drawFrames - st.lastRefind >= 240;
         String why = periodic ? "定期重认" : paveDirtyReason(bar, decor, st);
         if (why == null) return;
         if (st.drawFrames - st.lastGuardApply < (periodic ? 10 : 3)) return;
         st.lastGuardApply = st.drawFrames;
-        int gapBefore = st.paveGap;
         apply(bar, decor, st.selected, st, -1, periodic
                 || why.startsWith("认层缓存") || why.startsWith("缓存层失效"));
         if (periodic) st.lastRefind = st.drawFrames;
-        if (!"定期重认".equals(why)) {
-            if (++st.guardFixes == 1 || st.guardFixes % 20 == 0) {
-                Glass.log("小红书:底色守卫补铺 原因=" + why
-                        + " 格=" + st.selected + " 有效露出=" + gapBefore
-                        + "px->" + st.paveGap + "px " + st.paveNote
-                        + " 累计纠正=" + st.guardFixes + "次");
-            }
-        }
     }
     // 铺底还脏不脏：只读量缓存层和有效底，不脏返回 null。
     private static String paveDirtyReason(View bar, ViewGroup decor, State st) {
@@ -240,8 +222,8 @@ public final class XhsBaseColor {
             if (!st.applyWarned) { st.applyWarned = true;
                 Glass.warn("小红书:底色复查动作抛异常 格=" + selected + " 异常=" + t); }
         }
-        // 日志早记（2026-12-30：240 帧只在跑完记，切格快就一行都没有）：
-        // 第 30 帧先记当前认层结果，跑完再记最终判定。
+        // 失败警告早记（2026-12-30：240 帧只在跑完记，切格快就一行都没有）：
+        // 第 30 帧先判当前认层结果，跑完再判最终，没去净才警告。
         if (left == 210) logTruth(bar, decor, selected, st, "30帧");
         if (left <= 1) {
             logTruth(bar, decor, selected, st, "末帧");
@@ -267,8 +249,17 @@ public final class XhsBaseColor {
         // 它返回 0，旧判定就是这么假干净的）。
         Integer navAfterBox = navColor(decor);
         int navAfter = navAfterBox == null ? -1 : navAfterBox;
+        boolean clean = bar.getBackground() == null
+                && bar.getAlpha() <= 0.01f
+                && navBefore != null && navAfterBox != null && navAfter == 0
+                && st.paveGap >= 0 && st.paveGap <= 2;
+        // 判定只认最内层滚动层有效底差（2026-12-31 审计：整屏
+        // 内容壳露出恒 0，拿它判干净是假话，44dp 条带照在；
+        // 有效底把祖先 clip 裁掉的截也算进去，导航栏量不到
+        // 不报透明）。干净不记日志，没去净警告报全实测。
+        if (clean) return;
         String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
-        String detail = "阶段=" + stage + " 格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
+        String detail = "阶段=" + stage + " 格=" + selected
                 + " 父链=" + chain(bar)
                 + " 原生栏背景=" + (bar.getBackground() == null ? "已清" : "还在")
                 + " 原生栏alpha=" + bar.getAlpha()
@@ -276,24 +267,13 @@ public final class XhsBaseColor {
                         ? "量不到"
                         : "0x" + Integer.toHexString(navBefore)
                                 + "->0x" + Integer.toHexString(navAfter))
-                + " 守卫纠正=" + st.guardFixes + "次"
                 + (st.note.isEmpty() ? "" : " " + st.note)
                 + " " + st.paveNote
                 + " 画面底带=" + (st.paveGap >= 0
                         ? st.paveGap + "px(最内层有效底到屏底,白带同量)"
                         : "没量到(认层失败,不报干净)")
                 + " " + truth;
-        // 判定只认最内层滚动层有效底差（2026-12-31 审计：整屏
-        // 内容壳露出恒 0，拿它判干净是假话，44dp 条带照在；
-        // 有效底把祖先 clip 裁掉的截也算进去，导航栏量不到
-        // 不报透明）。
-        if (bar.getBackground() == null && bar.getAlpha() <= 0.01f
-                && navBefore != null && navAfterBox != null && navAfter == 0
-                && st.paveGap >= 0 && st.paveGap <= 2) {
-            Glass.log("小红书:底色复查 " + detail);
-        } else {
-            Glass.warn("小红书:底色复查没去净 " + detail);
-        }
+        Glass.warn("小红书:底色复查没去净 " + detail);
     }
 
 
@@ -302,20 +282,18 @@ public final class XhsBaseColor {
         catch (Throwable t) { return null; }
     }
     private static String simple(View v) { String n = v.getClass().getName(); int i = n.lastIndexOf('.'); return i < 0 ? n : n.substring(i + 1); }
-    private static boolean press(View bar, View v, State st) {
+    private static boolean press(View bar, View v) {
         if (v == null || v == bar) return false;
-        boolean ok = UnifiedDock.pressTransparentExternal(bar, v);
-        if (ok && st.seen.add(v)) st.cleared++;
-        return ok;
+        return UnifiedDock.pressTransparentExternal(bar, v);
     }
     private static int barH(View bar) { int h = bar.getHeight(); if (h <= 0) h = bar.getMeasuredHeight();
         if (h <= 0) h = (int) (56 * bar.getResources().getDisplayMetrics().density); return h; }
-    private static void ancestors(View bar, State st, int levels, float maxBarMul) {
+    private static void ancestors(View bar, int levels, float maxBarMul) {
         View cur = bar; int bh = barH(bar);
         for (int i = 0; i < levels; i++) { Object p = cur.getParent(); if (!(p instanceof View)) break;
-            View a = (View) p; if (a.getHeight() > 0 && a.getHeight() <= bh * maxBarMul) press(bar, a, st); cur = a; }
+            View a = (View) p; if (a.getHeight() > 0 && a.getHeight() <= bh * maxBarMul) press(bar, a); cur = a; }
     }
-    private static void siblings(View bar, State st, float maxBarMul) {
+    private static void siblings(View bar, float maxBarMul) {
         Object p = bar.getParent(); if (!(p instanceof ViewGroup)) return; ViewGroup g = (ViewGroup) p; int bh = barH(bar);
         for (int i = 0; i < g.getChildCount(); i++) { View c = g.getChildAt(i);
             if (c == null || c == bar || c.getVisibility() == View.GONE) continue;
@@ -323,7 +301,7 @@ public final class XhsBaseColor {
             if (c instanceof TextView && ((TextView) c).getText() != null && ((TextView) c).getText().length() > 0) continue;
             if (g.getWidth() > 0 && c.getWidth() < g.getWidth() * 0.8f) continue;
             if (c.getHeight() > bh * maxBarMul) continue;
-            press(bar, c, st); }
+            press(bar, c); }
     }
     private static String chain(View bar) {
         StringBuilder sb = new StringBuilder(); View cur = bar;
@@ -342,16 +320,10 @@ public final class XhsBaseColor {
     // 还原。取图抓帧会临时把格子 alpha 抬回 1 再还原到 0，不受
     // 影响；显隐/点击转发不碰。
     private static void hideNativeIcons(View bar, State st) {
-        int n = hideNativeIcons(bar, st, 0);
-        if (!st.nativeHiddenLogged) {
-            st.nativeHiddenLogged = true;
-            Glass.log("小红书:原生栏图标藏净 层数=" + n
-                    + " alpha/elevation全压0 栏alpha=" + bar.getAlpha()
-                    + " 栏elevation=" + bar.getElevation());
-        }
+        hideNativeIcons(bar, st, 0);
     }
-    private static int hideNativeIcons(View v, State st, int depth) {
-        if (v == null || depth > 8) return 0;
+    private static void hideNativeIcons(View v, State st, int depth) {
+        if (v == null || depth > 8) return;
         if (!st.nativeSaved.containsKey(v)) {
             st.nativeSaved.put(v, new float[]{v.getAlpha(),
                     v.getElevation(), v.getTranslationZ()});
@@ -361,21 +333,19 @@ public final class XhsBaseColor {
             if (v.getElevation() != 0f) v.setElevation(0f);
             if (v.getTranslationZ() != 0f) v.setTranslationZ(0f);
         } catch (Throwable ignored) {}
-        int n = 1;
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                n += hideNativeIcons(g.getChildAt(i), st, depth + 1);
+                hideNativeIcons(g.getChildAt(i), st, depth + 1);
             }
         }
-        return n;
     }
 
     private static void apply(View bar, ViewGroup decor, int selected,
                               State st, int left, boolean forceRefind) {
         hideNativeIcons(bar, st);
-        ancestors(bar, st, 4, 2.5f);
-        siblings(bar, st, 1.5f);
+        ancestors(bar, 4, 2.5f);
+        siblings(bar, 1.5f);
         UnifiedDock.reapplyTransparentNavExternal(bar);
         paveContent(bar, decor, st, left, forceRefind);
     }
@@ -451,12 +421,11 @@ public final class XhsBaseColor {
                         st.pavedScrolls.add(
                                 new java.lang.ref.WeakReference<>(v));
                     }
-                    st.pavedScroll = st.pavedScrolls.get(0);
                 } else if (!cacheOk) {
                     // 重认没认到且缓存已失效：旧缓存作废走兜底，
                     // 不拿失效层铺当前页报干净。
                     scrolls = new java.util.ArrayList<>();
-                    st.pavedScrolls = null; st.pavedScroll = null;
+                    st.pavedScrolls = null;
                 }
             }
         }
@@ -471,7 +440,7 @@ public final class XhsBaseColor {
             for (View v : scrolls) extendScrollToBottom(v, bar, decor, st, screenH);
             String ancNote = stretchAncestors(inner, bar, decor, st, screenH);
             String rnNote = stretchRnRoot(inner, bar, decor, st, screenH);
-            if (left > 0 && left % 30 == 0) pressSeamLeaf(bar, decor, st, screenH);
+            if (left > 0 && left % 30 == 0) pressSeamLeaf(bar, decor, screenH);
             st.note = ancNote + rnNote;
             int bottom = bottomInDecor(inner, decor);
             int effBottom = effectiveBottom(inner, decor);
@@ -743,7 +712,7 @@ public final class XhsBaseColor {
     // 缝线叶子层：整宽矮层底边落在栏带内、无文字，压透明登记
     // 写回拦截；找不到不硬压，靠内层列表伸长消除底边线。
     private static void pressSeamLeaf(View bar, ViewGroup decor,
-                                      State st, int screenH) {
+                                      int screenH) {
         Object p = bar.getParent();
         if (!(p instanceof ViewGroup)) return;
         float d = bar.getResources().getDisplayMetrics().density;
@@ -764,7 +733,7 @@ public final class XhsBaseColor {
                             && ((TextView) v).getText() != null
                             && ((TextView) v).getText().length() > 0)
                     && v.getBackground() != null) {
-                press(bar, v, st);
+                press(bar, v);
             }
             if (v instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) v;
@@ -847,9 +816,6 @@ public final class XhsBaseColor {
                 mlp.bottomMargin = orig[0];
                 pressBiasZero(lp);
                 changed = true; orig[7] = 0;
-                Glass.log("小红书:负边距半生效转显式高度 层=" + simple(v)
-                        + " 底差=" + gap + "px 首次底差=" + orig[5]
-                        + "px 已推边距=" + pushed + "px");
             }
         } else if (orig[7] >= 3) {
             orig[8] = 1;

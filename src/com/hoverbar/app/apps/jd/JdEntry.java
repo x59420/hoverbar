@@ -18,6 +18,8 @@ public final class JdEntry {
     private JdEntry() {}
 
     public static void install(String pkg, ClassLoader cl) {
+        JdVideoSwipe.install();
+        JdOverlay.install(cl);
         installGuideHook(cl);
         installHomeDynamicHook(cl);
         UnifiedDock.install(pkg, cl, JdSpec.INSTANCE);

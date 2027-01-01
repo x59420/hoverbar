@@ -231,42 +231,31 @@ public final class GithubEntry {
         }
     }
 
-    private static Object call(Object o, String name) {
-        if (o == null) return null;
-        Class<?> c = o.getClass();
-        while (c != null) {
-            try {
-                Method m = c.getDeclaredMethod(name);
-                m.setAccessible(true);
-                return m.invoke(o);
-            } catch (NoSuchMethodException e) {
-                c = c.getSuperclass();
-            } catch (Throwable t) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    private static float num(Object o, String name) {
-        Object v = call(o, name);
-        return v instanceof Number ? ((Number) v).floatValue() : Float.NaN;
-    }
-
     private static void scanCompose(View v, int h, int depth,
                                     StringBuilder sb, int[] budget, int[] visited) {
         if (v == null || depth > 24) return;
         if (v.getClass().getName().contains("ComposeView")) {
-            Object owner = call(v, "getSemanticsOwner");
-            Object root = owner != null ? call(owner, "getRootSemanticsNode") : null;
-            if (root == null && owner != null) root = call(owner, "getUnmergedSemanticsNode");
+            // 2027-01-02 真机日志：旧诊断对 ComposeView 本身反射
+            // getSemanticsOwner/getRootSemanticsNode，owner 在子层
+            // AndroidComposeView 上、root 方法名已被 R8 混淆，
+            // 恒报语义根=无。改走 GithubSpec 形状反射口径记
+            // owner/root/格数，卡在哪一步日志直接说清。
             int[] loc = new int[2];
             try { v.getLocationOnScreen(loc); } catch (Throwable ignored) {}
-            sb.append(" [ComposeView=").append(v.getClass().getName())
-                    .append(' ').append(v.getWidth()).append('x').append(v.getHeight())
-                    .append(" @").append(loc[0]).append(',').append(loc[1])
-                    .append(" 语义根=").append(root != null ? "有" : "无").append(']');
-            if (root != null) scanSemantics(root, h, loc, 0, sb, budget, visited);
+            String idName = null;
+            try {
+                if (v.getId() != View.NO_ID) {
+                    idName = v.getResources().getResourceEntryName(v.getId());
+                }
+            } catch (Throwable ignored) {}
+            sb.append(" [ComposeView=").append(v.getClass().getName());
+            if (idName != null) sb.append('#').append(idName);
+            sb.append(' ').append(v.getWidth()).append('x').append(v.getHeight())
+                    .append(" @").append(loc[0]).append(',').append(loc[1]);
+            if ("navigation_bar".equals(idName)) {
+                sb.append(' ').append(GithubSpec.diagSummary(v));
+            }
+            sb.append(']');
         }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
@@ -276,42 +265,4 @@ public final class GithubEntry {
         }
     }
 
-    private static void scanSemantics(Object node, int h, int[] offset, int depth,
-                                      StringBuilder sb, int[] budget, int[] visited) {
-        if (node == null || depth > 30 || visited[0]-- <= 0) return;
-        Object bounds = call(node, "getBoundsInWindow");
-        boolean inWindow = bounds != null;
-        if (bounds == null) bounds = call(node, "getBoundsInRoot");
-        if (bounds != null && budget[0] > 0) {
-            float left = num(bounds, "getLeft");
-            float top = num(bounds, "getTop");
-            float right = num(bounds, "getRight");
-            float bottom = num(bounds, "getBottom");
-            if (!inWindow) {
-                left += offset[0];
-                right += offset[0];
-                top += offset[1];
-                bottom += offset[1];
-            }
-            if (!Float.isNaN(top) && bottom >= h * 3f / 4f && top >= h / 2f
-                    && bottom - top > 0 && bottom - top <= h / 4f && right > left) {
-                budget[0]--;
-                Object config = call(node, "getConfig");
-                String cfg = config != null ? String.valueOf(config) : "无";
-                if (cfg.length() > 300) cfg = cfg.substring(0, 300);
-                sb.append(" [语义id=").append(call(node, "getId"))
-                        .append(' ').append((int) (right - left)).append('x')
-                        .append((int) (bottom - top))
-                        .append(" @").append((int) left).append(',').append((int) top)
-                        .append(" config=").append(cfg.replace('\n', ' '))
-                        .append(']');
-            }
-        }
-        Object kids = call(node, "getChildren");
-        if (kids instanceof List) {
-            for (Object kid : (List<?>) kids) {
-                scanSemantics(kid, h, offset, depth + 1, sb, budget, visited);
-            }
-        }
-    }
 }

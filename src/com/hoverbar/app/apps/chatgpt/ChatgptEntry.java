@@ -39,7 +39,17 @@ public final class ChatgptEntry {
     private ChatgptEntry() {}
 
     public static void install(String pkg, ClassLoader cl) {
-        UnifiedDock.install(pkg, cl, ChatgptSpec.INSTANCE);
+        // 入口心跳走 keyOnce：绕过「只记这几家」按家名单。旧路诊断
+        // 全是 I 级 logPublic，名单里没勾 ChatGPT 就整家零行，
+        // 分不清没进进程还是被过滤（2027-01-02 山口日志也没有）。
+        Glass.keyOnce("chatgpt-entry",
+                "ChatGPT:入口心跳 装载 pkg=" + pkg + " 进程=" + Hooks.processName());
+        try {
+            UnifiedDock.install(pkg, cl, ChatgptSpec.INSTANCE);
+        } catch (Throwable t) {
+            Glass.warnOncePublic("ChatGPT-install",
+                    "ChatGPT:统一Dock装载失败 " + t);
+        }
         installDiag();
     }
 
@@ -52,14 +62,13 @@ public final class ChatgptEntry {
                 try {
                     Activity a = (Activity) chain.getThisObject();
                     String key = a.getClass().getName();
+                    View decor = a.getWindow() != null
+                            ? a.getWindow().getDecorView() : null;
                     synchronized (DIAG_DONE) {
-                        if (DIAG_DONE.add(key)) {
-                            View decor = a.getWindow() != null
-                                    ? a.getWindow().getDecorView() : null;
-                            if (decor != null) {
-                                decor.postDelayed(() -> diag(a, decor, 1), 1200L);
-                                decor.postDelayed(() -> diag(a, decor, 2), 5000L);
-                            }
+                        // decor 还没建好不占名额，下次 resume 再排。
+                        if (decor != null && DIAG_DONE.add(key)) {
+                            decor.postDelayed(() -> diag(a, decor, 1), 1200L);
+                            decor.postDelayed(() -> diag(a, decor, 2), 5000L);
                         }
                     }
                 } catch (Throwable t) {
@@ -75,10 +84,17 @@ public final class ChatgptEntry {
     }
 
     private static void diag(Activity a, View decor, int round) {
-        if (!decor.isAttachedToWindow()) return;
+        if (!decor.isAttachedToWindow() || decor.getWidth() <= 0
+                || decor.getHeight() <= 0) {
+            Glass.keyOnce("chatgpt-diag-skip-" + round,
+                    "ChatGPT:底部诊断跳过 第" + round + "轮 页="
+                            + a.getClass().getName() + " 附着="
+                            + decor.isAttachedToWindow() + " 尺寸="
+                            + decor.getWidth() + "x" + decor.getHeight());
+            return;
+        }
         int w = decor.getWidth();
         int h = decor.getHeight();
-        if (w <= 0 || h <= 0) return;
         String head = "ChatGPT:底部诊断 第" + round + "轮 页="
                 + a.getClass().getName() + " 窗=" + w + "x" + h;
         // 第一段 View 层：先记，失败不吞后面两段。
@@ -88,7 +104,7 @@ public final class ChatgptEntry {
             int[] anchor = {0};
             scanViews(decor, w, h, 0, sb, budget, anchor);
             sb.append(" 锚点类BottomNavigationView在树中=").append(anchor[0]);
-            Glass.logPublic(sb.toString());
+            Glass.key(sb.toString());
         } catch (Throwable t) {
             Glass.warnOncePublic("ChatGPT-diag-view",
                     "ChatGPT:底部诊断View段失败 第" + round + "轮 " + t);
@@ -98,7 +114,7 @@ public final class ChatgptEntry {
             StringBuilder sb = new StringBuilder(head).append(" 无障碍底部节点:");
             int[] budget = {30};
             scanA11y(decor, h, 0, sb, budget);
-            Glass.logPublic(sb.toString());
+            Glass.key(sb.toString());
         } catch (Throwable t) {
             Glass.warnOncePublic("ChatGPT-diag-a11y",
                     "ChatGPT:底部诊断无障碍段失败 第" + round + "轮 " + t);
@@ -109,7 +125,7 @@ public final class ChatgptEntry {
             int[] budget = {40};
             int[] visited = {2000};
             scanCompose(decor, h, 0, sb, budget, visited);
-            Glass.logPublic(sb.toString());
+            Glass.key(sb.toString());
         } catch (Throwable t) {
             Glass.warnOncePublic("ChatGPT-diag-semantics",
                     "ChatGPT:底部诊断语义段失败 第" + round + "轮 " + t);
@@ -138,6 +154,7 @@ public final class ChatgptEntry {
                 && ((v instanceof ViewGroup && bottom && v.getWidth() >= w * 3 / 5)
                 || compose
                 || (bottom && (v.getContentDescription() != null
+                        || v.getClass().getName().contains("ValdiTextView")
                         || (v instanceof TextView
                                 && ((TextView) v).getText() != null
                                 && ((TextView) v).getText().length() > 0))))) {
@@ -157,9 +174,20 @@ public final class ChatgptEntry {
             if (v.getContentDescription() != null) {
                 sb.append(" 描述=").append(v.getContentDescription());
             }
-            if (v instanceof TextView && ((TextView) v).getText() != null
-                    && ((TextView) v).getText().length() > 0) {
-                sb.append(" 文字=").append(((TextView) v).getText());
+            CharSequence shown = null;
+            if (v instanceof TextView) shown = ((TextView) v).getText();
+            if (shown == null || shown.length() == 0) {
+                // ValdiTextViewBase 非 TextView，文字在 backing 里。
+                try {
+                    Object backing = v.getClass()
+                            .getMethod("getBackingTextView").invoke(v);
+                    if (backing instanceof TextView) {
+                        shown = ((TextView) backing).getText();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (shown != null && shown.length() > 0) {
+                sb.append(" 文字=").append(shown);
             }
             sb.append(" 可点=").append(v.isClickable())
                     .append(" 选中=").append(v.isSelected()).append(']');

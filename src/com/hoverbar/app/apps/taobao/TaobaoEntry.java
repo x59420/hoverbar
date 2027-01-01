@@ -17,6 +17,7 @@ public final class TaobaoEntry {
 
     public static void install(String pkg, ClassLoader cl) {
         installHomeDynamicHook(cl);
+        TaobaoVideoSwipe.install();
         UnifiedDock.install(pkg, cl, TaobaoSpec.INSTANCE);
     }
 
@@ -46,10 +47,19 @@ public final class TaobaoEntry {
                             + ".NavigationTabIndicatorView");
             for (Method m : cls.getDeclaredMethods()) {
                 String name = m.getName();
+                // updateIndicatorView/setSelect 一并钩（山口
+                // 2027-01-02 变了不变回去）：变回可能只走
+                // setSelect->updateIndicatorView 刷新显隐，
+                // 不走四个换图入口；通知端只认首页格+当前
+                // 就在首页+签名去重，传 -1 不改选中，点
+                // 其它 tab 五格逐个 setSelect 不会把选中
+                // 推回首页（旧跳首页 bug 不复活）。
                 if (!name.equals("updateForegroundView")
                         && !name.equals("resetGuardianForegroundView")
                         && !name.equals("setForegroundView")
-                        && !name.equals("updateIconView")) {
+                        && !name.equals("updateIconView")
+                        && !name.equals("updateIndicatorView")
+                        && !name.equals("setSelect")) {
                     continue;
                 }
                 try {

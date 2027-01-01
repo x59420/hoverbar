@@ -34,7 +34,15 @@ public final class MuseBarHook {
 
     private MuseBarHook() {}
 
-    private static final String CLS_BAR = "X.1Fu";
+    // 锚点类名按官方包 21.0.0.28.138 拆包；宿主更新混淆改名时
+    // rediscoverBarClass 按签名形状在 dex 里重认后改写这两个值，
+    // 不猜新名（2027-01-02 山口真机 0.2.223 Muse 还是没生效，
+    // 宿主已更新到 21.0.0.30.138 一代）。
+    private static volatile String CLS_BAR = "X.1Fu";
+    private static volatile String CLS_TAB_ENUM = "X.1DA";
+
+    static String barClassName() { return CLS_BAR; }
+    static String tabEnumClassName() { return CLS_TAB_ENUM; }
     private static final String CLS_BAR_HOST = "X.19G";
     private static final String CLS_PILL_LAMBDA = "X.10V";
     private static final String CLS_BG = "X.2UG";
@@ -151,17 +159,23 @@ public final class MuseBarHook {
 
     static int installAttempts() { return installAttempts; }
 
+    private static volatile boolean barHooked = false;
+    private static volatile boolean cellsHooked = false;
+    private static volatile boolean bgHooked = false;
+    private static volatile boolean panelHooked = false;
+    private static volatile boolean extrasDone = false;
+    private static volatile ClassLoader rediscoverTriedCl = null;
+    private static volatile boolean rediscovering = false;
+
     public static synchronized int install(ClassLoader cl) {
-        if (installed) return hooked;
-        // 锚点类先探活再装（2027-01-01 山口真机 0.2.222
-        // Muse 没生效）：旧路一进来就 installed=true 锁死，
-        // 装载期类加载器还看不到宿主混淆类（分包 dex 没就绪/
-        // 热重载换代类加载器不对）时四个钩子全挂不上、hooked=0，
-        // 之后 resume 只警告不重试，整个进程生命周期 Dock 再也
-        // 挂不上、原生栏原样，就是没生效。探不到锚点类就不装
-        // 任何钩子、不锁死，resume 时换 Activity 类加载器重试；
-        // 探到了才整套装并锁死，不会重复挂。宿主大版本更新
-        // 混淆类改名时探活一直失败，日志明说类名，靠日志坐实。
+        if (barHooked && cellsHooked) return hooked;
+        // 逐钩子记账、不整套锁死（2027-01-02 山口真机 0.2.223
+        // Muse 还是没生效什么都没有）：上一版探到锚点类就先
+        // installed=true 再装钩子，类在但方法签名变了（宿主更新
+        // 一代）时钩子挂 0 个也锁死，入口重试调 install 直接
+        // 早退，整个进程再也挂不上。现在每个钩子单独记账，
+        // 只补没挂上的；整条栏+单格都挂上才算 installed，
+        // 没挂上入口每 3 秒重试并触发锚点重认。
         installAttempts++;
         try {
             Class.forName(CLS_BAR, false, cl);
@@ -169,57 +183,194 @@ public final class MuseBarHook {
             Glass.warn("Muse:底栏锚点类探不到 类=" + CLS_BAR
                     + " 第" + installAttempts + "次 类加载器="
                     + (cl == null ? "null" : cl.getClass().getName())
-                    + " 原因=" + t + "（不锁死，resume 重试；"
-                    + "一直探不到多半是 Muse 更新混淆类改名）");
-            return 0;
+                    + " 原因=" + t + "（不锁死，触发锚点重认+重试）");
+            rediscoverBarClassAsync(cl);
+            return hooked;
         }
-        installed = true;
-        int n = 0;
-        n += hookBar(cl);
-        n += hookCells(cl);
-        n += hookBackground(cl);
-        n += hookPanelOffset(cl);
-        hookPillVisibility(cl);
-        hookHostScope(cl);
-        hookExtraBackgroundPaths(cl);
-        hookComposerBox(cl);
-        hookApprovalBanner(cl);
-        hookFileStatusRow(cl);
-        hookStatusPillScope(cl);
-        hookComposerChain(cl);
-        hookScrollArrow(cl);
-        hookTabRootContentPadding(cl);
-        hookContentPaddingMeasure(cl);
-        hookLazyContentClearance(cl);
-        hookBottomBaseNode(cl);
-        hookNavColor();
-        hooked = n;
-        Glass.log("Muse:底栏钩子 挂上 " + n + "/4（整条栏/单格/背景/侧栏偏移）");
-        if (n == 0) {
-            Glass.warnOnce("muse-bar-hook-miss",
-                    "Muse:底栏钩子 挂上 0/4 锚点类没找到（版本可能变了） 包=" + MuseAssets.PKG);
-            Evidence.fail("认栏", 0L, "钩子", "锚点类没找到 " + CLS_BAR);
+        if (!barHooked) barHooked = hookBar(cl) > 0;
+        if (!cellsHooked) cellsHooked = hookCells(cl) > 0;
+        if (!bgHooked) bgHooked = hookBackground(cl) > 0;
+        if (!panelHooked) panelHooked = hookPanelOffset(cl) > 0;
+        if (!extrasDone) {
+            extrasDone = true;
+            hookPillVisibility(cl);
+            hookHostScope(cl);
+            hookExtraBackgroundPaths(cl);
+            hookComposerBox(cl);
+            hookApprovalBanner(cl);
+            hookFileStatusRow(cl);
+            hookStatusPillScope(cl);
+            hookComposerChain(cl);
+            hookScrollArrow(cl);
+            hookTabRootContentPadding(cl);
+            hookContentPaddingMeasure(cl);
+            hookLazyContentClearance(cl);
+            hookBottomBaseNode(cl);
+            hookNavColor();
         }
-        return n;
+        hooked = (barHooked ? 1 : 0) + (cellsHooked ? 1 : 0)
+                + (bgHooked ? 1 : 0) + (panelHooked ? 1 : 0);
+        Glass.log("Muse:底栏钩子 挂上 " + hooked
+                + "/4（整条栏=" + barHooked + " 单格=" + cellsHooked
+                + " 背景=" + bgHooked + " 侧栏偏移=" + panelHooked
+                + " 锚点类=" + CLS_BAR + " 第" + installAttempts + "次）");
+        if (!barHooked || !cellsHooked) {
+            Glass.warn("Muse:底栏关键钩子没齐 整条栏=" + barHooked
+                    + " 单格=" + cellsHooked + " 锚点类=" + CLS_BAR
+                    + "（触发锚点重认，入口继续重试，不锁死）");
+            Evidence.fail("认栏", 0L, "钩子",
+                    "关键钩子没齐 " + CLS_BAR);
+            rediscoverBarClassAsync(cl);
+        }
+        installed = barHooked && cellsHooked;
+        return hooked;
     }
 
-    public static boolean installed() { return installed && hooked > 0; }
+    public static boolean installed() { return barHooked && cellsHooked; }
+
+    /**
+     * 锚点重认：宿主更新混淆类改名时，在宿主 dex 里按签名形状
+     * 找整条栏类——同类里既有带 AuraTabRootNavKey 参数的
+     * 8-12 参方法（整条栏，key 类名不混淆），又有 13 参且
+     * 第 13 参 boolean 的方法（单格）。只认形状不猜名字；
+     * 后台线程跑，不卡主线程；每个类加载器只扫一次。
+     * 找到后改写 CLS_BAR/CLS_TAB_ENUM，入口重试当场用新锚点。
+     */
+    private static void rediscoverBarClassAsync(final ClassLoader cl) {
+        if (cl == null || rediscovering || rediscoverTriedCl == cl) return;
+        rediscovering = true;
+        rediscoverTriedCl = cl;
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String found = rediscoverBarClass(cl);
+                    if (found != null && !found.equals(CLS_BAR)) {
+                        Glass.warn("Muse:底栏锚点重认成功 旧类=" + CLS_BAR
+                                + " 新类=" + found + " tab枚举="
+                                + CLS_TAB_ENUM + "（宿主更新混淆改名，"
+                                + "入口重试用新锚点装钩子）");
+                        CLS_BAR = found;
+                        barHooked = false;
+                        cellsHooked = false;
+                    } else if (found == null) {
+                        Glass.warn("Muse:底栏锚点重认没找到带"
+                                + KEY_PARAM + "签名的类（宿主结构可能"
+                                + "大改，把日志发回按新结构对锚点）");
+                    }
+                } catch (Throwable e) {
+                    Glass.warn("Muse:底栏锚点重认失败 " + e);
+                } finally {
+                    rediscovering = false;
+                }
+            }
+        }, "hoverbar-muse-anchor");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String rediscoverBarClass(ClassLoader cl) throws Exception {
+        long t0 = android.os.SystemClock.uptimeMillis();
+        int scanned = 0;
+        // PathClassLoader.pathList.dexElements[].dexFile.entries()
+        Object pathList = null;
+        for (Class<?> c = cl.getClass(); c != null && pathList == null;
+                c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField("pathList");
+                f.setAccessible(true);
+                pathList = f.get(cl);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (pathList == null) return null;
+        java.lang.reflect.Field ef =
+                pathList.getClass().getDeclaredField("dexElements");
+        ef.setAccessible(true);
+        Object[] elements = (Object[]) ef.get(pathList);
+        if (elements == null) return null;
+        for (Object el : elements) {
+            if (el == null) continue;
+            java.lang.reflect.Field df =
+                    el.getClass().getDeclaredField("dexFile");
+            df.setAccessible(true);
+            Object dexFile = df.get(el);
+            if (dexFile == null) continue;
+            java.util.Enumeration<String> names =
+                    ((dalvik.system.DexFile) dexFile).entries();
+            while (names.hasMoreElements()) {
+                String name = names.nextElement();
+                // 混淆类都在 X 包下短名；长名/业务包直接跳过。
+                if (name == null || !name.startsWith("X.")
+                        || name.length() > 7 || name.contains("$")) {
+                    continue;
+                }
+                scanned++;
+                Class<?> cls;
+                try {
+                    cls = Class.forName(name, false, cl);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                boolean hasBar = false;
+                String enumName = null;
+                try {
+                    for (Method m : cls.getDeclaredMethods()) {
+                        Class<?>[] pt = m.getParameterTypes();
+                        if (pt.length >= 8 && pt.length <= 12) {
+                            for (Class<?> p : pt) {
+                                if (p.getName().contains(KEY_PARAM)) {
+                                    hasBar = true;
+                                }
+                            }
+                        } else if (pt.length == 13
+                                && pt[12] == boolean.class
+                                && pt[4].isEnum()) {
+                            enumName = pt[4].getName();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (hasBar && enumName != null) {
+                    CLS_TAB_ENUM = enumName;
+                    Glass.log("Muse:锚点重认扫了" + scanned + "个X类"
+                            + " 用时=" + (android.os.SystemClock
+                                    .uptimeMillis() - t0) + "ms 命中="
+                            + name);
+                    return name;
+                }
+            }
+        }
+        Glass.log("Muse:锚点重认扫完" + scanned + "个X类 用时="
+                + (android.os.SystemClock.uptimeMillis() - t0)
+                + "ms 没命中");
+        return null;
+    }
 
     /** 整条栏 A05：照常 compose，只标记 IN_BAR 并记选中 key。 */
     private static int hookBar(ClassLoader cl) {
         try {
             Class<?> c = Class.forName(CLS_BAR, false, cl);
             Method target = null;
+            int keyIdx = 2;
             for (Method m : c.getDeclaredMethods()) {
-                if (m.getParameterCount() == 10 && m.toString().contains(KEY_PARAM)) {
-                    target = m;
-                    break;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length < 8 || pt.length > 12) continue;
+                for (int i = 0; i < pt.length; i++) {
+                    if (pt[i].getName().contains(KEY_PARAM)) {
+                        if (target == null || pt.length == 10) {
+                            target = m;
+                            keyIdx = i;
+                        }
+                    }
                 }
+                if (target != null && target.getParameterCount() == 10) break;
             }
             if (target == null) {
-                Glass.warnOnce("muse-bar-nomethod", "Muse:整条栏钩子 找不到10参带key方法 类=" + CLS_BAR);
+                Glass.warnOnce("muse-bar-nomethod", "Muse:整条栏钩子 找不到8-12参带key方法 类=" + CLS_BAR);
                 return 0;
             }
+            final int fKeyIdx = keyIdx;
             target.setAccessible(true);
             final ClassLoader fcl = cl;
             Hooks.hook(target).intercept(chain -> {
@@ -237,9 +388,10 @@ public final class MuseBarHook {
                     }
                     int hit = BAR_HITS.incrementAndGet();
                     lastBarHitAt = android.os.SystemClock.uptimeMillis();
-                    if (args != null && args.length > 2 && args[2] != null) {
-                        lastKeyClass = args[2].getClass().getName();
-                        MuseDockController.noteHostKey(args[2]);
+                    if (args != null && args.length > fKeyIdx
+                            && args[fKeyIdx] != null) {
+                        lastKeyClass = args[fKeyIdx].getClass().getName();
+                        MuseDockController.noteHostKey(args[fKeyIdx]);
                     }
                     if (hit == 1) {
                         Glass.log("Muse:底栏探针 整条栏命中#1 key=" + lastKeyClass);
@@ -274,7 +426,9 @@ public final class MuseBarHook {
             Class<?> c = Class.forName(CLS_BAR, false, cl);
             for (Method m : c.getDeclaredMethods()) {
                 final int pc = m.getParameterCount();
-                if (pc == 13 && m.getParameterTypes()[4].getName().equals("X.1DA")) {
+                if (pc == 13 && m.getParameterTypes()[12] == boolean.class
+                        && m.getParameterTypes()[4].isEnum()) {
+                    CLS_TAB_ENUM = m.getParameterTypes()[4].getName();
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
@@ -289,7 +443,8 @@ public final class MuseBarHook {
                         return chain.proceed(args);
                     });
                     n++;
-                } else if (pc == 19) {
+                } else if (pc == 19
+                        && m.getParameterTypes()[18] == boolean.class) {
                     m.setAccessible(true);
                     final ClassLoader fcl = cl;
                     Hooks.hook(m).intercept(chain -> {

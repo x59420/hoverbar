@@ -1,3 +1,141 @@
+## 0.2.224（2027-01-02 山口批准发，真机未验）Muse/GitHub/ChatGPT/YouTube/Instagram/微信/QQ/贴吧/小红书清理/京东/淘宝/得物/联通
+
+- 本节以下至 0.2.223 节前为 0.2.224 内容。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）联通首页滑不全+Dock偶尔下沉、QQ打开图标小变大
+
+- 山口真机（2027-01-02 01:40-01:44，0.2.223）：中国联通首页滑不全、滑不动了、下面还有很多内容；联通 Dock 偶尔下沉；QQ 打开图标小变大，不要小图标。仔细拆官方包点到点本地改，不推送不发版，版本号不动，不画勾。只改联通分类 UnicomBaseColor.java、QQ 分类 QqIcons.java，UnifiedDock.java 只动已有默认关钩子 dockBottomIgnoringNavVisibility（只有联通开）的几何/导航内边距路，其它家一字不变。叠在联通我的页 H5 留白等本地批之上，服务页四 ID 留白/我的 H5 页内垫/定位条箭头抬高/浅色玻璃口径不动。无新日志，原因官方包拆包+代码审计，下一轮日志坐实。
+- 联通首页滑不全原因：官方包 13.3 首页 unicome_main_home_fragment 是 SmartRefreshLayout 里 ConsecutiveScrollerLayout2#scrollerLayout 套 ConsecutiveViewPager，页内再套 ConsecutiveScrollerLayout+HomeWebView#home_webview/推荐列表，滚动由外层连续滚动器分发给内层（主 dex 是壳、类体拆不到，布局实证；连续滚动器可滚范围=子层高和-自身高+下内边距按公开 ConsecutiveScroller 机制核对）。旧底部留白认不到连续滚动器，转去给内层 WebView/列表写下内边距，内层视口/滚动交接量被改、可滚范围被截，下面一大截滑不上来。改法只首页格0：留白加在最外层 ConsecutiveScrollerLayout2#scrollerLayout 下内边距上（原值+导航区+76dp，clipToPadding 关，内容照旧从 Dock 后滚过，整页多滑一个 Dock 带、末项停 Dock 上方约 4dp），内层一字不动，旧版写进首页内层的下内边距按记账还原；认不到外层警告不退内层乱垫。残留如实：宿主 fork 的连续滚动器若改过范围公式，外层垫可能不增范围，日志「列表底部留白 格=0 首页外层ConsecutiveScrollerLayout2#scrollerLayout 尺寸下内边距原→新」坐实认层，画面滑到底末项露不露得全判效果。
+- 联通 Dock 偶尔下沉原因：稳定导航内边距（忽略显隐）瞬时读到 0 时（insets 没到/转场中）几何封顶失效，可见框底=屏底，Dock 沉一个导航区高，且没有 insets 监听、要等下一次布局/刷新才钉回，所以偶尔下沉还停一会。改法只联通钩子路：正值导航内边距记账（64dp 量级内才记），瞬时读 0 用记账值；记账也没有时从可见框底差推导航量级（12-64dp 才认，键盘量级不认）顶上，还推不出有界 300ms 重试几何最多 20 次、insets 到自动钉回；联通分类定位条/箭头/留白目标同口径记账防沉。日志「Dock下沉防护 稳定导航内边距读到0 可见框底=/覆盖层高=/采用=/重试=」坐实。键盘升起可见框大缩照旧抬 Dock，不封掉。
+- QQ 小变大原因：落定图归一已有，但三条旁路漏小图——动画帧 animIcon 原样推 Lottie 起始/中间小字形帧；字形占框 <40% 加载半截判没学到返回 null、共用层拿通用裁格小图暂显；抓图失败/400ms 冷却返回 null 同样退通用小图，落定图替换时就是小变大。改法只 QQ：动画帧占框不到落定 82% 先按墨迹归一到 82% 再推（形状动画照旧、大小不跳，占框已到/超过落定的帧原样不压弹跳过冲，代价是 ENTER 动画里变大那一下被抹掉，山口已明确不要小图标）；加载半截图也归一到 82% 暂显不进落定缓存、400ms 后重抓；每格每态记最近一张本家正常大小图，失败/冷却/同图没学到返回它不退通用小图（本家暂显图也没有时如实警告退通用，残留首帧风险靠日志判）。日志「QQ:动画帧字形占框N%小于落定，归一到82%推画面」「字形占框N%加载半截，归一到82%暂显」「返回本家正常大小暂显图不退通用小图」坐实。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批三文件零错误，git diff --check 通过。没装机真机未验；发版后看联通首页连续滑到底下面内容露不露得全、末项停 Dock 上方、内容从 Dock 后过、下拉刷新/工具栏照旧、定位条箭头照旧抬，Dock 还偶尔下沉不、切格/键盘/二级页返回位置稳不稳，QQ 冷打开图标第一帧大小正不正常、选中动画还播不播、拖胶囊高亮大小、角标照旧。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）京东逛赚现金/AI穿搭闪+赚现金/三杠 Dock 真层级
+
+- 山口真机（2027-01-02 01:17-01:22，0.2.223，截图 workspace/user/files/15579_2_0tmq.jpg）：京东逛点右上赚现金出现新界面时一直闪（同拼多多领券那种闪），逛上面频道里 AI穿搭界面也一直闪；点赚现金时 Dock 要在下一层（真层级，未盖住部分照常在，不隐藏又出现），逛左上三杠按钮点开时 Dock 也在下一层。只改京东分类 JdSpec.java+JdEntry.java+新增 JdOverlay.java，UnifiedDock.java 新增默认关钩子 dockUnderOverlayExternal（只京东开，其它家层级/采样一字不变），build.sh 白名单+CODEMAP.md 同步，本地改不推送不发版，版本号不动，不画勾。叠在京东逛一直闪/收圆全套等本地批之上，京东不去底色/收圆口径不动。无新日志，原因代码审计+官方包 16.2.85 拆包，下一轮日志坐实。
+- 闪的原因：赚现金/AI穿搭文案不在官方包 dex 里，是逛格内服务端下发的二级页/频道页（AI穿搭有 aigc-tryon TaroNative 包），选中格仍是逛格，上一批逛格 33ms+保留层禁软件重放口径覆盖；本批补禁重放下钻（容器认不到保留节点下钻子层直画已提交节点、叶子 WebView 挂硬件层等节点提交、其余叶子跳过空采记首个跳过类名，绝不 v.draw 重放、不冻结，玻璃后跟页面/滚动），沉层后只采 Dock 下面层路同样禁重放，采样日志按签名变化记进二级页/频道页的跳过层。
+- 真层级：三杠抽屉官方包实证走 FunctionDrawerFacade.show/close 落逛页内子 Fragment 容器，赚现金无固定层类名；JdOverlay 三杠走门面精确钩子认容器、赚现金走逛格守卫（点按当刻记整屏层基线，原生栏藏起后新整屏层认覆盖层），共用层把挡板+玻璃搬到覆盖层父支紧贴覆盖层前一位，覆盖层没了/原生栏回来/离开逛格搬回原位；认不到只沉 Z 并警告。京东另开已有默认关 passTouchOutsideDock/shieldByTranslation/sampleBelowDockOnly。残留如实：赚现金认层可能误认/漏认，父支屏位偏移/搬支重组闪/守卫扫描卡顿真机看，日志候选类名尺寸坐实再收窄，不猜。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批文件零错误，git diff --check 通过。没装机真机未验；发版后看赚现金/AI穿搭还闪不闪、玻璃后跟不跟、赚现金/三杠 Dock 在不在下一层未盖部分在不在、关掉恢复、顶栏按钮、收圆照旧，日志「覆盖层认到/真层级 Dock沉到下一层/恢复原层/只沉Z警告」「覆盖采样只采Dock下面层 模式=禁软件重放33ms 直画=/跳过=/下钻=/首个跳过=」「三杠抽屉show/close」坐实。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）淘宝八处：优惠券条/结算栏/我的箭头抬高+首页图标变回+消息滑动底色+视频首进底色+视频收圆全套+小图标缓存
+
+- 山口真机（2027-01-02 01:24-01:29，0.2.223）：首页底部粉色优惠券条压在 Dock 下面要抬高（截图 15580_3_ibgu.jpg）；首页图标变了不变回去；购物车结算栏、我的淘宝右下向上箭头也要抬高；消息上滑底色滑出来；视频刚点进去底色在、滑下一个没了；淘宝视频收成圆那一套弄上；Dock 图标还有小图标缓存。只改淘宝分类 TaobaoSpec/TaobaoEntry/TaobaoIcons/TaobaoBaseColor+新增 TaobaoVideoSwipe，build.sh 白名单+CODEMAP.md 同步，共用层不动（只开已有默认关收圆钩子），本地改不推送不发版，版本号不动，不画勾。容器延伸铺底/home 前景签名/updateIconView 钩子/前景有效口径保留。官方包 10.70.30 资源名被剥、优惠券文案服务端下发，抬高按文案/描述认控件。
+- 抬高四处同口径：守卫 preDraw 绘制前认层纠正，固定 Dock 上方 4dp（导航区+76dp），出现当帧在抬高位可点击，原 translationY 记账、幂等按原生底重算、切格/拆除还原，认不到记「抬高没认到」不报已抬。优惠券条文案「立即领取」+「待领取/券」认整宽底条（滚动层剪枝防误认列表内红条）；结算栏「结算」+「合计/全选/¥」；我的箭头先描述「回到顶部」后右下小方钮结构兜底（日志分清）；视频控件组底锚整宽行/文案/细进度+右侧操作栏、不含视频面/滚动层。残留：DX 画布无文案层会认不到，箭头结构兜底可能认错悬浮钮，靠抬高认到/没认到日志层名尺寸判。
+- 首页图标不变回：钩子加 updateIndicatorView/setSelect（只认首页格+当前在首页+签名去重+传 -1 不改选中，跳首页旧 bug 不复活），签名加变换分桶+两态/前景 drawable 内含位图身份+mMode，守卫记「首页图标变回判定 前景生效true->false 变回落定图」。
+- 消息滑动底色+视频首进底色：消息/视频格守卫补压 30→6 帧，内容内整宽矮纯色带压透明（护文字/可点/输入框）；视频格不再还原延伸，延容器链到屏底视频铺满 Dock 后面，底色复查取消视频豁免照判露出量。
+- 视频收圆：开 swipeDirectionCollapseTab+swipeCollapseNativeBarMayHide+scrollSurfaceAutoCollapseMs=30000，TaobaoVideoSwipe 旁观喂方向+认点圆。切进先展开、上滑收圆、下滑/点圆展开、停留 30 秒自动收。代价：视频页同窗口二级页可能留圆/展开态，真机看。
+- 小图标缓存：五格 dynamicFillIcon 全开每轮重问本家直取替换共用层小图缓存；画布固定 30dp；墨迹高<画布 38% 小图不进缓存不冷却下一轮重问，前景小图拒绝退落定图；缓存键带位图身份。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个既有错误与基线相同、淘宝文件零错误，git diff --check 通过。没装机真机未验；发版后看粉条/结算栏/箭头在不在 Dock 上方点得动、首页下滑变样回顶变不变回、消息上滑底色还滑不滑出来、视频首进底色在不在、切视频展开上滑收圆下滑/点圆展开停 30 秒自动收、视频控件在 Dock 上方、图标还小不小，日志「抬高认到/没认到」「首页图标变回判定」「底色带压透明 格=2」「铺底=视频格内容容器延屏底」「收圆格上滑/下滑/点圆手动展开/停留30秒自动收圆」「小图不进缓存」坐实。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）得物底色还在+图标两态乱（何时改乱审计）
+
+- 山口真机（2027-01-02 01:32，0.2.223）：得物底色还是在，图标选中态和未选中态也乱了，图标之前都是好的，问什么时候又改乱了。只改得物分类 DewuIcons.java+DewuBaseColor.java+DewuSpec.java（只开已有默认关钩子 dynamicFillIcon），本地改不推送不发版，版本号不动，共用层不动，不画勾。无新日志，原因 STATUS+两份旧日志+官方包 6.7.0 aapt2 实测审计。工作树 git HEAD 停 0.2.111，之后各版未提交，git 历史查不到得物最近改动，以下按 STATUS 各节对账。
+- 何时改乱：两态直取 2026-12-28 进 0.2.200，2026-12-30 20:12 日志（0.2.212 深色）四格八槽全对上本地图差异 0% 取图 252x192，当时是好的。第一刀 0.2.220 整理批改只画 drawable 复制件，浅色 RootDrawable 复制件不带宿主矩阵栅格对不上本地图，比对四套 16 图全试+全画布 8% 阈值，线框墨迹稀疏错格线框也过阈值；2027-01-01 12:01 日志（0.2.221 浅色）格0线框对上「我」套、格2对上「得物」套，格1线框/格3实心没对上暂用另一态，选中未选中就乱了。第二刀 0.2.222 墨迹归一每态独立缩放居中抹掉原生相对大小中心，通用选中捕获 156 先占实心缓存后不再问本家，两态尺寸混。官方包 6.7.0 四套 id 与 local12 哈希逐一对上、未选中浅色矢量 aa0-aa3，id 没漂移。iconDisplayDp 30 山口未定不擅改。
+- 底色原因：具名三层/原生栏/导航栏/父链日志全干净，还在的是铺底——格2探索末帧没认到滚动层、格3我首帧没认到，0.2.222 不清缓存后缓存不分格、切格拿上一格滚动层当本格铺底；判定不看父链真话报假干净；祖先只开 clipChildren/clipToPadding，延伸段可能被 clipBounds/clipToOutline 裁在内容容器底；认不到日志不记候选卡点。
+- 改法只得物：比对只在本格图层 id 认出的套内四图、认不出才四套全试；可见层恢复画视图本体照原生矩阵不改显隐；认态加墨迹形状差异≤45%（离线模拟同字形 0.39-0.43/另一态 0.55-0.72/错格 0.66-0.80），diffRatio 早退返回全画布下限不写假 100%；撤墨迹归一两态同 252x192 原生画布，dynamicFillIcon 全格开本地图替换通用 156 裁图。铺底缓存按格分开；祖先 clip 全开 clipBounds 底延屏底顶钉原值记账还原守卫补开；认层预算 6000 深度 20，认不到记最大候选卡点；判定含父链真话还在画的层≠无必警告，铺底行记开 clip 层数/滚动层背景。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、得物三文件零错误，git diff --check 通过。没装机真机未验；发版后看浅色四格两态串不串格、切格拖动字形跳不跳、探索/我底带还在不在、Dock 周围闪不闪，日志直取来源套名与格名一致/取图 252x192/底边 2772/2772/还在画的层=无坐实。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）联通我的页很多内容滑不上来
+
+- 山口真机（2027-01-02 01:36，0.2.223）：联通「我的」界面有很多内容滑不上来了，还有不能被 Dock 挡。只改联通分类 UnicomBaseColor.java，本地改不推送不发版，版本号不动，共用层不动，不画勾。服务页四 ID 留白、Dock 不下沉、浅色玻璃口径不动。无新日志，原因官方包 13.3 布局实证+代码审计。
+- 原因：官方包 user_h5_fragment 根 SmartRefreshLayout#user_refreshLayout，内容 LinearLayout#user_login_layout（paddingTop 43dp）里头部行+FrameLayout#user_h5_framelayout（match_parent、无 weight）装 H5 WebView（dex 字符串有 UserH5Fragment 与腾讯 X5 WebView，主 dex 是 SecNeo 壳类体拆不到）。0.2.222 负下边距把 H5 视口撑高导航区+76dp 方向反了：视口越高可滚范围越小，滚到底文档底停在屏底下方一个 Dock 带，最底下一截内容永远滑不上屏，贴视口底的固定栏也沉到屏外。
+- 改法只格4：视口不动、底照旧铺屏底内容照旧从 Dock 后滚过；认准 #user_h5_framelayout 内最大可见 WebView（系统/X5 同认，evaluateJavascript 反射、回调接口按宿主类代理），往真滚动层末尾（内层 overflow 滚动容器优先、没有退 body，同源整屏 iframe 一并、跨域如实回报）加导航区+76dp 高透明垫，滚到底末项停 Dock 上沿上方约 4dp，垫高按屏宽 dp 换算 CSS px；贴视口底整宽矮固定栏同步抬同量不沉进 Dock 带，原 bottom 记 dataset、离开我的格/拆除撤垫还原；旧负下边距残留先还原归零不叠加。JS 节流 1.5 秒、页内固定栏扫描 4 秒/滚动层重认 8 秒，守卫 30 帧补认不逐帧抢。
+- 验证：JS 抽出 node --check 通过，Java 全量桩编译 59 个既有缺包错误、本批文件零错误，git diff --check 通过。没装机真机未验；发版后看我的页滑到底最后一项露不露得全停 Dock 上方、内容照旧从 Dock 后过、贴底固定栏还沉不沉、切格来回不叠加、下拉刷新照旧，日志「中国联通:列表底部留白 格=4 H5页内垫官方容器#user_h5_framelayout内…视口底/dockTop/垫高」+「我的H5底部留白 已加 W=/scroller=/spacer=/fixed抬=/doc高=/视口高=/可滚=」坐实认到哪层、垫加没加上、可滚量够不够；认不到/跨域/异常日志警告不报干净，按日志再收窄不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）京东逛一直闪（同拼多多领券）
+
+- 山口真机（2027-01-02 01:17，0.2.223）：京东逛会出现和拼多多领券一样一直闪。只改京东分类 JdSpec.java + UnifiedDock.java 新增默认关钩子 retainedOnlySamplingOnTab（只有京东逛格开，其它家采样一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。叠在京东逛收圆全套等本地批之上，京东不去底色/收圆口径不动。无新日志，原因代码审计，下一轮日志坐实。
+- 原因：逛格此前没开 stripSamplingOnTab，采样 16ms；全家保留层直画已提交 mRenderNode，但认不到保留节点的子树（节点没提交 displayList/软件层/SurfaceView/非硬件层 WebView）当场退旧路 v.draw 重放宿主绘制。拼多多领券实证绘制带副作用的页被逐帧重放会自激一直闪，领券口径是 33ms 降帧+禁软件采样只直画已提交节点；逛格退旧路子树的重放就是同款嫌疑，16ms 还比领券密一倍。
+- 改法只逛格（格1）：JdSpec 开已有默认关 stripSamplingOnTab 采样降 33ms（玻璃跟滚动不冻结），新开 retainedOnlySamplingOnTab 禁软件重放——认不到保留节点的子树跳过空采不 v.draw，画布非硬件也不整帧退旧路；直画已提交节点口径不变。其它格恢复 16ms 全家口径。残留如实：被跳过的子树若正是逛页主内容层，玻璃后该层空采（不闪但没采样），日志「禁软件重放跳过=N层 首个跳过=类名」坐实是哪层，下一轮按那层挂硬件层/认源收窄，不猜；SurfaceView 视频帧保留层和旧路本就都采不到，同旧口径。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批两文件零错误，git diff --check 通过。没装机真机未验；发版后看逛页还闪不闪、玻璃后内容跟不跟滚动/视频、收圆照旧、回首页采样恢复，日志「京东:玻璃采样降帧 格=1」「京东:保留层采样 格=1 直画已提交节点=/禁软件重放跳过=/首个跳过=」坐实。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）京东逛收圆全套
+
+- 山口真机（2027-01-02 01:16，0.2.223）：逛收圆那一套加上。只改京东分类 JdSpec.java+JdEntry.java+新增 JdVideoSwipe.java，build.sh 白名单+CODEMAP.md 同步，共用层不动（只开已有默认关钩子），本地改不推送不发版，版本号不动，不画勾。京东不去底色不动。叠在京东逛采样保留层确定等本地批之上。
+- 旧路只有 collapseOnHide+collapseTab=1 等宿主藏原生栏才收圆：切进逛可能直接收、下滑/点圆没人展开、无 30 秒自动收。改法只京东：JdSpec 开 swipeDirectionCollapseTab+swipeCollapseNativeBarMayHide+scrollSurfaceAutoCollapseMs=30000，新增 JdVideoSwipe 本家触摸旁观只看不拦喂方向+认左下圆点按。切到逛先展开，上滑收圆、下滑/点圆展开、停留 30 秒自动收，滑动/点圆重新计时；同一手势同方向只报一次防逐帧重复同步抢主线程。残留：逛页点进同窗口二级页可能还留圆/展开态，真机看。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、京东文件零错误，git diff --check 通过。没装机真机未验；发版后看切逛展开、上滑收圆、下滑展开、点圆展开、停 30 秒自动收、回首页 Dock 在、逛滑动卡不卡，日志「京东:逛滑动方向旁观已挂上」「收圆格上滑/下滑 Dock=」「收圆格点圆手动展开」「视频区停留30秒自动收圆」坐实。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）京东逛界面采样保留层确定
+
+- 山口真机（2027-01-02 01:11，0.2.223）：京东有没有改采样方式、逛这个界面确定一下。本地改不推送不发版，版本号不动，不画勾。叠在贴吧/小红书画勾等本地批之上。
+- 核对结论：京东 JdSpec 没开 stripSamplingOnTab/drawRetainedSampling 本家采样钩子，逛格（格1，collapseTab=1）同其它格走全家保留层 paintHost（UnifiedDock.paintHost 直画 decor 子层已提交 mRenderNode，认不到的子树退旧路 v.draw），间隔 16ms 没降帧。0.2.223 包里全家保留层已在（2027-01-01 山口定全部改），京东逛不是旧整树重绘路。
+- 日志缺口：保留层采样日志旧口径只按家+模式 logOnce/warnOnce，首页格先记过「全保留」后切到逛格同模式不再记，日志坐实不了逛格；画布非硬件整帧退旧路旧口径还不记日志。改法只日志：paintHost 带 selected 格号进日志行和 logOnce 键（每格首次采样模式各记一行，含退旧路层数/首个退旧类名），画布非硬件退旧路补 warnOnce 按格记；画法/间隔/京东分类一字不变，Muse 直调 paintHost 不带格号口径不变。
+- 残留如实：逛页视频若是 SurfaceView 独立 surface 嵌在保留节点里，保留层和旧路都采不到视频帧本身（玻璃后是占位底，同旧口径），日志「直画已提交节点=N 退旧路=0」只坐实走保留层不坐实视频帧进玻璃；真机看逛页 Dock/收圆玻璃后视频画面跟不跟、日志「京东:保留层采样 格=1 直画已提交节点=/退旧路=/首个退旧=」坐实这一格模式。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）贴吧消息底色+拖动高亮+动画（日志 01-02 01:07）
+
+- 山口真机日志 hoverbar-log-0102-0107_1_nnd3.txt（0.2.223）：贴吧消息底色、拖动高亮、动画。只改贴吧分类 TiebaIcons.java+TiebaBaseColor.java+STATUS.md，共用层不动，本地改不推送不发版，不画勾。
+- 日志证据：线框/实心直取全异常 Resource ID #0x1c/#0x1，拖动开始两态除选中格外实心全未学到（拖过去不变样）；动画帧直取格3/格4 动图层和静态层 e 都没认到，但格内明明有 FrameLayout 79x100 里 ImageView 79x79 alpha=0.8 正在弹跳；消息格底色复查铺底=ViewPager2$RecyclerViewImpl无边距参数铺不了，却报露出底条=0px 还在画的层=无（假干净，露出量是祖先满屏量的）。
+- 原因：宿主更新/Titan 热补丁下格子字段 o/p/e 不可靠（o=0x1c、p=0x1 不是资源 id，e 认不到），旧路全靠字段；消息页真滚动层是 ViewPager2 内层 RecyclerViewImpl 无边距参数，旧铺底直接放弃。
+- 改法只贴吧：两态资源字段值先验 drawable 类型，不对就扫格子全部 int 字段找 drawable 资源 id 相邻对，按当前图标层图墨迹比对定向当前态/对态（判不准按字段序），扫描候选数/定向结果记日志，扫不到警告如实；静态图标层 e 字段认不到按官方包 id 0x7f091229 认、再按结构认图标框内带 drawable 的 ImageView，动图层 f/g 按官方包 id 0x7f091228/0x7f092d15 兜底，弹跳记录重播口径不变；消息铺底内层无边距参数时爬祖先找底边停栏上沿的整宽带边距祖先（ViewPager2 本体）伸到屏底，内层下内边距补缺口保末项，原值记账拆除还原；底色复查铺底含铺不了/超封顶报没去净不报干净。
+- 验证：Java 全量桩编译（jdk21+android.jar）本批文件零错误，git diff --check（贴吧目录）通过。没装机真机未验；发版后冷启动直接拖胶囊看各格高亮变不变样、点各格图标弹跳有没有、消息页底色还在不在，日志「两态资源扫描定向/按字段序/候选=」「动画帧直取 路=静态层e弹跳」「铺底=…(内层…无边距爬祖先)底…→屏底」坐实；若扫描候选=0 说明字段里真没有资源 id，下一轮靠捕获学图持久化再议，不猜。
+
+## ✓ 小红书整家画勾（山口 2027-01-02 01:08 真机确认「小红书ok了」，0.2.223）+ 清理没必要日志代码
+
+- 山口真机（2027-01-02 01:08，0.2.223/423）：小红书ok了。小红书整家画勾（认栏认全/底色去净/角标读对/日志写全说真话/长按拖动五大类同口径；底色去净此前已于 2026-12-31 19:35 单独画勾，本次整家确认）。清理本地改不推送不发版，版本号仍 0.2.223/423，叠在 QQ/微信/Instagram/YouTube/ChatGPT/GitHub/Muse 等本地批之上，只改小红书分类 XhsBaseColor.java+XhsIcons.java+CODEMAP.md 补漏 XhsIcons+STATUS.md，共用层不动。清理本身真机未验，下版山口复查小红书照旧即可。
+- 生效代码（0.2.223，勿丢）：认栏 XhsSpec anchorClass=com.xingin.xhs.homepage.tabbar.TabBarView、anchorId=null，五格首页/热门/＋/消息/我，pressTransparentBase 开、collapseOnHide 关，显隐跟原生、点击转发原生、选中/文字/角标实时取原生格（通用全格角标读照旧）；真层级 dockParent 认 IndexView(DrawerLayout) 抽屉的内容子层挂 Dock，菜单滑动盖住 Dock、未盖部分照常在；keepNativeBarAlphaZero+followBarAncestors+mountVerifyFrames=300+retryMountAfterFail（冷启动开屏广告后有界重试重挂）；passTouchOutsideDock（Dock 矩形外按下穿透放行顶栏按钮）+shieldByTranslation（挡板平移落 Dock 带不吃顶栏点按）；keepNavTransparentWhenBarHidden（栏藏时段宿主写导航栏色改透明）；中间格 popupSlot=2、cellLabel 格2 压空无文字、iconDisplayDp 格2 48dp/普通格 24dp。
+- 生效图标（XhsIcons）：两态直喂 icons-svg/xhs 存档官方矢量五格（热门官方 PNG 描摹），线框按深浅烘内容色（深 0xFFEDEDED/浅 0xFF161616）、选中小红书红 #FF2442，中间宽圆角红底 46x36dp 白加号两态同图，栅格 48dp 像素，animIcon 按排除整宽背景层后的非 GONE 子层数格守选中图不让通用动画帧拿原生文字裁图换存图，格数对不上 5 格不喂存图走通用取图并警告。
+- 生效底色（XhsBaseColor）：切格/挂载后有界 240 帧复查+常驻 decor preDraw 守卫（只原生栏显示的主界面守、二级页放行，每帧只读比对导航栏色差值压回、铺底脏/每 240 绘制帧强制重认才补 apply）；hideNativeIcons 栏+全部子层 alpha/elevation/translationZ 全压 0 藏净图标影子、原值记账拆除还原；祖先 4 层/整宽矮兄弟 pressTransparentExternal 压透明登记写回拦截；全链铺底 findScrollLayers 搜根原生栏祖父层、限深 24、预算 8000 认全部竖向滚动层最深在前，每层 extendScrollToBottom 伸屏底（负边距单调推、半生效 8 帧转显式高度）+openClipBottom 只放底部 clip 顶边钉原上内边距不透顶栏，stretchAncestors 祖先链开 clip/留位祖先伸屏底，stretchRnRoot RN 根层显式高度推 JS 留位，pressSeamLeaf 整宽矮缝线叶子压透明；认不到滚动层退内容层/页根兜底；判定只认最内层有效底（祖先 clip 裁掉的截算露出）+原生栏背景/alpha+导航栏压后实测，量不到不报干净；全部原值记账 onTeardown 还原（边距/内边距/clip/clipBounds/高度/原生栏 alpha/elevation/translationZ）。
+- 清理删（只成功日志和只为日志/无数据的代码，生效机制一字不动，两文件 1273→1219 行）：XhsBaseColor 删守卫压回导航栏色/守卫补铺/原生栏图标藏净/负边距转显式高度四处成功日志与底色复查干净成功日志（判定照旧算、干净直接返回、没去净警告照旧报全实测），删只为日志的 guardFixes/nativeHiddenLogged/cleared/seen 记账（press 不再带 State 参数、hideNativeIcons 不再数层数）和只写不读的 pavedScroll 单层缓存；XhsIcons 删存图标喂 Dock 成功 logOnce，删存图数据里不存在的 M 挖空元素分支+PorterDuff import 与 accent 色分支+ACCENT 常量（数据只有 S/F/R、content/十六进制色）。失败警告全留：底色守卫抛异常/没挂上 warn、底色复查动作抛异常 warn、底色复查没去净 warn、存图标格数对不上/栅格失败 warnOnce。小红书分类现无任何成功日志。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，小红书四文件）通过、git diff --check（小红书目录）通过。清理后没装机真机未验；下版看小红书五格照旧、顶栏按钮点得动、菜单层级照旧、Dock 后没底色没影子、日志只剩失败警告无成功刷屏。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）QQ 进聊天采样断层+频道/联系人/动态底色
+
+- 山口真机（2027-01-02 00:57，0.2.223）：QQ 点进聊天 Dock 会停止采样有断层感，层级都没问题了；频道底色、联系人/动态导航栏底色还在（0.2.222 那轮 keepNavTransparentWhenBarHidden 只 QQ+频道常驻守卫认页面支底部带，没压住）。只改 QQ 分类 QqSpec.java+QqBaseColor.java + UnifiedDock.java 新增默认关钩子 sampleBelowDockOnly（只有 QQ 开，其它家采样一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。QQ 图标/角标/右滑几何钉住/拖动拦截已改处一字不动。无新日志，原因代码审计，下一轮日志坐实。
+- 聊天采样断层原因：真层级 Dock 在内容支里、聊天层后位兄弟支盖在上面，旧采样把整棵 decor 都画进玻璃，盖住 Dock 的聊天层也采进去，未盖部分折射聊天假画面、和旁边真画面对不上就是断层；保留层采样手动下钻祖先支只补 left/top+matrix，matrix 不含 translationX/Y，聊天滑入主支平移逐帧变、采样图停在滑入前位置，看着像停止采样。改法只 QQ：sampleBelowDockOnly 采样只画 Dock 下面层（每层祖先只画排在 Dock 支前面的兄弟支，覆盖层整支不采），祖先平移补齐，聊天覆盖期间 QqBaseColor 守卫每帧 invalidateDockExternal 催玻璃重录；层级口径不动，未盖部分跟主画面、盖住部分不露假画面。日志「QQ:聊天覆盖采样只采Dock下面层 排除上层分支=/祖先平移≈」坐实。
+- 三处底色没压住原因：①导航栏写回拦截钩 Window 抽象方法从来没挂上（既有实证），真压色靠守卫；旧守卫只看导航栏颜色，颜色已透明时分隔线/对比度保护被写回照样画色带，守卫不触发、复查只报颜色假干净——联系人/动态导航栏底色漏在这里。②QQBlurViewWrapper 模糊底只认栏父容器兄弟，频道/联系人/动态页分支里挂的模糊底漏认漏压。③底部色带只频道格认、只认不透明纯色 ColorDrawable、底边贴屏底容差一栏高、半透明带 alpha 不到 200 挡掉、自绘带无背景清不掉，联系人/动态页分支色带根本没认。改法只 QQ：守卫每帧三项全查（颜色/分隔线/对比度）差值才压并记写回值，压不掉警告；模糊底整树限深限预算认、全压 alpha/elevation/translationZ；频道/联系人/动态三格认页面分支贴底部整宽矮色带（背景/前景任一 drawable 真会画或类名明说自绘带，无文字/可点/图片子层、非滚动网页内容层才压，消息格不动），几何接近被挡的记近失原因进复查日志；栏兄弟色带放宽到纯容器带。复查日志加分隔线/对比度实测+三格色带认到/近失+模糊底共几层父层，没认到不报干净。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批三文件零错误（UnifiedDock 只有既有 unchecked 提示），git diff --check 通过。没装机真机未验；发版后看 QQ 点进聊天滑入全过程未盖 Dock 玻璃跟不跟主画面、还有没有断层、盖住部分不露聊天假画面、返回照旧，频道/联系人/动态底色还在不在、滚动藏栏导航区还出不出色带、帖子卡片/评论框/操作栏照旧不被压，日志「聊天覆盖采样只采Dock下面层」「底色守卫拦下导航栏写回 颜色=/分隔线=/对比度保护=」「底色复查 …分隔线=/对比度保护=/模糊底=…共N层/频道|联系人|动态底部色带认到压透明=N层或近失=」坐实；若底色还在，近失行/露出底条/还在画的层能判真层是哪层再收窄，不猜。残留如实：聊天若是独立 Activity 窗口（官方包 9.5.0 清单有 com.tencent.aio.main.activity.ChatActivity），同窗口覆盖口径管的是滑入/后位层时段，独立窗口全盖后 Dock 本就不露；色带若是整页背景层露出（内容底没到屏底）本批不铺内容不动高度，靠露出底条日志判。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）微信首页滑动列表有点卡
+
+- 山口真机（2027-01-02 00:55，0.2.223）：微信首页滑动列表有点卡。只改微信分类 WechatSpec.java+WechatBaseColor.java + UnifiedDock.java 里只有微信开的覆盖层守卫（dockUnderVisibleViewClass 只有微信填类名，其它家一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。叠在微信存图标+下拉小程序真层级本地批之上，存图标/小程序层级/底色口径本身不动。无新日志，原因代码审计，下一轮日志坐实。
+- 审计结论：微信本家没有常驻守卫/逐帧扫描——底色复查只在切格/挂载后跑 60 帧；角标/取图只在原生栏子树文字/图片/显隐变化时刷新，存图标有缓存，图标动画跟随只在点格后有界帧且只读选中格，首页列表滚动都不触发这几条。真重复活三处：①玻璃采样默认 16ms 重录保留层+模糊，首页会话列表本身重，采样和列表滚动抢同一帧；②切格 60 帧复查每帧全走原生栏子树 hideNativeIcons（逐层类名小写+资源名查询判角标）+祖先/兄弟扫描+导航栏重压，切回首页立刻滑动时前约一秒和列表抢主线程；③上一批下拉小程序覆盖层守卫认不到覆盖层时每 30 帧全树扫 6000 节点预算（含会话行和 Dock 子树），滚动中周期性抢帧（0.2.223 还没这条守卫，是防它随下版一起上真机再添卡）。
+- 改法点到点：WechatSpec 只首页格开已有默认关 stripSamplingOnTab，采样降 33ms（拼多多领券/得物同口径），保留层直画不变、不退旧路重放、不冻结，玻璃后内容仍跟滚动只是半帧率，其它格恢复 16ms。WechatBaseColor 节点/压透明目标弱引用缓存，全量扫描只在 60 帧窗首帧/每 15 帧/末帧（共 5 次，旧路 60 次），中间帧只对缓存层差值重压 alpha/elevation/背景，晚建/写回层最迟 15 帧内全量扫到，导航栏色写回靠写入钩子当帧拦截、全量帧重压对账，压哪些层压到什么一字不变。覆盖层搜索退避 30->60->120->240 帧封顶、认到重置，搜索剪枝跳过列表/滚动/WebView 子树和 Dock/挡板自己，类身份比对免逐节点取类名（宿主类加载器认不到退类名比对），认到/认不到日志记本次扫描节点数。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批三文件零错误，git diff --check 通过。没装机真机未验；发版后看微信首页滑动还卡不卡、玻璃后列表跟不跟滚动（33ms 半帧率能不能接受）、切回首页立刻滑前一秒还卡不卡、底色/影子照旧、下拉小程序层级照旧，日志「玻璃采样降帧 格=0 保留层33ms」「保留层采样 直画已提交节点=/退旧路=/首个退旧=」「覆盖层认到 扫描节点=/覆盖层还没认到 本次扫描节点=」坐实；若还卡且保留层日志退旧路层数>0，说明有子树认不到保留节点在退旧路重放，按首个退旧类名再收窄那一层，不猜。残留如实：全局钩子（setText/setImage/setVisibility/setAlpha/背景写入）在列表绑行时逐次走拦截+往上认栏，本批没动共用钩子口径，若采样降帧后还卡，下一轮按日志采样口径再判是不是这条。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）微信换存图标实心不要绿色+首页下拉小程序 Dock 下一层
+
+- 山口真机（2027-01-02 00:53-00:54，0.2.223）：微信的图标换成存的那一套，实心图不要绿色（复述确认）；然后首页下拉小程序页面的时候 Dock 也要在下一层。只改微信分类 WechatIcons.java+WechatSpec.java + UnifiedDock.java 新增默认关钩子 dockUnderVisibleViewClass（只有微信填类名，其它家层级一字不变）+STATUS.md/CODEMAP.md，本地改不推送不发版，版本号不动，不画勾。叠在 Instagram 弹层真层级等本地批之上。
+- 存图标：两态都喂 icons-svg/wechat/ 存档官方 iOS 矢量（24 网格，格序 微信/通讯录/发现/我，路径逐字嵌入 WechatIcons，改存图同步），旧 TabIconView 字段 d/e 直取整套删除不留开关。存档实心原色微信绿 #07C160，山口明说实心不要绿色，两态都按深浅烘内容色（深 0xFFEDEDED/浅 0xFF161616），选中靠实心形状+胶囊；文字两态色同源内容色，选中文字也不绿。显示框照原生图标层 28dp 不换大小，栅格 56dp；线框/发现实心子路径挖空用偶奇填充。格数对不上 4 格不喂存图走通用取图并警告。
+- 下拉小程序真层级：官方包 8.0.81 布局 bvn 实证，桌面层 AppBrandDesktopDragView 在首页 MainUIView 内（match_parent、默认 GONE、排 ConversationListView 后），Dock 挂栏支末尾恒压它。新增默认关 dockUnderVisibleViewClass 只微信填该类名：预绘制守卫认到该层显示当帧把玻璃层+挡板 translationZ 沉 -1 到内容支下面，桌面层盖住 Dock、没盖住的部分照常在、触摸归桌面层；桌面层藏起恢复 Z=0。不隐藏又出现、不摘层重挂（Compose 不拆不闪），拆除摘守卫。覆盖层缓存弱引用，认不到每 30 帧有界重找（深度 24/预算 6000）。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批三文件零错误，git diff --check 通过。没装机真机未验；发版后看微信四格存图标线框/实心形状、实心和选中文字还有没有绿色、拖动胶囊边界两态对不对齐、深浅色；首页下拉小程序 Dock 还压不压桌面层、没盖住部分照常在、上滑关桌面 Dock 恢复、桌面层里点按不被挡板吃，日志「微信:存图标 格N 实心/线框」「覆盖层认到 类=…AppBrandDesktopDragView」「覆盖层真层级 覆盖层显示 Dock沉到下一层/藏起恢复」坐实；若下拉时 Dock 还在上层，看覆盖层认到行 vis/尺寸判该层是不是下拉时才显示、还是换了类名，不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）Instagram 评论/分享/更多/加号/长按菜单 Dock 不能在上一层
+
+- 山口真机（2027-01-02 00:48-00:50，0.2.223）：Instagram 首页/Reels 的评论/分享/更多 Dock 不能在上一层，首页/我的左上角加号也是，Reels 长按视频出现的菜单也是，都用层级方式。只改 Instagram 分类 InstagramSpec.java + UnifiedDock.java 新增默认关钩子 dockInsertAfterBar（只有 Instagram 开，其它家挂载顺序一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。叠在 YouTube 首页滑动阻尼等本地批之上。无新日志，原因代码审计+官方包布局实证，下一轮日志坐实。
+- 原因：Dock 挂 decor 顶层，整条压同窗口后位弹层。官方包 460.0.0.45.74 主布局 layout_activity_main_internal_viewpager2（aapt2 xmltree 实测）结构：ConstraintLayout#layout_container_main_panel 内 IgFrameLayout#layout_container_main_wrapper（四边约束满主面板）装 layout_container_main、swipeable_tab_view_pager、tab_bar_shadow、TouchInterceptorLinearLayout#tab_bar，tab_bar 后面还排 clips_keyframe_indicator_stub 等浮层 stub；弹层容器 #activity_and_camera_shared_views_main_container（内含 feed_ads_multi_bottom_sheet_container_stub/bottom_sheet_container_stub/search_container_stub，评论/分享/更多/加号/长按这类 action sheet 弹层落 bottom_sheet_container）是主面板的后位兄弟支，#layout_container_right 也在后位。原生弹层本就盖底栏，Dock 在 decor 反压弹层；就算挂进主面板/wrapper 末尾，也反压 wrapper 内排在 tab_bar 后面的浮层。
+- 改法只 Instagram 真层级：dockParent 按 id 名认祖先链 #layout_container_main_wrapper 支挂 Dock，新增默认关 dockInsertAfterBar 只 Instagram 开，挡板+玻璃层紧贴 tab_bar 后一位/二位插入、不置顶到支末尾，层级和原生栏同一口径——wrapper 内栏后浮层、后位弹层支（评论/分享/更多/加号菜单/Reels 长按菜单）打开都自然盖住 Dock、没盖住的部分照常在，不隐藏又出现、关弹层不慢一拍；认不到 wrapper 退 decor 并警告记祖先链，不猜别的支。玻璃层整屏挂 wrapper 后压顶栏，只 Instagram 开已有默认关 passTouchOutsideDock（Dock 矩形外按下穿透放行顶栏按钮，含左上角加号）+shieldByTranslation（挡板平移落 Dock 带免落顶部吃点按）。keepDockUnderOverlay 不开：二级页原生栏藏时显隐口径一字不变，只改层级不扩范围。采样 paintHost 按身份排除嵌套 Dock/挡板，不把 Dock 采进玻璃。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批 InstagramSpec/UnifiedDock 零错误，git diff --check 通过。没装机真机未验；发版后看首页/Reels 评论/分享/更多、首页/我的左上角加号菜单、Reels 长按菜单弹层还压不压 Dock、没盖住部分照常在、关弹层 Dock 照旧、顶栏加号照旧点得开、Reels 收圆/点圆照旧、左右滑切消息/相机 Dock 跟不跟主面板走，日志「Instagram:真层级(评论/分享/更多/加号/长按) wrapper支=」+「Dock紧贴原生栏后插入 栏位=」坐实挂对支插对位；若日志退 decor，按祖先链 id 名再收窄，不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）YouTube 首页滑动阻尼恢复原生+收圆乱
+
+- 山口真机（2027-01-02 00:42-00:44，0.2.223）：YouTube 首页滑动列表有阻尼感，不要乱弄东西、恢复到原生，收成圆也乱七八糟。只改 YouTube 分类 YoutubeScrollCollapse.java + UnifiedDock.java 里只有 YouTube 开的 scrollDirectionCollapse 方向入口（全仓只有 YoutubeSpec 开，别家一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。叠在 ChatGPT/GitHub/Muse 本地批之上。无新日志，原因代码审计，下一轮日志坐实。
+- 阻尼/乱原因：旁观在宿主处理触摸前跑，下滑每一帧 MOVE 都 decor.post 排队查首页到顶；方向锚点每滑 28dp 重置再发一次，UnifiedDock 状态没变也照样 syncVisibility，展开路每回重藏原生栏+清底色层+拉内容+applyGeometry+排刷新+记日志，滑动主线程被这些重复活抢，画面就是阻尼、收圆状态反复同步显乱。MOVE 里还每帧取 Resources/ViewConfiguration。
+- 改法只 YouTube 这条路，收圆规则不变（首页上滑收圆、点圆或滑回顶部展开、不计 30 秒；Shorts 上滑收圆、下滑/点圆展开、停留 30 秒自动收圆）：旁观密度/阈值只在按下算一次，MOVE 只做算术不排队不查列表不记日志；同手势同方向只发一次，下滑复查到顶隔两倍阈值距离才再发，反向滑过阈值立刻再判定；删下滑逐帧 post 查到顶和抬手后 150/400/800ms 三段延迟复查，抬手惯性复查限频约 48ms 一次。方向入口状态没变直接返回，不重复同步显隐/藏栏/清底色/拉内容/排刷新/记日志（首页已展开在顶部、下滑没到顶保持原状态、手动展开保持展开、同方向重复信号）；Shorts 下滑重复信号只重置 30 秒计时不做其余活；没实测到列表信号的警告改 warnOnce 不刷屏。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批两文件零错误，git diff --check 通过。没装机真机未验；发版后看 YouTube 首页滑动还阻不阻尼、上滑收圆/下滑没到顶保持/滑回顶部展开/点圆展开、Shorts 上滑收圆下滑展开停留 30 秒，日志方向行应明显变少（同手势同方向一行），若还阻尼看日志保留层采样行和方向行密度再判是不是采样抢帧，不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）ChatGPT 日志也没有、没变化
+
+- 山口真机（2027-01-02 00:39，0.2.223）：ChatGPT 日志也没有，也没变化（原生栏原样）。只改 ChatGPT 分类 ChatgptSpec.java+ChatgptEntry.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在 GitHub 语义格=0/Muse 本地批之上。
+- 根因两条：①官方包 1.2026.349 dex 实证 ValdiTextViewBase extends cei1（ViewGroup），不是 TextView 子类，文字在 getBackingTextView()（方法名 dex 保留）里；旧 labelIn 只认 TextView 文字/描述，底栏标签永远读不到，validate 恒假，锚点 ValdiView 从没认成底栏，Dock 从没挂上，所以没变化。②入口诊断三段全是 I 级 logPublic，受「只记这几家」按家名单过滤，名单没勾 ChatGPT 就整家零行；锚点认不到正常流程又不记警告，所以日志也没有。
+- 改法只 ChatGPT：labelIn/cellLabel 文字读法加 getBackingTextView 反射 + 无障碍节点文字（封印后读）；validate 跳过分隔线薄层（高/宽 ≤4dp 不要求标签），带标签格 2-6 不重复照旧；只 ChatGPT 开已有默认关钩子 mountVerifyFrames=240+retryMountAfterFail（Valdi 格子异步落树，attach 当帧没标签失败有界重挂）。入口加 keyOnce 心跳行（绕按家名单）、UnifiedDock 装载失败记警告不吞诊断、诊断三段改 Glass.key 绕按家名单、decor 没建好不占诊断名额、诊断跳过记原因，扫描段 ValdiTextView 记 backing 文字。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、ChatGPT 两文件零错误，git diff --check 通过。没装机真机未验；发版后 LSPosed 勾 ChatGPT 强停重开，看 Dock 出不出来、原生栏藏没藏、点格切页、拖动高亮，日志「ChatGPT:入口心跳」+「底部诊断 第1/2轮」文字=Home/Dots/Explore 等坐实；若仍没 Dock，诊断 View 段底部层类名/子层/文字能判真层再收窄，不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）GitHub 语义格=0
+
+- 山口真机日志（2027-01-02 00:36，0.2.223，workspace/user/files/hoverbar-log-0102-0037_0_pjhd.txt）：GitHub 锚点认到 ComposeView#navigation_bar 并压透明，但「Compose语义底栏格=0 栏=0x0」，挂载验真失败恢复原生栏；底部诊断时栏已 1280x260 @0,2447、子层 g12/z62，两个 ComposeView 语义根都=无，无障碍底部节点为空。只改 GitHub 分类 GithubSpec.java+GithubEntry.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在 Muse 还是没生效本地批之上。
+- 根因三条，官方包 1.289.1 dex 实证：① getSemanticsOwner 在栏子层 AndroidComposeView（混淆名 g12，与日志子层同名）上，栏 ComposeView 本身没这方法，旧路对栏反射 owner 恒 null；② SemanticsOwner/SemanticsNode 方法名全被 R8 混淆（dex 无 getRootSemanticsNode/getBoundsInRoot 字符串，owner=h400、节点=e400、config=y300、Rect=w7u），按名字反射 root/config/children/bounds 全落空；③ config toString 是「Text : [Home]」冒号格式，旧正则认等号，读到也匹配不上。另冷启动挂载时栏 0x0、90 帧验真过期拆除后 GitHub 没开重试，栏布局落定也没人重挂。
+- 改法只 GitHub：owner 在栏子树找带 getSemanticsOwner 的层（该名 dex 实证保留）；root/children/config/几何全按形状认不认混淆名（节点类=int+boolean+自引用字段、(boolean,boolean)->List 子节点、无参->Iterable config、四 float Rect 取落在栏尺寸内最大一份）；config 逐条目读 key 名 Text/ContentDescription/Selected 与值，条目形状对不上退「Text : [Home]」文本口径；同标签重复留宽的整格，几何晚到按格序等分先成立格数/文字/选中。只 GitHub 开已有默认关钩子 mountVerifyFrames=240+retryMountAfterFail（失败 800ms 有界重挂 10 次），其它家不变。入口诊断第三段改记 navigation_bar 的 owner/root/格数，卡在哪一步日志明说。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、GitHub 两文件零错误，git diff --check 通过。没装机真机未验；发版后 LSPosed 勾 GitHub 强停重开，看 Dock 出不出来、原生栏藏没藏、四格文字/选中/角标、点格切页、拖动高亮，日志「Compose语义底栏格=4 [Home 选中]…」+底部诊断「语义owner=… root=… 格=4」坐实；若仍 0，日志失败=行说清卡在 owner/root/格哪一步，按那一步收窄，不猜。
+
+## 未发版（叠在 0.2.223 之上，版本号仍 0.2.223/423，真机未验）Muse 还是没生效什么都没有
+
+- 山口真机（2027-01-02 00:35，0.2.223）：Muse 现在还是没生效，什么都没有。只改 Muse 分类 MuseBarHook.java+MuseEntry.java+MuseDockController.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。arg30 drawBehindNavigationBars 一字未动。无新日志，原因代码审计+宿主版本核对，下一轮日志坐实。
+- 证据：0.2.223 包内 scope.list 含 com.facebook.aura、dex 内 Muse 类都在，不是打包漏家。宿主 Muse 最新已是 21.0.0.30.138（2026-12-31 发布），锚点是按 21.0.0.28.138 拆的，混淆类/签名可能已变。
+- 查到的锁死三处：①上一版探到锚点类就先 installed=true 再装钩子，类在但方法签名变了钩子挂 0 个也锁死，入口重试调 install 直接早退，整个进程再也挂不上；②入口 done=true 整入口锁死，分发再进来早退；③旧 Holder 玻璃层脱离窗口后 resume 只推图标不重挂、显隐/几何不重应用，画面什么都没有；渲染器失败 giveUp 后压原生永久放弃也不重试。
+- 改法只 Muse：钩子逐个记账（整条栏/单格/背景/侧栏偏移各自 flag），只补没挂上的，整条栏+单格都齐才算 installed；整条栏签名放宽 8-12 参带 AuraTabRootNavKey、key 下标按签名认，单格认 13 参+末参 boolean+第5参枚举形状不认死 X.1DA；锚点类探不到或关键钩子没齐时后台线程在宿主 dex 按签名形状重认整条栏类（同类既有带 key 方法又有 13 参单格方法），找到改写锚点类/tab 枚举类，入口每 3 秒有界重试 30 次（不等切后台），成功当场铺 Dock，每次重试结果明记日志；首个 resume 关键行加宿主版本。旧 Holder 脱窗销账全新挂载，回前台重应用显隐/几何；全新挂载先恢复压原生，失败再 giveUp。点格走重认后的锚点类/枚举类。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、Muse 三文件零错误，git diff --check 通过。没装机真机未验；发版后看 Muse Dock 出不出来、原生栏还剩不剩、点格切页照旧，日志「宿主版本=/底栏钩子 挂上 N/4 整条栏=/单格=/锚点重认成功 旧类= 新类=/重试结果/Dock 已挂上」坐实卡在哪一步；若重认也没找到，日志会明说，按宿主新版结构重新对锚点，不猜。
+
 ## 0.2.223（2027-01-01 山口批准发，真机未验）保留层采样/Muse/QQ/微信/拼多多/京东/淘宝/贴吧/陌陌/ChatGPT/GitHub/设置/Instagram/YouTube
 
 - 山口批准（2027-01-01 19:22 发）：版本 0.2.223 / versionCode 423，叠在 0.2.222 之上直推 main。不自测、不碰手机，山口自己检查，不画勾。

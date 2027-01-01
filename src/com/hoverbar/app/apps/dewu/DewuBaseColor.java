@@ -11,6 +11,7 @@ import com.hoverbar.app.UnifiedDock;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -61,7 +62,13 @@ public final class DewuBaseColor {
         int shortFrames;
         final List<WeakReference<View>> named = new ArrayList<>();
         WeakReference<View> content;
-        WeakReference<View> scroll;
+        // 铺底缓存按格分开：0.2.222 起不清缓存后，切格会拿
+        // 上一格的滚动层当本格铺底（日志格2首帧记的是格1
+        // 的 RecyclerView），本格真滚动层没人认、底带露着。
+        // 按格记，切回已铺页照样复用，切走不串格。
+        final Map<Integer, WeakReference<View>> scrollByTab =
+                new HashMap<>();
+        String searchDiag = "";
         int scrollGap = -999;
         String note = "";
         Choreographer.FrameCallback frameGuard;
@@ -75,7 +82,9 @@ public final class DewuBaseColor {
     private static final Map<View, State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View, State>());
     // 铺底原值：[下边距, 下内边距, clipChildren, clipToPadding,
-    // lp.height, 已伸量, 原顶边, 目标高度, 高度模式]，拆除还原。
+    // lp.height, 已伸量, 原顶边, 目标高度, 高度模式,
+    // clipToOutline, clipBounds左/上/右/下]，拆除还原。
+    // clipBounds 下边为 Integer.MIN_VALUE 表示原值为空。
     private static final Map<View, int[]> SAVED =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
     // 具名层原 alpha，拆除还原；登记表同时是 setAlpha 钩子判据。
@@ -223,6 +232,10 @@ public final class DewuBaseColor {
                     .append(" 背景=")
                     .append(v.getBackground() == null ? "无" : "还在");
         }
+        // 父链/窗口真话进判定：旧路只把真话拼进日志、干净
+        // 判据不看它，父链还有层在画也报「底色复查」干净。
+        String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
+        boolean ancestorClean = truth.endsWith("还在画的层=无");
         String detail = "格=" + selected + (early ? " 首帧" : "")
                 + " 具名层=[" + named + "]"
                 + " 原生栏背景="
@@ -234,12 +247,11 @@ public final class DewuBaseColor {
                 + " 同格跳过复查=" + st.skipped
                 + " 守卫纠正=" + st.guardCorrections + "次"
                 + " alpha写回拦=" + alphaBlockedCount + "次"
-                + (early ? ""
-                        : UnifiedDock.ancestorWindowTruthExternal(bar));
+                + (early ? " " + truthTail(truth) : truth);
         boolean clean = namedClean
                 && bar.getBackground() == null
                 && bar.getAlpha() <= 0.01f && nav == 0
-                && Math.abs(st.scrollGap) <= 2;
+                && Math.abs(st.scrollGap) <= 2 && ancestorClean;
         if (clean) {
             Glass.log("得物:底色复查 " + detail);
         } else {
@@ -249,10 +261,19 @@ public final class DewuBaseColor {
                     : st.scrollGap > 2 ? "滚动层底仍差" + st.scrollGap
                             + "px没到屏底"
                     : bar.getAlpha() > 0.01f ? "原生栏alpha没压住"
-                    : nav != 0 ? "导航栏未透明" : "原生栏背景还在";
+                    : nav != 0 ? "导航栏未透明"
+                    : !ancestorClean ? "父链/窗口还有层在画"
+                    : "原生栏背景还在";
             Glass.warn("得物:底色复查没去净 原因=" + why + " "
                     + detail);
         }
+    }
+
+    /** 父链真话尾巴（窗口背景/内容底/露出/还在画的层），
+     *  首帧日志只带尾巴不刷整条父链。 */
+    private static String truthTail(String truth) {
+        int i = truth.indexOf("窗口背景=");
+        return i < 0 ? truth : truth.substring(i);
     }
 
     /**
@@ -449,7 +470,7 @@ public final class DewuBaseColor {
     }
 
     private static View findScroll(View bar, ViewGroup decor,
-                                   View content) {
+                                   View content, State st) {
         int decorW = decor.getWidth();
         int decorH = decor.getHeight();
         if (decorW <= 0 || decorH <= 0) return null;
@@ -462,29 +483,48 @@ public final class DewuBaseColor {
         View best = null;
         int bestDepth = Integer.MAX_VALUE;
         int bestDist = Integer.MAX_VALUE;
+        // 认不到时记最大竖向滚动候选卡在哪条判据，下一轮
+        // 日志直接判，不再只报「没认到滚动层」靠猜。
+        View cand = null;
+        String candWhy = "";
+        long candArea = 0;
+        int visited = 0;
         ArrayDeque<View> queue = new ArrayDeque<>();
         ArrayDeque<Integer> depths = new ArrayDeque<>();
         queue.add(content);
         depths.add(0);
-        int budget = 2000;
+        int budget = 6000;
         while (!queue.isEmpty() && budget-- > 0) {
             View v = queue.poll();
             int depth = depths.poll();
-            if (v == null || depth > 12) continue;
+            visited++;
+            if (v == null || depth > 20) continue;
             if (v != content
                     && v.getVisibility() != View.VISIBLE) continue;
-            if (v != content && v.isShown()
-                    && v.getWidth() >= decorW * 0.85f
-                    && v.getHeight() >= decorH * 0.4f
-                    && isVerticalScroll(v)) {
+            if (v != content && v.isShown() && isVerticalScroll(v)) {
                 int[] loc = new int[2];
                 v.getLocationInWindow(loc);
                 int x = loc[0] - dloc[0];
                 int bottom = loc[1] - dloc[1] + v.getHeight();
+                String why = v.getWidth() < decorW * 0.85f
+                        ? "宽" + v.getWidth() + "不到屏宽85%"
+                        : v.getHeight() < decorH * 0.4f
+                        ? "高" + v.getHeight() + "不到屏高40%"
+                        : x <= -decorW * 0.35f || x >= decorW * 0.35f
+                        ? "横向偏" + x + "px像邻页"
+                        : bottom < barTop - bh
+                        ? "底边" + bottom + "离栏顶太远"
+                        : bottom > decorH + 2
+                        ? "底边" + bottom + "超屏底"
+                        : "";
+                long area = (long) v.getWidth() * v.getHeight();
+                if (!why.isEmpty() && area > candArea) {
+                    cand = v;
+                    candWhy = why;
+                    candArea = area;
+                }
                 int dist = Math.abs(bottom - barTop);
-                if (x > -decorW * 0.35f && x < decorW * 0.35f
-                        && bottom >= barTop - bh
-                        && bottom <= decorH + 2
+                if (why.isEmpty()
                         && (dist < bestDist
                                 || (dist == bestDist
                                         && depth < bestDepth))) {
@@ -501,6 +541,17 @@ public final class DewuBaseColor {
                 }
             }
         }
+        if (best == null) {
+            st.searchDiag = "认层扫" + visited + "节点"
+                    + (budget <= 0 ? "预算用完" : "")
+                    + (cand == null ? " 无竖向滚动候选"
+                            : " 最大候选=" + simple(cand)
+                                    + (idName(cand) == null ? ""
+                                            : "#" + idName(cand))
+                                    + " " + cand.getWidth() + "x"
+                                    + cand.getHeight()
+                                    + " 卡在" + candWhy);
+        }
         return best;
     }
 
@@ -513,7 +564,9 @@ public final class DewuBaseColor {
             st.note = "铺底=没认到#content外框";
             return;
         }
-        View scroll = st.scroll == null ? null : st.scroll.get();
+        WeakReference<View> cachedRef =
+                st.scrollByTab.get(st.selected);
+        View scroll = cachedRef == null ? null : cachedRef.get();
         if (scroll != null) {
             int[] sloc = new int[2];
             scroll.getLocationInWindow(sloc);
@@ -527,14 +580,18 @@ public final class DewuBaseColor {
             }
         }
         if (scroll == null && maySearch) {
-            scroll = findScroll(bar, decor, content);
-            st.scroll = scroll == null ? null
-                    : new WeakReference<>(scroll);
+            scroll = findScroll(bar, decor, content, st);
+            if (scroll == null) {
+                st.scrollByTab.remove(st.selected);
+            } else {
+                st.scrollByTab.put(st.selected,
+                        new WeakReference<>(scroll));
+            }
             st.shortFrames = 0;
         }
         if (scroll == null) {
             st.scrollGap = -999;
-            st.note = "铺底=没认到滚动层";
+            st.note = "铺底=没认到滚动层 " + st.searchDiag;
             return;
         }
         int[] dloc = new int[2];
@@ -614,18 +671,47 @@ public final class DewuBaseColor {
                 && ((ViewGroup) scroll).getClipToPadding()) {
             ((ViewGroup) scroll).setClipToPadding(false);
         }
+        // 祖先只开 clipChildren/clipToPadding 放不出被
+        // clipBounds/clipToOutline 裁在内容容器底的延伸段
+        // （淘宝同日实证同坑）：底边没到屏底的祖先，clip
+        // 底边延到屏底、顶边钉原值，顶部照原生裁。
+        int clipOpened = 0;
         Object p = scroll.getParent();
         while (p instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) p;
             int[] gloc = new int[2];
             g.getLocationInWindow(gloc);
-            int gBottom = gloc[1] - dloc[1] + g.getHeight();
-            if (gBottom < decor.getHeight() - 2
-                    && (g.getClipChildren()
-                            || g.getClipToPadding())) {
-                saveOrig(g);
-                if (g.getClipChildren()) g.setClipChildren(false);
-                if (g.getClipToPadding()) g.setClipToPadding(false);
+            int gTop = gloc[1] - dloc[1];
+            int gBottom = gTop + g.getHeight();
+            if (gBottom < decor.getHeight() - 2) {
+                int[] go = saveOrig(g);
+                boolean opened = false;
+                if (g.getClipChildren()) {
+                    g.setClipChildren(false);
+                    opened = true;
+                }
+                if (g.getClipToPadding()) {
+                    g.setClipToPadding(false);
+                    opened = true;
+                }
+                if (g.getClipToOutline()) {
+                    g.setClipToOutline(false);
+                    opened = true;
+                }
+                android.graphics.Rect cb = g.getClipBounds();
+                int wantBottom = decor.getHeight() - gTop;
+                if (cb != null && cb.bottom < wantBottom) {
+                    if (go[13] == Integer.MIN_VALUE) {
+                        go[10] = cb.left;
+                        go[11] = cb.top;
+                        go[12] = cb.right;
+                        go[13] = cb.bottom;
+                    }
+                    g.setClipBounds(new android.graphics.Rect(
+                            cb.left, cb.top, cb.right, wantBottom));
+                    opened = true;
+                }
+                if (opened) clipOpened++;
             }
             if (g == bar.getParent()) break;
             p = g.getParent();
@@ -635,7 +721,10 @@ public final class DewuBaseColor {
                         ? "" : "#" + idName(scroll))
                 + " 底边" + bottom + "/" + decor.getHeight()
                 + " 伸" + target + "px 下内边距="
-                + scroll.getPaddingBottom() + "px";
+                + scroll.getPaddingBottom() + "px"
+                + " 祖先开clip=" + clipOpened + "层"
+                + " 滚动层背景="
+                + (scroll.getBackground() == null ? "无" : "有");
     }
 
     private static int[] saveOrig(View v) {
@@ -649,7 +738,10 @@ public final class DewuBaseColor {
                         && ((ViewGroup) v).getClipChildren() ? 1 : 0,
                 v instanceof ViewGroup
                         && ((ViewGroup) v).getClipToPadding() ? 1 : 0,
-                Integer.MIN_VALUE, 0, Integer.MIN_VALUE, 0, 0};
+                Integer.MIN_VALUE, 0, Integer.MIN_VALUE, 0, 0,
+                v instanceof ViewGroup
+                        && ((ViewGroup) v).getClipToOutline() ? 1 : 0,
+                0, 0, 0, Integer.MIN_VALUE};
         SAVED.put(v, o);
         return o;
     }
@@ -678,6 +770,13 @@ public final class DewuBaseColor {
                 if (v instanceof ViewGroup) {
                     ((ViewGroup) v).setClipChildren(o[2] != 0);
                     ((ViewGroup) v).setClipToPadding(o[3] != 0);
+                    if (o.length > 13) {
+                        ((ViewGroup) v).setClipToOutline(o[9] != 0);
+                        if (o[13] != Integer.MIN_VALUE) {
+                            v.setClipBounds(new android.graphics.Rect(
+                                    o[10], o[11], o[12], o[13]));
+                        }
+                    }
                 }
             } catch (Throwable ignored) {}
         }

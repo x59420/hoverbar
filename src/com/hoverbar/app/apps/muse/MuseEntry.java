@@ -18,15 +18,18 @@ import com.hoverbar.app.Hooks;
  */
 public final class MuseEntry {
 
-    private static volatile boolean done = false;
+    private static volatile boolean resumeHooked = false;
     private static volatile long lastInstallRetryMs = 0L;
+    private static volatile boolean retryChainRunning = false;
 
     private MuseEntry() {}
 
     public static void install(String pkg, ClassLoader cl) {
         if (!MuseAssets.PKG.equals(pkg)) return;
-        if (done) return;
-        done = true;
+        // 不整入口锁死（2027-01-02 0.2.223 还是没生效）：旧路
+        // done=true 后分发再进来直接早退，钩子没挂上也救不回。
+        // 现在钩子没齐就每次分发都重试装，resume 钩子只挂一次。
+        if (resumeHooked && MuseBarHook.installed()) return;
         // 入口心跳走关键行通道（2026-12-27 0.2.193 整份日志 Muse
         // 零行）：旧入口行是 Glass.log，装载期详细开关还没同步
         // （verbose=false）、按家名单也可能不含 Muse，这一行必被
@@ -45,15 +48,18 @@ public final class MuseEntry {
         try {
             int n = MuseBarHook.install(cl);
             Glass.keyOnce("muse-hooks", "Muse:底栏钩子安装结果 挂上=" + n
-                    + "/3（整条栏/单格/背景） installed="
+                    + "/4（整条栏/单格/背景/侧栏偏移） installed="
                     + MuseBarHook.installed());
         } catch (Throwable t) {
             Glass.warn("Muse:底栏钩子安装失败 " + t);
         }
-        try {
-            hookResume();
-        } catch (Throwable t) {
-            Glass.warnOnce("muse-resume-hook", "Muse:onResume 钩子挂不上 " + t);
+        if (!resumeHooked) {
+            try {
+                hookResume();
+                resumeHooked = true;
+            } catch (Throwable t) {
+                Glass.warnOnce("muse-resume-hook", "Muse:onResume 钩子挂不上 " + t);
+            }
         }
     }
 
@@ -100,7 +106,14 @@ public final class MuseEntry {
             // 首个 resume 关键行：同步开关之后实测总开关/按家名单/
             // 详细开关，零行问题下一轮能分清卡在哪一层过滤。
             java.util.Set<String> apps = DockPrefs.logApps(a);
+            String hostVer = "?";
+            try {
+                hostVer = a.getPackageManager()
+                        .getPackageInfo(a.getPackageName(), 0).versionName;
+            } catch (Throwable ignored) {
+            }
             Glass.keyOnce("muse-resume", "Muse:首个Activity resume " + name
+                    + " 宿主版本=" + hostVer
                     + " 进程=" + Hooks.processName()
                     + " 钩子=" + (MuseBarHook.installed() ? "已挂" : "未挂")
                     + " 记录日志总开关=" + (DockPrefs.logEnabled(a)
@@ -110,22 +123,14 @@ public final class MuseEntry {
                             ? "不限" : apps.isEmpty()
                                     ? "全不选(I级流水被过滤)" : apps.contains(MuseAssets.PKG)
                                     ? "含Muse" : "不含Muse(I级流水被过滤)"));
-            // 钩子没挂上先重试再铺 Dock（2027-01-01 山口真机
-            // 0.2.222 Muse 没生效）：装载期探不到锚点类不锁死，
-            // resume 时宿主 dex 已就绪、Activity 类加载器是对的
-            // 那份，有界重试（最多 30 次、间隔至少 3 秒），成功
-            // 当场铺 Dock；一直失败明说次数，不许静默没生效。
+            // 钩子没挂上先重试再铺 Dock（2027-01-01/02 山口真机
+            // 0.2.222/0.2.223 Muse 没生效）：装载期探不到锚点/
+            // 签名变了不锁死，resume 后每 3 秒有界重试（最多
+            // 30 次），不等用户切后台再回来；锚点重认在后台扫
+            // dex，扫到新类后重试当场用新锚点。成功当场铺 Dock；
+            // 一直失败明说次数和宿主版本，不许静默没生效。
             if (!MuseBarHook.installed()) {
-                long now = android.os.SystemClock.uptimeMillis();
-                if (MuseBarHook.installAttempts() < 30
-                        && now - lastInstallRetryMs >= 3000L) {
-                    lastInstallRetryMs = now;
-                    int n = MuseBarHook.install(a.getClassLoader());
-                    Glass.keyOnce("muse-hooks-retry",
-                            "Muse:底栏钩子 resume重试结果 挂上=" + n
-                                    + "/4 第" + MuseBarHook.installAttempts()
-                                    + "次 installed=" + MuseBarHook.installed());
-                }
+                scheduleInstallRetry(a);
             }
             if (MuseBarHook.installed()) {
                 MuseDockController.attach(a);
@@ -139,6 +144,49 @@ public final class MuseEntry {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void scheduleInstallRetry(final Activity a) {
+        if (retryChainRunning) return;
+        retryChainRunning = true;
+        final android.os.Handler h =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        h.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (MuseBarHook.installed()) {
+                        retryChainRunning = false;
+                        MuseDockController.attach(a);
+                        return;
+                    }
+                    if (MuseBarHook.installAttempts() >= 30) {
+                        retryChainRunning = false;
+                        Glass.warn("Muse:底栏钩子重试30次仍没挂上"
+                                + "（锚点重认也没救回，把日志发回，"
+                                + "按宿主新版结构重新对锚点）");
+                        return;
+                    }
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (now - lastInstallRetryMs >= 3000L) {
+                        lastInstallRetryMs = now;
+                        int n = MuseBarHook.install(a.getClassLoader());
+                        Glass.warn("Muse:底栏钩子重试结果 挂上=" + n
+                                + "/4 第" + MuseBarHook.installAttempts()
+                                + "次 installed="
+                                + MuseBarHook.installed());
+                    }
+                    if (MuseBarHook.installed()) {
+                        retryChainRunning = false;
+                        MuseDockController.attach(a);
+                        return;
+                    }
+                    h.postDelayed(this, 3000L);
+                } catch (Throwable t) {
+                    retryChainRunning = false;
+                    Glass.warn("Muse:底栏钩子重试异常 " + t);
+                }
+            }
+        }, 3000L);
     }
 
     /** 热重载后重新挂回 Dock。 */

@@ -42,7 +42,18 @@ public final class TaobaoBaseColor {
         int guardFrames; int guardCorrections;
         // 内容容器延伸记账：原高度/原下边距，拆除/进视频还原。
         final Map<View,int[]> extendSaved=new WeakHashMap<View,int[]>();
-        int paveGap; }
+        int paveGap;
+        // 抬高记账：点名控件原 translationY/上次写值，
+        // 切格/拆除还原，幂等按原生底重算不叠加。
+        final Map<View,RaiseRec> raiseSaved=
+                new WeakHashMap<View,RaiseRec>();
+        final java.util.Set<String> raiseMissLogged=
+                new java.util.HashSet<String>();
+        int raiseScanTick; View contentCache;
+        Boolean fgWasEffective; }
+    private static final class RaiseRec {
+        int cell; String kind; float origTy; float lastTy;
+        int lastDiff=Integer.MIN_VALUE; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -52,12 +63,30 @@ public final class TaobaoBaseColor {
         if (st == null) { st = new State(); STATES.put(bar, st); }
         st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear(); st.names.setLength(0);
         st.selected = selected; st.decor = decor;
+        st.raiseMissLogged.clear(); st.raiseScanTick = 0;
+        // 切格还原别格抬高（原值记账）：回那格时守卫
+        // preDraw 当帧按记账重抬，首帧就在 Dock 上方，
+        // 不先跳底部再抬高。
+        for (Map.Entry<View,RaiseRec> e
+                : st.raiseSaved.entrySet()) {
+            if (e.getValue().cell != selected) {
+                restoreRaise(e.getKey(), e.getValue());
+            }
+        }
         installGuard(bar, decor, st);
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
         State st = STATES.remove(bar);
-        if (st != null) { st.generation++; removeGuard(st); restorePave(st); }
+        if (st != null) {
+            st.generation++; removeGuard(st);
+            for (Map.Entry<View,RaiseRec> e
+                    : st.raiseSaved.entrySet()) {
+                restoreRaise(e.getKey(), e.getValue());
+            }
+            st.raiseSaved.clear();
+            restorePave(st);
+        }
     }
     // 铺底记账还原：边距/内边距/clip 原值，拆除和进视频格时还回去。
     private static void restorePave(State st) {
@@ -249,6 +278,12 @@ public final class TaobaoBaseColor {
         }
         if (mainShown) {
             st.guardFrames++;
+            // 抬高在 preDraw 绘制前纠正：点名控件出现当帧
+            // 就在 Dock 上方固定位，不先低后跳。
+            if (!fromFrame) {
+                try { raiseTick(bar, decor, st); }
+                catch (Throwable ignored) {}
+            }
             // 底色层写回不只导航栏色：命名层/祖先/兄弟色带
             // 被宿主按页写回后，旧路只每 180 帧全量 apply
             // 补压，中间最长 3 秒色带停在 Dock 后面就是
@@ -270,6 +305,20 @@ public final class TaobaoBaseColor {
                         st.homeCell = TaobaoIcons.findHomeCell(bar);
                     }
                     if (st.homeCell != null) {
+                        boolean eff = TaobaoIcons
+                                .homeForegroundEffective(
+                                        st.homeCell);
+                        if (st.fgWasEffective != null
+                                && st.fgWasEffective != eff) {
+                            Glass.log("淘宝:首页图标变回判定 前景生效"
+                                    + st.fgWasEffective + "->" + eff
+                                    + (eff ? " 变后图上"
+                                            : " 变回落定图")
+                                    + " " + TaobaoIcons
+                                            .homeForegroundDescribe(
+                                                    st.homeCell));
+                        }
+                        st.fgWasEffective = eff;
                         String sig = TaobaoIcons
                                 .homeForegroundSignature(st.homeCell);
                         if (st.lastFgSig == null) {
@@ -284,7 +333,15 @@ public final class TaobaoBaseColor {
                     }
                 } catch (Throwable ignored) {}
             }
-            if (st.guardFrames % 30 == 0) {
+            // 消息格上滑底色滑出来（山口 2027-01-02）+
+            // 视频首进底色在：这两格宿主滑动/异步建页时
+            // 按页写回底色层，30 帧补压中间色带停在
+            // Dock 后面滑动中看得见。消息/视频格加密到
+            // 每 6 帧补压命名层/祖先/兄弟+延伸链差值
+            // （差值才写），其它格照旧 30 帧不抢列表。
+            int pressEvery = (st.selected == 2
+                    || st.selected == 1) ? 6 : 30;
+            if (st.guardFrames % pressEvery == 0) {
                 try {
                     if (bar instanceof ViewGroup) {
                         namedLayers(bar, (ViewGroup) bar, st, 0);
@@ -299,10 +356,12 @@ public final class TaobaoBaseColor {
                     }
                     // 宿主切频道/滚动可能把 tbTabFragment 下
                     // 边距写回，内容容器又停栏上沿露底条；
-                    // 每 30 帧只读比对延伸链差值才写，不扫
-                    // 滚动层，列表不卡。视频格不延。
-                    if (st.selected != 1) {
-                        extendContentChain(bar, decor, st);
+                    // 只读比对延伸链差值才写，不扫滚动层，
+                    // 列表不卡。视频格也延（视频铺满 Dock
+                    // 后面，控件另行抬高，见 raiseTick）。
+                    extendContentChain(bar, decor, st);
+                    if (st.selected == 2 || st.selected == 1) {
+                        pressBottomBands(bar, decor, st);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -324,11 +383,11 @@ public final class TaobaoBaseColor {
             int nav = UnifiedDock.reapplyTransparentNavExternal(bar);
             String truth = UnifiedDock.ancestorWindowTruthExternal(bar);
             int gap = exposedGap(truth);
-            // 视频格（格1）故意不铺底保控件原生位：露出底条不
-            // 算没去净。旧判定不分格，视频格每格假警告。其它
-            // 判据（栏背景会画/导航栏/父链还有层在画）视频格
-            // 照判，不拿故意不铺掩盖真底色。
-            boolean videoCell = selected == 1;
+            // 视频格（格1）现在也延容器铺底（山口
+            // 2027-01-02 首进视频底色在、滑下一个才没）：
+            // 露出底条照判，不再拿故意不铺豁免，量不到/
+            // 还露多少如实报，控件抬高另有抬高行。
+            boolean videoCell = false;
             boolean barDrawn = bar.getAlpha() > 0.01f && !bgTransparent(bar);
             boolean navClear = (nav >>> 24) == 0;
             boolean drawnRemains = drawnRemains(truth, videoCell);
@@ -354,8 +413,8 @@ public final class TaobaoBaseColor {
                     + (st.note.isEmpty() ? "" : " " + st.note)
                     + (st.errNote.isEmpty() ? "" : " " + st.errNote)
                     + " 露出底条=" + (gap >= 0 ? gap + "px" : "量不到")
-                    + (videoCell ? " 判定=视频格故意不铺底，露出不算没去净"
-                            : "")
+                    + (selected == 1
+                            ? " 判定=视频格延容器铺底照判" : "")
                     + " " + truth;
             if (reasons.length() == 0) {
                 Glass.log("淘宝:底色复查 " + detail);
@@ -525,9 +584,18 @@ public final class TaobaoBaseColor {
      * 返回本轮真改层数。代价：内容容器内底锚悬浮控件
      * 会随容器下移露出量，真机看悬浮钮/结算栏位置。
      */
+    private static View findContentCached(View bar, State st) {
+        if (st.contentCache != null
+                && st.contentCache.isAttachedToWindow()) {
+            return st.contentCache;
+        }
+        st.contentCache = findContent(bar);
+        return st.contentCache;
+    }
+
     private static int extendContentChain(View bar, ViewGroup decor,
                                           State st) {
-        View content = findContent(bar);
+        View content = findContentCached(bar, st);
         if (content == null || decor == null) return 0;
         int changed = 0;
         View cur = content;
@@ -586,10 +654,24 @@ public final class TaobaoBaseColor {
     private static void paveContent(View bar, ViewGroup decor,
                                     int selected, State st) {
         if (selected == 1) {
-            if (!st.paveSaved.isEmpty() || !st.extendSaved.isEmpty()) {
-                restorePave(st);
-            }
-            st.note = "铺底=视频格不铺保控件原生位";
+            // 首进视频底色在、滑下一个才没（山口
+            // 2027-01-02）：旧路进视频还原延伸，内容
+            // 容器停原生栏上沿，Dock 后露出条是页面底
+            // 色；滑下一个宿主自己全屏才没。改视频格
+            // 同其它格延内容容器链到屏底，视频铺满
+            // Dock 后面；不给滚动层补内边距（视频无
+            // 末项），底锚控件随容器下沉的量由
+            // raiseTick 抬到 Dock 上方 4dp。拆除还原
+            // 记账照旧。
+            int extended = extendContentChain(bar, decor, st);
+            View content = findContentCached(bar, st);
+            int clip = content == null ? 0
+                    : openClipBottom(content, decor, st);
+            st.note = "铺底=视频格内容容器延屏底改" + extended
+                    + "层 clip底延屏底改" + clip
+                    + "层 视频铺满Dock后面 控件抬高见抬高行"
+                    + (content == null
+                            ? " 没认到tbTabFragment" : "");
             return;
         }
         View content = findContent(bar);
@@ -770,5 +852,560 @@ public final class TaobaoBaseColor {
             }
         }
         return best;
+    }
+
+    /**
+     * 消息上滑底色滑出来/视频首进底色在（山口
+     * 2027-01-02）：色带可能在内容容器内底（安全区
+     * 占位/页面底带），不在栏祖先/兄弟/命名层里，
+     * 旧路压不到，滑动/首进时露在 Dock 后面。只消息/
+     * 视频格：内容内整宽矮纯色带（宽八成、高 8-90dp、
+     * 底在 Dock 带、无文字、不可点击、非输入框、背景
+     * 真会画）压透明；带文字/可点/图片的控件和评论框
+     * 一律不碰。滚动层子树剪枝不钻列表行。
+     */
+    private static void pressBottomBands(View bar,
+            ViewGroup decor, State st) {
+        View content = findContentCached(bar, st);
+        if (content == null) return;
+        int target = raiseTargetBottom(decor);
+        java.util.List<View> all = new java.util.ArrayList<View>();
+        collectAll(content, true, 0, new int[]{6000}, all);
+        for (View v : all) {
+            if (v == content || v == bar) continue;
+            if (v.getWidth() < decor.getWidth() * 0.8f) continue;
+            if (v.getHeight() < dpOf(decor, 8f)
+                    || v.getHeight() > dpOf(decor, 90f)) continue;
+            if (!inBottomZone(v, decor, target)) continue;
+            if (v.isClickable()
+                    || v instanceof android.widget.EditText) {
+                continue;
+            }
+            if (v.getBackground() == null
+                    || bgTransparent(v)) continue;
+            if (subtreeHasAnyText(v, 0, new int[]{300})) {
+                continue;
+            }
+            if (subtreeHasSurface(v, 0, new int[]{300})) {
+                continue;
+            }
+            boolean wasSeen = st.seen.contains(v);
+            if (press(bar, v, st) && !wasSeen) {
+                String id = idName(v);
+                Glass.log("淘宝:底色带压透明 格=" + st.selected
+                        + " 层=" + simple(v)
+                        + (id == null ? "" : "#" + id)
+                        + " " + v.getWidth() + "x"
+                        + v.getHeight() + " 底="
+                        + layoutBottom(v) + " 目标底=" + target);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 点名控件抬高（山口 2027-01-02 八处之四处抬高）：
+    // 首页粉色优惠券条、购物车结算栏、我的淘宝右下向上
+    // 箭头、视频控件。只抬点名控件，认准原生控件本身：
+    // 优惠券条/结算栏按文案（立即领取+待领取/券、结算+
+    // 合计/全选）认整宽底条，箭头按描述（回到顶部）认、
+    // 描述没有才认右下小方钮结构，视频控件认底锚控件组/
+    // 右侧操作栏且不含视频面/滚动层。官方包 10.70.30
+    // 资源名被剥（arsc 无可用 id 名）、优惠券文案不在包
+    // 内是服务端下发，所以按文案/描述认不按 id 猜。
+    // 目标底固定 Dock 上方 4dp（导航区+76dp 同共用几何：
+    // Dock 高 64+离底 8+间隔 4），preDraw 绘制前纠正，
+    // 出现当帧就在抬高位，不先跳底部再抬。原
+    // translationY 记账，幂等按原生底重算不叠加，切格/
+    // 拆除还原。认不到记日志不报已抬。
+    private static int dpOf(View v, float dp) {
+        return Math.round(dp * v.getResources()
+                .getDisplayMetrics().density);
+    }
+
+    private static int navInsetOf(View decor) {
+        try {
+            android.view.WindowInsets wi =
+                    decor.getRootWindowInsets();
+            if (wi == null) return 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return wi.getInsets(android.view.WindowInsets
+                        .Type.navigationBars()).bottom;
+            }
+            return wi.getSystemWindowInsetBottom();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static int raiseTargetBottom(ViewGroup decor) {
+        int[] dloc = new int[2];
+        decor.getLocationInWindow(dloc);
+        int decorBottom = dloc[1] + decor.getHeight();
+        int base = decorBottom - navInsetOf(decor);
+        try {
+            android.graphics.Rect visible =
+                    new android.graphics.Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            if (visible.bottom > 0 && visible.bottom < base) {
+                base = visible.bottom;
+            }
+        } catch (Throwable ignored) {}
+        if (base <= 0) base = decorBottom;
+        return base - dpOf(decor, 76f);
+    }
+
+    /** 布局底（扣自身 translationY，宿主动画量不算原生位）。 */
+    private static int layoutBottom(View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return loc[1] + v.getHeight()
+                - Math.round(v.getTranslationY());
+    }
+
+    private static int layoutTop(View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return loc[1] - Math.round(v.getTranslationY());
+    }
+
+    private static int layoutRight(View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return loc[0] + v.getWidth()
+                - Math.round(v.getTranslationX());
+    }
+
+    private static String textOf(View v) {
+        StringBuilder sb = new StringBuilder();
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null) sb.append(t);
+        }
+        CharSequence d = v.getContentDescription();
+        if (d != null) sb.append(' ').append(d);
+        return sb.toString();
+    }
+
+    private static boolean isScrollClass(View v) {
+        String cn = v.getClass().getName();
+        return cn.contains("RecyclerView")
+                || cn.contains("ListView")
+                || cn.contains("GridView")
+                || cn.contains("WebView")
+                || cn.contains("NestedScrollView")
+                || cn.endsWith(".ScrollView")
+                || cn.contains("HorizontalScrollView");
+    }
+
+    private static void collectAll(View v, boolean pruneScroll,
+                                   int depth, int[] budget,
+                                   java.util.List<View> out) {
+        if (v == null || depth > 16 || budget[0]-- <= 0) return;
+        if (v.getVisibility() == View.GONE) return;
+        out.add(v);
+        if (pruneScroll && depth > 0 && isScrollClass(v)) return;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectAll(g.getChildAt(i), pruneScroll,
+                        depth + 1, budget, out);
+            }
+        }
+    }
+
+    private static boolean subtreeTextContains(View v,
+            String[] needles, int depth, int[] budget) {
+        if (v == null || depth > 8 || budget[0]-- <= 0) {
+            return false;
+        }
+        String t = textOf(v);
+        for (String n : needles) {
+            if (t.contains(n)) return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (subtreeTextContains(g.getChildAt(i), needles,
+                        depth + 1, budget)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean subtreeHasAnyText(View v, int depth,
+                                             int[] budget) {
+        if (v == null || depth > 6 || budget[0]-- <= 0) {
+            return false;
+        }
+        if (textOf(v).trim().length() > 0) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (subtreeHasAnyText(g.getChildAt(i),
+                        depth + 1, budget)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean subtreeHasSurface(View v, int depth,
+                                             int[] budget) {
+        if (v == null || depth > 6 || budget[0]-- <= 0) {
+            return false;
+        }
+        String cn = v.getClass().getName();
+        if (cn.contains("SurfaceView")
+                || cn.contains("TextureView")
+                || cn.contains("WebView")
+                || cn.contains("ViewPager")
+                || cn.contains("RecyclerView")
+                || cn.contains("ListView")) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (subtreeHasSurface(g.getChildAt(i),
+                        depth + 1, budget)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean subtreeHasControlLeaf(View v,
+            int depth, int[] budget) {
+        if (v == null || depth > 6 || budget[0]-- <= 0) {
+            return false;
+        }
+        if (v.isClickable() || textOf(v).trim().length() > 0
+                || v instanceof android.widget.ImageView) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (subtreeHasControlLeaf(g.getChildAt(i),
+                        depth + 1, budget)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean inBottomZone(View v, ViewGroup decor,
+                                        int target) {
+        return inBottomZone(v, decor, target, 0.45f);
+    }
+
+    private static boolean inBottomZone(View v, ViewGroup decor,
+                                        int target,
+                                        float minTopFrac) {
+        int[] dloc = new int[2];
+        decor.getLocationInWindow(dloc);
+        int decorBottom = dloc[1] + decor.getHeight();
+        int bottom = layoutBottom(v);
+        return bottom >= target - dpOf(decor, 8f)
+                && bottom <= decorBottom + dpOf(decor, 100f)
+                && layoutTop(v) > dloc[1]
+                        + decor.getHeight() * minTopFrac;
+    }
+
+    /** 从文案层往上认整宽底条（最小满足层，不认整页容器）。 */
+    private static View climbStrip(View match, View content,
+            ViewGroup decor, int target, float minHdp,
+            float maxHdp, String[] companions) {
+        View cur = match;
+        for (int i = 0; i < 7 && cur != null && cur != content;
+                i++) {
+            Object po = cur.getParent();
+            if (!(po instanceof View)) break;
+            cur = (View) po;
+            if (cur == content) break;
+            if (cur.getWidth() < decor.getWidth() * 0.72f) {
+                continue;
+            }
+            int h = cur.getHeight();
+            if (h < dpOf(decor, minHdp)
+                    || h > dpOf(decor, maxHdp)) continue;
+            if (!inBottomZone(cur, decor, target)) continue;
+            if (companions != null && !subtreeTextContains(cur,
+                    companions, 0, new int[]{800})) continue;
+            return cur;
+        }
+        return null;
+    }
+
+    private static void restoreRaise(View v, RaiseRec rec) {
+        try {
+            if (Math.abs(v.getTranslationY() - rec.lastTy) <= 1f
+                    && Math.abs(v.getTranslationY()
+                            - rec.origTy) > 1f) {
+                v.setTranslationY(rec.origTy);
+            }
+            rec.lastTy = rec.origTy;
+            rec.lastDiff = Integer.MIN_VALUE;
+        } catch (Throwable ignored) {}
+    }
+
+    private static void applyRaise(View v, int cell, String kind,
+            ViewGroup decor, int target, State st) {
+        if (v == null || !v.isAttachedToWindow()
+                || v.getVisibility() != View.VISIBLE
+                || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            return;
+        }
+        RaiseRec rec = st.raiseSaved.get(v);
+        boolean first = rec == null;
+        if (first) {
+            rec = new RaiseRec();
+            rec.cell = cell;
+            rec.kind = kind;
+            // 首见 translationY 为正多半是入场下滑动画中，
+            // 静止原值按 0 记；为负是宿主自己已抬，照记。
+            rec.origTy = Math.min(0f, v.getTranslationY());
+            rec.lastTy = v.getTranslationY();
+            st.raiseSaved.put(v, rec);
+        }
+        rec.cell = cell;
+        rec.kind = kind;
+        int nativeBottom = layoutBottom(v)
+                + Math.round(rec.origTy);
+        int diff = nativeBottom - target;
+        float wantTy = rec.origTy - Math.max(0, diff);
+        boolean changed = Math.abs(v.getTranslationY()
+                - wantTy) > 1f;
+        if (changed) v.setTranslationY(wantTy);
+        rec.lastTy = wantTy;
+        if (first || Math.abs(diff - rec.lastDiff) > 2) {
+            rec.lastDiff = diff;
+            String id = idName(v);
+            Glass.log("淘宝:抬高" + (first ? "认到" : "重算")
+                    + " 格=" + cell + " 控件=" + kind
+                    + " 层=" + simple(v)
+                    + (id == null ? "" : "#" + id)
+                    + " " + v.getWidth() + "x" + v.getHeight()
+                    + " 原生底=" + nativeBottom
+                    + " 目标底(Dock上方4dp)=" + target
+                    + " translationY=" + rec.origTy + "->"
+                    + wantTy
+                    + (diff <= 2 ? " 已在Dock上方不抬" : " 已抬高")
+                    + " 可点击=" + v.isClickable());
+        }
+    }
+
+    private static boolean hasRecorded(State st, int cell) {
+        for (RaiseRec rec : st.raiseSaved.values()) {
+            if (rec.cell == cell) return true;
+        }
+        return false;
+    }
+
+    private static void raiseMiss(State st, int cell, String kind,
+                                  View content, int target) {
+        String key = cell + kind;
+        if (!st.raiseMissLogged.add(key)) return;
+        Glass.log("淘宝:抬高没认到 格=" + cell + " 控件=" + kind
+                + " 目标底=" + target + " 内容层="
+                + (content == null ? "没认到tbTabFragment"
+                        : simple(content) + " "
+                                + content.getWidth() + "x"
+                                + content.getHeight())
+                + "（本页可能没有该控件，不报已抬，"
+                + "出现后扫描认到会记抬高认到）");
+    }
+
+    private static void raiseTick(View bar, ViewGroup decor,
+                                  State st) {
+        int cell = st.selected;
+        if (cell != 0 && cell != 1 && cell != 3 && cell != 4) {
+            return;
+        }
+        int target = raiseTargetBottom(decor);
+        // 已记账控件每帧 preDraw 重算：宿主写回
+        // translationY/布局变化当帧纠正，首帧在抬高位。
+        for (Map.Entry<View,RaiseRec> e
+                : new java.util.ArrayList<Map.Entry<View,
+                        RaiseRec>>(st.raiseSaved.entrySet())) {
+            if (e.getValue().cell == cell) {
+                applyRaise(e.getKey(), cell, e.getValue().kind,
+                        decor, target, st);
+            }
+        }
+        st.raiseScanTick++;
+        boolean recorded = hasRecorded(st, cell);
+        int scanEvery = cell == 1 ? 12 : recorded ? 30 : 6;
+        if (st.raiseScanTick % scanEvery != 1) return;
+        View content = findContentCached(bar, st);
+        if (content == null) {
+            raiseMiss(st, cell,
+                    cell == 0 ? "首页优惠券条"
+                            : cell == 3 ? "购物车结算栏"
+                            : cell == 4 ? "我的向上箭头"
+                            : "视频控件",
+                    null, target);
+            return;
+        }
+        java.util.List<View> all = new java.util.ArrayList<View>();
+        collectAll(content, cell != 1, 0, new int[]{8000}, all);
+        if (cell == 0) {
+            View strip = null;
+            for (View v : all) {
+                if (!textOf(v).contains("立即领取")) continue;
+                strip = climbStrip(v, content, decor, target,
+                        20f, 90f,
+                        new String[]{"待领取", "券"});
+                if (strip != null) break;
+            }
+            if (strip != null) {
+                applyRaise(strip, cell, "首页优惠券条",
+                        decor, target, st);
+            } else if (!recorded) {
+                raiseMiss(st, cell, "首页优惠券条", content,
+                        target);
+            }
+        } else if (cell == 3) {
+            View strip = null;
+            for (View v : all) {
+                String t = textOf(v).trim();
+                if (!t.startsWith("结算")) continue;
+                strip = climbStrip(v, content, decor, target,
+                        36f, 110f,
+                        new String[]{"合计", "全选", "¥", "￥"});
+                if (strip != null) break;
+            }
+            if (strip != null) {
+                applyRaise(strip, cell, "购物车结算栏",
+                        decor, target, st);
+            } else if (!recorded) {
+                raiseMiss(st, cell, "购物车结算栏", content,
+                        target);
+            }
+        } else if (cell == 4) {
+            View arrow = null;
+            String kind = "我的向上箭头(描述)";
+            for (View v : all) {
+                String t = textOf(v);
+                if (!t.contains("回到顶部")
+                        && !t.contains("返回顶部")
+                        && !t.contains("回到顶端")) continue;
+                View cur = v;
+                for (int i = 0; i < 4 && cur != null
+                        && cur != content; i++) {
+                    if (cur.getWidth() >= dpOf(decor, 28f)
+                            && cur.getWidth() <= dpOf(decor, 96f)
+                            && cur.getHeight() >= dpOf(decor, 28f)
+                            && cur.getHeight() <= dpOf(decor, 96f)
+                            && inBottomZone(cur, decor, target)) {
+                        arrow = cur;
+                        break;
+                    }
+                    Object po = cur.getParent();
+                    cur = po instanceof View ? (View) po : null;
+                }
+                if (arrow != null) break;
+            }
+            if (arrow == null) {
+                // 描述没有才认结构：右下小方钮、无文字、
+                // 带图、可点击、不在滚动层里（已剪枝）。
+                kind = "我的向上箭头(右下小方钮结构)";
+                int bestBottom = Integer.MIN_VALUE;
+                for (View v : all) {
+                    int w = v.getWidth();
+                    int h = v.getHeight();
+                    if (w < dpOf(decor, 32f)
+                            || w > dpOf(decor, 76f)
+                            || h < dpOf(decor, 32f)
+                            || h > dpOf(decor, 76f)) continue;
+                    float ratio = (float) w / Math.max(1, h);
+                    if (ratio < 0.7f || ratio > 1.4f) continue;
+                    if (!v.isClickable()) continue;
+                    if (layoutRight(v) < decor.getWidth()
+                            - dpOf(decor, 28f)) continue;
+                    if (!inBottomZone(v, decor, target)) {
+                        continue;
+                    }
+                    if (subtreeHasAnyText(v, 0,
+                            new int[]{200})) continue;
+                    if (!subtreeHasControlLeaf(v, 0,
+                            new int[]{200})) continue;
+                    int bottom = layoutBottom(v);
+                    if (bottom > bestBottom) {
+                        bestBottom = bottom;
+                        arrow = v;
+                    }
+                }
+            }
+            if (arrow != null) {
+                applyRaise(arrow, cell, kind, decor, target, st);
+            } else if (!recorded) {
+                raiseMiss(st, cell, "我的向上箭头", content,
+                        target);
+            }
+        } else {
+            // 视频控件组：底锚整宽控件行/文案/进度
+            // （高 2-150dp、宽四成以上）+ 右侧操作栏
+            // （宽 36-100dp、高 120-420dp、右贴边），
+            // 不含视频面/滚动层，嵌套只留最外组。
+            java.util.List<View> cands =
+                    new java.util.ArrayList<View>();
+            for (View v : all) {
+                if (v == content || v.getWidth() <= 0
+                        || v.getHeight() <= 0) continue;
+                boolean bottomRow = v.getWidth()
+                        >= decor.getWidth() * 0.4f
+                        && v.getHeight() <= dpOf(decor, 150f)
+                        && v.getHeight() >= dpOf(decor, 2f)
+                        && inBottomZone(v, decor, target);
+                boolean rightRail = v.getWidth()
+                        >= dpOf(decor, 36f)
+                        && v.getWidth() <= dpOf(decor, 100f)
+                        && v.getHeight() >= dpOf(decor, 120f)
+                        && v.getHeight() <= dpOf(decor, 420f)
+                        && layoutRight(v) >= decor.getWidth()
+                                - dpOf(decor, 24f)
+                        && inBottomZone(v, decor, target, 0.15f);
+                if (!bottomRow && !rightRail) continue;
+                if (subtreeHasSurface(v, 0, new int[]{600})) {
+                    continue;
+                }
+                // 细进度条本身无文字/可点叶子，整宽贴底
+                // 的细条单独认；其余控件组要有控件叶子。
+                boolean thinProgress = bottomRow
+                        && v.getHeight() <= dpOf(decor, 6f)
+                        && v.getWidth() >= decor.getWidth() * 0.8f;
+                if (!thinProgress && !subtreeHasControlLeaf(v, 0,
+                        new int[]{600})) continue;
+                cands.add(v);
+            }
+            java.util.List<View> outer =
+                    new java.util.ArrayList<View>();
+            for (View v : cands) {
+                boolean inner = false;
+                for (View o : cands) {
+                    if (o == v) continue;
+                    View cur = v;
+                    for (int i = 0; i < 10 && cur != null; i++) {
+                        Object po = cur.getParent();
+                        cur = po instanceof View
+                                ? (View) po : null;
+                        if (cur == o) { inner = true; break; }
+                    }
+                    if (inner) break;
+                }
+                if (!inner) outer.add(v);
+            }
+            if (outer.isEmpty()) {
+                if (!recorded) {
+                    raiseMiss(st, cell, "视频控件", content,
+                            target);
+                }
+            } else {
+                int n = 0;
+                for (View v : outer) {
+                    if (n++ >= 8) break;
+                    applyRaise(v, cell, "视频控件", decor,
+                            target, st);
+                }
+            }
+        }
     }
 }

@@ -450,11 +450,13 @@ public final class MuseDockController {
                 anw.invoke(c.haptic, 26);
             } catch (Throwable ignored) {
             }
-            Class<?> bar = Class.forName("X.1Fu", false, act.getClassLoader());
+            Class<?> bar = Class.forName(MuseBarHook.barClassName(),
+                    false, act.getClassLoader());
             Method a07 = null;
             for (Method m : bar.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 6 && pt[1].getName().equals("X.1DA")
+                if (pt.length == 6 && pt[1].getName()
+                        .equals(MuseBarHook.tabEnumClassName())
                         && pt[4] == boolean.class && pt[5] == boolean.class) {
                     a07 = m;
                     break;
@@ -692,6 +694,20 @@ public final class MuseDockController {
         synchronized (ALL) {
             existing = ALL.get(act);
         }
+        // 旧 Holder 的玻璃层若已脱离窗口（宿主重建 decor/旧代
+        // 拆除摘层），不能只推图标假装还在（2027-01-02 0.2.223
+        // 什么都没有）：脱窗就销账走全新挂载。
+        if (existing != null && existing.live) {
+            View ev = existing.layer == null ? null : existing.layer.view();
+            if (ev == null || ev.getParent() == null
+                    || !ev.isAttachedToWindow()) {
+                Glass.warn("Muse:旧Dock层已脱离窗口，销账重新挂载");
+                existing.live = false;
+                synchronized (ALL) { ALL.remove(act); }
+                if (CURRENT == existing) CURRENT = null;
+                existing = null;
+            }
+        }
         if (existing != null && existing.live) {
             // 回前台（onResume 每次都调 attach）：已有 Dock 不重挂，
             // 但把图标重推一遍（原生没文字，只推图标）。推图标/
@@ -703,9 +719,16 @@ public final class MuseDockController {
             // 旧代码这里直接 return 不重压，写回后底色就一直留着。
             applyTransparentNav(act);
             applyPanelOffset(existing, panelOffsetPx);
+            // 回前台把显隐/几何按当前状态重应用：旧路不重应用，
+            // 显隐卡在 GONE 或几何卡在 0 时回来还是什么都没有。
+            if (visKnown) applyVisibility(existing);
+            applyGeometry(act, existing);
             pushTabs(existing);
             return;
         }
+        // 上一轮渲染器失败 giveUp 过不许永久放弃：每次全新挂载
+        // 先恢复压原生，失败再 giveUp 把原生栏还给宿主。
+        SUPPRESS = true;
         try {
             final View decor = act.getWindow() == null ? null : act.getWindow().getDecorView();
             if (!(decor instanceof ViewGroup)) return;

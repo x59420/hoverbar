@@ -341,6 +341,20 @@ public final class UnifiedDock {
         default boolean drawRetainedSampling(Canvas canvas,
                 ViewGroup decor, int selected) { return false; }
         /**
+         * 指定格禁软件重放采样（京东逛 2027-01-02 山口真机
+         * 0.2.223：逛一直闪，和拼多多领券那个情况一样）。
+         * 全家保留层认不到保留节点的子树旧路退 v.draw
+         * 重放宿主绘制，绘制带副作用的页（RN/WebView/视频
+         * 页）被逐帧重放自激闪。开了的家在该格只直画已
+         * 提交保留节点，认不到的子树跳过空采并记日志，
+         * 画布非硬件也不整帧退旧路；配合 stripSamplingOnTab
+         * 降 33ms，同拼多多领券禁软件采样口径。默认关，
+         * 其它家退旧路口径一字不变。
+         */
+        default boolean retainedOnlySamplingOnTab(int selected) {
+            return false;
+        }
+        /**
          * 真层级不藏 Dock（QQ 2027-01-01 山口：进聊天 Dock
          * 要在下面层级、和侧边层差不多，不用隐藏又出现免慢
          * 一拍）。开了的家 Dock 已挂内容支（dockParent），
@@ -350,6 +364,63 @@ public final class UnifiedDock {
          * 全藏口径不变。
          */
         default boolean keepDockUnderOverlay() { return false; }
+        /**
+         * 玻璃采样只采 Dock 下面层（QQ 2027-01-02 山口真机
+         * 0.2.223：点进聊天 Dock 会停止采样有断层感，层级
+         * 都没问题）。真层级 Dock 在内容支里，聊天层是后位
+         * 兄弟支盖在 Dock 上面；旧采样把整棵 decor 都画进
+         * 玻璃，盖住 Dock 的聊天层也被采进去，未盖住部分
+         * 折射的是聊天假画面、和旁边真画面对不上就是断层；
+         * 手动下钻祖先支时还漏了祖先 translationX/Y（保留层
+         * 节点自带平移、手动路只补 left/top+matrix，matrix
+         * 不含平移），聊天滑入时主支平移了、采样图不跟，
+         * 看着像停止采样。开了的家采样只画 Dock 下面层：
+         * 每层祖先只画排在 Dock 支前面的兄弟支，Dock 支
+         * 后面的覆盖层一律不采，祖先平移补齐，未盖部分
+         * 跟主画面、盖住部分不露假画面。默认关，其它家
+         * 采样一字不变。
+         */
+        default boolean sampleBelowDockOnly() { return false; }
+        /**
+         * 真层级紧贴原生栏后一位插入（Instagram
+         * 2027-01-02 山口：首页/我的左上角加号菜单、
+         * Reels 长按菜单 Dock 不能在上一层，都用层级
+         * 方式）。开了的家 dockParent 是原生栏的父支，
+         * 挡板+玻璃层插在原生栏后一位而不是支末尾：
+         * 支内排在原生栏后面的浮层、以及后位兄弟支的
+         * 弹层都自然盖住 Dock，和原生栏同层级口径；
+         * 挂支末尾会反压支内原生栏后面的浮层。默认关，
+         * 其它家挂载顺序一字不变。
+         */
+        default boolean dockInsertAfterBar() { return false; }
+        /**
+         * 本家同窗口覆盖层类名（微信 2027-01-02 山口：首页
+         * 下拉小程序页面时 Dock 也要在下一层，真层级）。覆盖
+         * 层在内容支里（微信 AppBrandDesktopDragView 在首页
+         * MainUIView 内、原生栏支之前），Dock 挂栏支末尾恒
+         * 压它。填了类名的家：该层显示时玻璃层+挡板
+         * translationZ 沉到内容支下面被它盖住、没盖住的
+         * 部分照常在，不隐藏又出现；该层藏起恢复原 Z。
+         * 默认 null，其它家层级一字不变。
+         */
+        default String dockUnderVisibleViewClass() { return null; }
+        /**
+         * 本家覆盖层真层级外部信号（京东 2027-01-02 山口：
+         * 逛点右上赚现金出新界面、左上三杠开菜单时 Dock
+         * 要在下一层，未盖住部分照常在，不隐藏又出现）。
+         * 覆盖层在内容支里（抽屉是逛页 childFragmentManager
+         * 里的子 Fragment，赚现金是服务端下发页，官方包
+         * 16.2.85 无固定类名可填 dockUnderVisibleViewClass），
+         * Dock 挂 decor 恒压它；只沉 translationZ 又沉到
+         * 整支内容下面，未盖部分也被基础内容盖没。开了的
+         * 家由本家分类认覆盖层、经
+         * setDockUnderOverlayExternal 把覆盖层交共用层，
+         * 共用层把挡板+玻璃层搬到覆盖层父支里紧贴覆盖层
+         * 前一位（基础内容之上、覆盖层之下），覆盖层没了
+         * 搬回原位；认不到覆盖层只沉 Z 并警告，不报干净。
+         * 默认关，其它家层级一字不变。
+         */
+        default boolean dockUnderOverlayExternal() { return false; }
         /**
          * Dock 底边按忽略显隐的导航区内边距钉住（联通
          * 2027-01-01 山口真机：Dock 经常会下沉）。定位
@@ -456,6 +527,34 @@ public final class UnifiedDock {
         ViewGroup dockParent;
         DockLayer layer;
         View shield;
+        // dockUnderVisibleViewClass 的家（微信下拉小程序）：
+        // 覆盖层缓存/当前是否沉底/巡查帧数/预绘制监听。
+        java.lang.ref.WeakReference<View> underOverlayView;
+        boolean underOverlayActive;
+        int underOverlayFrame;
+        // 覆盖层搜索退避（微信首页滑动卡，2027-01-02）：认不到
+        // 时旧路每 30 帧全树扫 6000 节点预算，滚动中周期性
+        // 抢主线程。退避 30->60->120->240 帧封顶，认到重置；
+        // 搜索剪枝跳过列表/滚动/WebView 子树和 Dock 自己。
+        int underOverlayNextSearchFrame;
+        int underOverlaySearchInterval = 30;
+        Class<?> underOverlayClass;
+        boolean underOverlayClassTried;
+        android.view.ViewTreeObserver.OnPreDrawListener
+                underOverlayListener;
+        // dockUnderOverlayExternal 的家（京东赚现金/三杠）：
+        // 当前是否沉到覆盖层下、覆盖层、搬家前原父层/原位。
+        boolean externalUnderActive;
+        boolean externalUnderByZ;
+        java.lang.ref.WeakReference<View> externalUnderOverlay;
+        ViewGroup externalUnderOrigParent;
+        int externalUnderOrigIndex = -1;
+        String externalUnderReason = "";
+        // dockBottomIgnoringNavVisibility 的家（联通）稳定
+        // 导航内边距记账+读不到时有界重试几何。
+        int stableNavBottom;
+        int navRetryCount;
+        long navRetryAt;
         boolean live = true;
         boolean hostVisible = true;
         boolean collapsed;
@@ -482,6 +581,9 @@ public final class UnifiedDock {
         String tabCollapseReason = "刚进入";
         String tabCollapseLogged = "";
         String visibilityStateLogged = "";
+        // 只采 Dock 下面层（sampleBelowDockOnly 的家）采样
+        // 状态日志去重：排除上层分支数/祖先平移变了才记。
+        String sampleBelowLogSig = "";
         boolean applying;
         int alphaWriteBlocked;
         int origVisibility = View.VISIBLE;
@@ -1326,18 +1428,47 @@ public final class UnifiedDock {
                     return false;
                 });
             }
-            h.dockParent.addView(shield,
-                    new ViewGroup.MarginLayoutParams(0, 0));
+            // 紧贴原生栏后一位插入的家（Instagram 真层级）：
+            // 挡板占栏后一位、玻璃层占栏后二位，支内栏后
+            // 浮层和后位弹层支盖 Dock 时连挡板一起盖，
+            // 弹层打开时 Dock 带触摸归弹层不归挡板。
+            int barIndex = spec != null && spec.dockInsertAfterBar()
+                    && bar.getParent() == h.dockParent
+                    ? h.dockParent.indexOfChild(bar) : -1;
+            if (barIndex >= 0) {
+                h.dockParent.addView(shield, barIndex + 1,
+                        new ViewGroup.MarginLayoutParams(0, 0));
+            } else {
+                h.dockParent.addView(shield,
+                        new ViewGroup.MarginLayoutParams(0, 0));
+            }
             h.shield = shield;
         } catch (Throwable ignored) {}
 
         try {
             layer.view().setAlpha(0f); // 几何就绪前不显形，防首帧在顶部
             try {
-                h.dockParent.addView(layer.view(),
-                        new ViewGroup.MarginLayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT));
+                int barIndex = spec != null && spec.dockInsertAfterBar()
+                        && bar.getParent() == h.dockParent
+                        ? h.dockParent.indexOfChild(bar) : -1;
+                if (barIndex >= 0) {
+                    // 挡板已占栏后一位，玻璃层插栏后二位，
+                    // 不置顶到支末尾（Instagram 真层级）。
+                    h.dockParent.addView(layer.view(), barIndex + 2,
+                            new ViewGroup.MarginLayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
+                    Glass.log(spec.label()
+                            + ":Dock紧贴原生栏后插入 父层="
+                            + viewName(h.dockParent)
+                            + " 栏位=" + barIndex
+                            + " 支子层数=" + h.dockParent.getChildCount());
+                } else {
+                    h.dockParent.addView(layer.view(),
+                            new ViewGroup.MarginLayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
+                }
             } catch (Throwable t) {
                 // 真层级父层拒收外来子层（自定义容器）：退回
                 // decor 挂，Dock 保住，不拆除恢复原生栏
@@ -1360,7 +1491,12 @@ public final class UnifiedDock {
             }
             // 与 Muse 控制器一致：玻璃层明确在挡板之上。只在挂载时
             // 置顶一次，不在显隐/刷新时反复置顶盖住宿主弹层。
-            layer.view().bringToFront();
+            // 紧贴原生栏后插入的家不置顶：置顶到支末尾就反压
+            // 支内栏后浮层，真层级白做（Instagram）。
+            if (spec == null || !spec.dockInsertAfterBar()
+                    || h.dockParent == h.decor) {
+                layer.view().bringToFront();
+            }
             if (h.dockParent != h.decor) {
                 // 真层级挂自定义容器（QQ TabFrameLayout 这类
                 // 自绘布局只摆自己认的孩子）：宿主每次布局
@@ -1379,6 +1515,7 @@ public final class UnifiedDock {
                             }
                         });
             }
+            installUnderOverlayGuard(h);
             layer.setOnDraggingChanged(dragging -> {
                 boolean nowDragging = Boolean.TRUE.equals(dragging);
                 // 只在手指按下期间冻结宿主数据刷新（胶囊靠已喂好的
@@ -2405,12 +2542,19 @@ public final class UnifiedDock {
             String expandReasonBefore = h.scrollExpandReason;
             String measured = scrollTopMeasured();
             if (measured == null) {
-                Glass.warn(spec.label() + ":" + source
+                Glass.warnOnce("scroll-home-top-nolist-" + spec.pkg(),
+                        spec.label() + ":" + source
                         + "下滑没实测到列表信号，不能判断是否到顶部，"
                         + "Dock 不自动展开 dy=" + dyPx + "px");
                 return true;
             }
             if (measured.contains("到顶=true")) {
+                if (!h.scrollCollapsed && !h.collapsed
+                        && h.scrollDirectionSeen) {
+                    // 已在顶部且 Dock 本就展开：状态没变，
+                    // 不重复同步显隐/藏栏/记日志，滑动照原生。
+                    return true;
+                }
                 h.scrollCollapsed = false;
                 h.scrollDirectionSeen = true;
                 h.scrollEntryExpanded = false;
@@ -2427,6 +2571,7 @@ public final class UnifiedDock {
                 h.scrollCollapsed = false;
                 h.scrollDirectionSeen = true;
                 h.scrollEntryExpanded = false;
+                if (!h.collapsed) return true;
                 syncVisibility(h);
                 Glass.log(spec.label() + ":" + source
                         + "手动展开后下滑保持展开 dy=" + dyPx + "px " + measured);
@@ -2436,11 +2581,17 @@ public final class UnifiedDock {
                 // 不许下滑本身把展开的 Dock 收掉；展开后只有
                 // 上滑再收，收圆后只有点圆或滑回顶部才展开。
                 boolean wasCollapsed = h.scrollCollapsed || h.collapsed;
+                boolean layerMismatch = h.collapsed != wasCollapsed;
                 h.scrollCollapsed = wasCollapsed;
                 h.scrollDirectionSeen = true;
                 h.scrollEntryExpanded = false;
                 if (wasCollapsed) {
                     h.scrollCollapseReason = "下滑没到顶部";
+                }
+                if (!layerMismatch) {
+                    // 保持原状态且画面本就如此：不重复同步
+                    // 显隐/藏栏/清底色/排刷新/记日志。
+                    return true;
                 }
                 syncVisibility(h);
                 Glass.log(spec.label() + ":" + source
@@ -2449,6 +2600,17 @@ public final class UnifiedDock {
                                 : "下滑没到顶部保持展开（只有上滑收圆）")
                         + " dy=" + dyPx + "px " + measured
                         + " Dock后=" + (h.collapsed ? "收成圆" : "展开"));
+            }
+            return true;
+        }
+        if (h.scrollDirectionSeen && h.scrollCollapsed == up
+                && !h.scrollEntryExpanded) {
+            // 同方向重复信号、状态没变：不重复同步显隐。
+            // Shorts 下滑仍重新计 30 秒（人在刷视频不是停留），
+            // 只重置计时，不藏栏不清底色不排刷新。
+            if (!up && surface) {
+                h.autoCollapseResetReason = "视频区下滑展开";
+                updateAutoCollapse(h);
             }
             return true;
         }
@@ -2918,6 +3080,358 @@ public final class UnifiedDock {
         }
     }
 
+    // ---- dockUnderVisibleViewClass（微信下拉小程序真层级）----
+    // 覆盖层显示当帧（预绘制）把玻璃层+挡板 translationZ 沉
+    // -1：同父支内 Z 序在内容支下面，覆盖层盖住 Dock、没盖
+    // 住的部分照常在、触摸归覆盖层；藏起恢复 0。只改 Z 不
+    // 摘层重挂，Compose 不拆、画面不闪，也不是隐藏又出现。
+    private static void installUnderOverlayGuard(Holder h) {
+        if (spec == null || spec.dockUnderVisibleViewClass() == null
+                || h.decor == null) return;
+        h.underOverlayListener = () -> {
+            if (!h.live) return true;
+            try { syncUnderOverlay(h); } catch (Throwable ignored) {}
+            return true;
+        };
+        h.decor.getViewTreeObserver()
+                .addOnPreDrawListener(h.underOverlayListener);
+        Glass.log(spec.label() + ":覆盖层真层级守卫装上 覆盖层类="
+                + spec.dockUnderVisibleViewClass());
+    }
+
+    private static void removeUnderOverlayGuard(Holder h) {
+        try {
+            if (h.underOverlayListener != null && h.decor != null
+                    && h.decor.getViewTreeObserver().isAlive()) {
+                h.decor.getViewTreeObserver()
+                        .removeOnPreDrawListener(
+                                h.underOverlayListener);
+            }
+        } catch (Throwable ignored) {}
+        h.underOverlayListener = null;
+        h.underOverlayActive = false;
+        h.underOverlayView = null;
+        h.underOverlayNextSearchFrame = 0;
+        h.underOverlaySearchInterval = 30;
+    }
+
+    private static void syncUnderOverlay(Holder h) {
+        String cls = spec.dockUnderVisibleViewClass();
+        if (cls == null) return;
+        h.underOverlayFrame++;
+        View overlay = h.underOverlayView == null
+                ? null : h.underOverlayView.get();
+        if ((overlay == null || !overlay.isAttachedToWindow())
+                && h.underOverlayFrame
+                        >= h.underOverlayNextSearchFrame) {
+            int[] budget = new int[]{6000, 0};
+            overlay = findViewByClass(h, h.decor, cls, 0, budget);
+            h.underOverlayView = overlay == null ? null
+                    : new java.lang.ref.WeakReference<>(overlay);
+            if (overlay != null) {
+                h.underOverlaySearchInterval = 30;
+                Glass.log(spec.label() + ":覆盖层认到 类=" + cls
+                        + " 尺寸=" + overlay.getWidth() + "x"
+                        + overlay.getHeight()
+                        + " vis=" + overlay.getVisibility()
+                        + " 扫描节点=" + budget[1]
+                        + " 父层=" + (overlay.getParent()
+                                instanceof View
+                                ? viewName((View) overlay.getParent())
+                                : "无"));
+            } else {
+                // 认不到不许每 30 帧全树扫：退避封顶 240 帧，
+                // 滚动中不再周期性抢主线程；层真出现后最迟
+                // 240 帧内认到，认到当帧起真层级照旧。
+                h.underOverlayNextSearchFrame = h.underOverlayFrame
+                        + h.underOverlaySearchInterval;
+                Glass.logOnce("under-overlay-miss-" + spec.pkg(),
+                        spec.label() + ":覆盖层还没认到 类=" + cls
+                                + " 本次扫描节点=" + budget[1]
+                                + " 搜索退避到每"
+                                + h.underOverlaySearchInterval
+                                + "帧一次（封顶240，剪枝跳过列表/"
+                                + "滚动/WebView/Dock子树）");
+                h.underOverlaySearchInterval = Math.min(240,
+                        h.underOverlaySearchInterval * 2);
+            }
+        }
+        boolean visible = overlay != null
+                && overlay.isAttachedToWindow() && overlay.isShown()
+                && overlay.getAlpha() > 0.01f
+                && overlay.getWidth() > 0
+                && overlay.getHeight() > 0;
+        if (visible == h.underOverlayActive) return;
+        h.underOverlayActive = visible;
+        float z = visible ? -1f : 0f;
+        if (h.layer != null) h.layer.view().setTranslationZ(z);
+        if (h.shield != null) h.shield.setTranslationZ(z);
+        Glass.log(spec.label() + ":覆盖层真层级 "
+                + (visible ? "覆盖层显示 Dock沉到下一层"
+                        : "覆盖层藏起 Dock恢复原层")
+                + " 覆盖层=" + (overlay == null ? "无"
+                        : overlay.getWidth() + "x"
+                                + overlay.getHeight()
+                                + " vis=" + overlay.getVisibility()
+                                + " alpha=" + overlay.getAlpha())
+                + " 玻璃Z=" + (h.layer == null ? -99
+                        : h.layer.view().getTranslationZ())
+                + " 挡板Z=" + (h.shield == null ? -99
+                        : h.shield.getTranslationZ()));
+    }
+
+    /**
+     * 本家覆盖层真层级外部信号（只 dockUnderOverlayExternal
+     * 的家，京东赚现金/三杠）：本家分类认到覆盖层后调用。
+     * under=true 把挡板+玻璃层搬到覆盖层父支里紧贴覆盖层
+     * 前一位，Dock 在基础内容之上、覆盖层之下，未盖部分
+     * 照常在且可点，不隐藏又出现；覆盖层父支不是整屏支
+     * （搬过去几何会错位）或没认到覆盖层时只沉
+     * translationZ 并警告如实，未盖部分可能被基础内容盖，
+     * 不报干净。under=false 搬回原父层原位并恢复 Z。
+     * 没开钩子的家直接返回 false，其它家层级一字不变。
+     */
+    public static boolean setDockUnderOverlayExternal(Activity act,
+            boolean under, View overlay, String reason) {
+        if (spec == null || !spec.dockUnderOverlayExternal()
+                || act == null) return false;
+        Holder h = null;
+        synchronized (HOLDERS) {
+            for (Holder cand : HOLDERS.values()) {
+                if (cand != null && cand.live && cand.act == act
+                        && cand.layer != null) { h = cand; break; }
+            }
+        }
+        if (h == null) {
+            Glass.warnOnce("dock-under-external-no-holder-"
+                            + spec.pkg(),
+                    spec.label() + ":覆盖层真层级没找到活Dock"
+                            + " under=" + under + " 原因=" + reason
+                            + "，Dock层级没动");
+            return false;
+        }
+        try {
+            if (!under) return restoreDockFromUnderOverlay(h, reason);
+            View dock = h.layer.view();
+            if (h.externalUnderActive) {
+                View cur = h.externalUnderOverlay == null ? null
+                        : h.externalUnderOverlay.get();
+                if (cur == overlay) return true;
+                // 覆盖层换了（抽屉关了又开赚现金一类）：先搬回
+                // 原位再沉到新覆盖层下，不叠搬家账。
+                restoreDockFromUnderOverlay(h, "覆盖层更换");
+            }
+            ViewGroup parent = overlay != null
+                    && overlay.getParent() instanceof ViewGroup
+                    ? (ViewGroup) overlay.getParent() : null;
+            boolean fullBranch = parent != null && h.decor != null
+                    && parent.getWidth() >= h.decor.getWidth() * 0.9f
+                    && parent.getHeight() >= h.decor.getHeight() * 0.7f
+                    && parent != dock && !isAncestorOf(dock, parent)
+                    && overlay != dock && overlay != h.shield
+                    && !parent.getClass().getName()
+                            .contains("RecyclerView")
+                    && !parent.getClass().getName()
+                            .contains("ViewPager")
+                    && !(parent instanceof android.widget.AbsListView);
+            h.externalUnderReason = reason == null ? "" : reason;
+            if (!fullBranch) {
+                h.externalUnderActive = true;
+                h.externalUnderByZ = true;
+                h.externalUnderOverlay = overlay == null ? null
+                        : new java.lang.ref.WeakReference<>(overlay);
+                dock.setTranslationZ(-1f);
+                if (h.shield != null) h.shield.setTranslationZ(-1f);
+                Glass.warn(spec.label() + ":覆盖层真层级只沉Z"
+                        + " 原因=" + h.externalUnderReason
+                        + " 覆盖层=" + (overlay == null ? "没认到"
+                                : viewName(overlay) + " "
+                                        + overlay.getWidth() + "x"
+                                        + overlay.getHeight())
+                        + " 父支=" + (parent == null ? "无"
+                                : viewName(parent) + " "
+                                        + parent.getWidth() + "x"
+                                        + parent.getHeight())
+                        + "，未盖部分可能被基础内容盖住，"
+                        + "按这行类名/尺寸下一轮收窄认层");
+                return true;
+            }
+            ViewGroup origParent = dock.getParent() instanceof ViewGroup
+                    ? (ViewGroup) dock.getParent() : h.decor;
+            h.externalUnderOrigParent = origParent;
+            h.externalUnderOrigIndex = origParent.indexOfChild(dock);
+            int overlayIndex = parent.indexOfChild(overlay);
+            if (h.shield != null
+                    && h.shield.getParent() instanceof ViewGroup) {
+                ((ViewGroup) h.shield.getParent())
+                        .removeView(h.shield);
+            }
+            origParent.removeView(dock);
+            // 挡板占覆盖层前二位、玻璃层占前一位：覆盖层盖
+            // Dock 时连挡板一起盖，Dock 带触摸归覆盖层。
+            if (h.shield != null) {
+                parent.addView(h.shield, overlayIndex,
+                        new ViewGroup.MarginLayoutParams(0, 0));
+            }
+            parent.addView(dock, overlayIndex + (h.shield != null
+                    ? 1 : 0),
+                    new ViewGroup.MarginLayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+            h.dockParent = parent;
+            h.externalUnderActive = true;
+            h.externalUnderByZ = false;
+            h.externalUnderOverlay =
+                    new java.lang.ref.WeakReference<>(overlay);
+            dock.setTranslationZ(0f);
+            if (h.shield != null) h.shield.setTranslationZ(0f);
+            applyGeometry(h);
+            dock.post(() -> { if (h.live) applyGeometry(h); });
+            Glass.log(spec.label() + ":覆盖层真层级 Dock沉到下一层"
+                    + " 原因=" + h.externalUnderReason
+                    + " 覆盖层=" + viewName(overlay) + " "
+                    + overlay.getWidth() + "x" + overlay.getHeight()
+                    + " vis=" + overlay.getVisibility()
+                    + " 父支=" + viewName(parent) + " "
+                    + parent.getWidth() + "x" + parent.getHeight()
+                    + " 父支屏位=" + parentLoc(parent)
+                    + " Dock位=" + parent.indexOfChild(dock)
+                    + " 覆盖层位=" + parent.indexOfChild(overlay)
+                    + " 支子层数=" + parent.getChildCount()
+                    + " 选中格=" + h.selected
+                    + " 原生栏=" + (h.hostVisible ? "显示" : "藏")
+                    + " 未盖部分照常在");
+            return true;
+        } catch (Throwable t) {
+            Glass.warn(spec.label() + ":覆盖层真层级沉层失败 原因="
+                    + reason + " " + t + "，Dock可能还压覆盖层");
+            return false;
+        }
+    }
+
+    private static String parentLoc(View v) {
+        int[] loc = new int[2];
+        try { v.getLocationOnScreen(loc); } catch (Throwable ignored) {}
+        return loc[0] + "," + loc[1];
+    }
+
+    private static boolean restoreDockFromUnderOverlay(Holder h,
+            String reason) {
+        if (!h.externalUnderActive) return true;
+        try {
+            View dock = h.layer == null ? null : h.layer.view();
+            View overlay = h.externalUnderOverlay == null ? null
+                    : h.externalUnderOverlay.get();
+            if (dock != null) dock.setTranslationZ(0f);
+            if (h.shield != null) h.shield.setTranslationZ(0f);
+            if (!h.externalUnderByZ && dock != null) {
+                ViewGroup orig = h.externalUnderOrigParent != null
+                        ? h.externalUnderOrigParent : h.decor;
+                if (h.shield != null
+                        && h.shield.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) h.shield.getParent())
+                            .removeView(h.shield);
+                }
+                if (dock.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) dock.getParent()).removeView(dock);
+                }
+                int idx = h.externalUnderOrigIndex;
+                if (h.shield != null) {
+                    int shieldIdx = idx >= 0
+                            && idx <= orig.getChildCount() ? idx : -1;
+                    if (shieldIdx >= 0) {
+                        orig.addView(h.shield, shieldIdx,
+                                new ViewGroup.MarginLayoutParams(0, 0));
+                    } else {
+                        orig.addView(h.shield,
+                                new ViewGroup.MarginLayoutParams(0, 0));
+                    }
+                }
+                int dockIdx = idx >= 0
+                        ? Math.min(idx + (h.shield != null ? 1 : 0),
+                                orig.getChildCount()) : -1;
+                if (dockIdx >= 0 && idx <= orig.getChildCount()) {
+                    orig.addView(dock, dockIdx,
+                            new ViewGroup.MarginLayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
+                } else {
+                    orig.addView(dock,
+                            new ViewGroup.MarginLayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
+                    dock.bringToFront();
+                }
+                h.dockParent = orig;
+            }
+            Glass.log(spec.label() + ":覆盖层真层级 Dock恢复原层"
+                    + " 原因=" + reason
+                    + " 原覆盖层=" + (overlay == null ? "无"
+                            : viewName(overlay))
+                    + " 沉法=" + (h.externalUnderByZ ? "只沉Z" : "搬支")
+                    + " 父层=" + viewName(h.dockParent)
+                    + " 选中格=" + h.selected);
+            h.externalUnderActive = false;
+            h.externalUnderByZ = false;
+            h.externalUnderOverlay = null;
+            h.externalUnderOrigParent = null;
+            h.externalUnderOrigIndex = -1;
+            h.externalUnderReason = "";
+            applyGeometry(h);
+            if (dock != null) {
+                dock.post(() -> { if (h.live) applyGeometry(h); });
+            }
+            return true;
+        } catch (Throwable t) {
+            Glass.warn(spec.label() + ":覆盖层真层级恢复失败 原因="
+                    + reason + " " + t + "，Dock可能还沉在下面");
+            return false;
+        }
+    }
+
+    private static View findViewByClass(Holder h, View v, String cls,
+                                        int depth, int[] budget) {
+        if (v == null || depth > 24 || budget[0]-- <= 0) return null;
+        budget[1]++;
+        // 类身份比对免逐节点取类名字符串；类加载器认不到
+        // 该类时退回类名比对，口径不变。
+        if (!h.underOverlayClassTried) {
+            h.underOverlayClassTried = true;
+            try {
+                ClassLoader cl = h.bar == null ? null
+                        : h.bar.getClass().getClassLoader();
+                h.underOverlayClass = cl == null ? null
+                        : Class.forName(cls, false, cl);
+            } catch (Throwable ignored) {
+                h.underOverlayClass = null;
+            }
+        }
+        if (h.underOverlayClass != null
+                ? v.getClass() == h.underOverlayClass
+                : cls.equals(v.getClass().getName())) return v;
+        // 剪枝：覆盖层是内容支里的整屏层，不在列表行/滚动
+        // 内容/WebView 里，也不在 Dock 自己子树里；跳过这些
+        // 大子树，首页列表滚动时搜索不走会话行。
+        if (v == h.shield
+                || (h.layer != null && v == h.layer.view())
+                || v instanceof android.widget.AbsListView
+                || v instanceof android.widget.ScrollView
+                || v instanceof android.widget.HorizontalScrollView
+                || v instanceof android.webkit.WebView
+                || v.getClass().getName().contains("RecyclerView")) {
+            return null;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = findViewByClass(h, g.getChildAt(i), cls,
+                        depth + 1, budget);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static void teardown(Holder h, boolean restoreBar) {
         h.live = false;
         if ((h.selectedNotifyPending || h.selectedNotifySuppressed > 0)
@@ -2932,6 +3446,12 @@ public final class UnifiedDock {
         resetSelectedNotify(h);
         h.autoCollapseArmed = false;
         h.autoCollapseGen++;
+        removeUnderOverlayGuard(h);
+        h.externalUnderActive = false;
+        h.externalUnderByZ = false;
+        h.externalUnderOverlay = null;
+        h.externalUnderOrigParent = null;
+        h.externalUnderOrigIndex = -1;
         try { if (spec != null) spec.onTeardown(h.bar); } catch (Throwable ignored) {}
         HOLDERS.remove(h.bar);
         try {
@@ -5609,6 +6129,44 @@ public final class UnifiedDock {
             int nb = navBottom(h);
             if (spec != null
                     && spec.dockBottomIgnoringNavVisibility()) {
+                if (nb <= 0) {
+                    // 稳定内边距瞬时读 0（insets 没到/转场）
+                    // 时旧路 hard=0 不封顶，可见框底=屏底，
+                    // Dock 沉一个导航区高且没人重算几何
+                    // （山口 2027-01-02：Dock 偶尔下沉）。
+                    // 先从可见框底差推导航量级（12-64dp
+                    // 才认，键盘量级不认）记账顶上；还推
+                    // 不出就有界 300ms 重试几何，insets 到
+                    // 了自动钉回，不等下一次布局/刷新。
+                    int derived = overlayH - vb;
+                    if (derived >= 12 * density
+                            && derived <= 64 * density) {
+                        nb = derived;
+                        h.stableNavBottom = derived;
+                        h.navRetryCount = 0;
+                    } else if (h.navRetryCount < 20) {
+                        long now = android.os.SystemClock
+                                .uptimeMillis();
+                        if (now - h.navRetryAt >= 300L) {
+                            h.navRetryAt = now;
+                            h.navRetryCount++;
+                            h.decor.postDelayed(() -> {
+                                if (h.live) applyGeometry(h);
+                            }, 300L);
+                        }
+                    }
+                    Glass.logOnce("dock-sink-zero-"
+                                    + spec.label() + "-" + vb
+                                    + "-" + overlayH,
+                            spec.label() + ":Dock下沉防护 "
+                                    + "稳定导航内边距读到0"
+                                    + " 可见框底=" + vb
+                                    + " 覆盖层高=" + overlayH
+                                    + " 采用=" + nb
+                                    + " 重试=" + h.navRetryCount);
+                } else {
+                    h.navRetryCount = 0;
+                }
                 int cur = navBottomCurrent(h);
                 if (cur != nb) {
                     Glass.logOnce("dock-sink-" + spec.label()
@@ -5858,8 +6416,19 @@ public final class UnifiedDock {
                 if (wi != null) {
                     if (spec != null
                             && spec.dockBottomIgnoringNavVisibility()) {
-                        return wi.getInsetsIgnoringVisibility(
-                                WindowInsets.Type.navigationBars()).bottom;
+                        int v = wi.getInsetsIgnoringVisibility(
+                                WindowInsets.Type.navigationBars())
+                                .bottom;
+                        float density = h.act.getResources()
+                                .getDisplayMetrics().density;
+                        if (v > 0 && v <= 64 * density) {
+                            h.stableNavBottom = v;
+                            return v;
+                        }
+                        if (v <= 0 && h.stableNavBottom > 0) {
+                            return h.stableNavBottom;
+                        }
+                        return Math.max(0, v);
                     }
                     return wi.getInsets(WindowInsets.Type.navigationBars()).bottom;
                 }
@@ -5868,6 +6437,11 @@ public final class UnifiedDock {
                 if (wi != null) return wi.getSystemWindowInsetBottom();
             }
         } catch (Throwable ignored) {}
+        if (spec != null
+                && spec.dockBottomIgnoringNavVisibility()
+                && h.stableNavBottom > 0) {
+            return h.stableNavBottom;
+        }
         return 0;
     }
 
@@ -5941,13 +6515,36 @@ public final class UnifiedDock {
     }
 
     public static void paintHost(ViewGroup decor, View excludeA, View excludeB, Canvas canvas) {
+        paintHost(decor, excludeA, excludeB, canvas, -1);
+    }
+
+    // selected 只进日志（京东逛 2027-01-02 山口问这一格确定
+    // 没确定保留层：旧日志只按家+模式记一次，首页记过后切
+    // 到逛格同模式不再记，日志坐实不了逛格走的哪条路）。
+    // 按格记首次采样模式，画法/间隔一字不变。
+    private static void paintHost(ViewGroup decor, View excludeA,
+            View excludeB, Canvas canvas, int selected) {
         if (decor == null) return;
+        boolean retainedOnly = spec != null && selected >= 0
+                && spec.retainedOnlySamplingOnTab(selected);
         if (!canvas.isHardwareAccelerated()) {
-            paintHostOld(decor, excludeA, excludeB, canvas);
+            String label = spec == null ? "?" : spec.label();
+            Glass.warnOnce("retained-sampling-" + label
+                    + "-software-canvas"
+                    + (selected >= 0 ? "-tab" + selected : ""),
+                    label + ":保留层采样"
+                    + (selected >= 0 ? " 格=" + selected : "")
+                    + (retainedOnly
+                            ? " 画布非硬件 禁软件重放本帧空采"
+                            : " 画布非硬件 整帧退旧路重绘"));
+            if (!retainedOnly) {
+                paintHostOld(decor, excludeA, excludeB, canvas);
+            }
             return;
         }
-        int[] stats = new int[2];
+        int[] stats = new int[3];
         String[] firstFallback = new String[1];
+        int[] drillBudget = new int[]{600};
         int save = canvas.save();
         try {
             canvas.translate(-decor.getScrollX(), -decor.getScrollY());
@@ -5958,7 +6555,8 @@ public final class UnifiedDock {
                         || child.getVisibility() != View.VISIBLE) continue;
                 try {
                     paintRetained(child, canvas, excludeA, excludeB,
-                            stats, firstFallback);
+                            stats, firstFallback, retainedOnly,
+                            drillBudget);
                 } catch (Throwable ignored) {}
             }
         } finally {
@@ -5966,15 +6564,149 @@ public final class UnifiedDock {
         }
         String label = spec == null ? "?" : spec.label();
         String mode = stats[1] == 0 ? "all" : (stats[0] == 0 ? "old" : "mix");
-        String msg = label + ":保留层采样 直画已提交节点=" + stats[0]
-                + "层 退旧路=" + stats[1] + "层"
+        String msg = label + ":保留层采样"
+                + (selected >= 0 ? " 格=" + selected : "")
+                + (retainedOnly ? " 模式=禁软件重放33ms" : "")
+                + " 直画已提交节点=" + stats[0]
+                + (retainedOnly
+                        ? "层 禁软件重放跳过=" + stats[1] + "层"
+                                + " 下钻子层=" + stats[2] + "层"
+                        : "层 退旧路=" + stats[1] + "层")
                 + (firstFallback[0] == null ? ""
-                        : " 首个退旧=" + firstFallback[0]);
-        if ("all".equals(mode)) {
-            Glass.logOnce("retained-sampling-" + label + mode, msg);
-        } else {
-            Glass.warnOnce("retained-sampling-" + label + mode, msg);
+                        : (retainedOnly ? " 首个跳过="
+                                : " 首个退旧=")
+                                + firstFallback[0]);
+        if (retainedOnly) {
+            // 禁重放格（京东逛/赚现金/AI穿搭）按采样签名
+            // 变化记：进二级页/频道页跳过层类名变了就新记
+            // 一行坐实走的哪条路，静止同签名不刷屏；跳过
+            // 大于零是警告，不报干净。
+            String sig = label + "/" + selected + "/" + stats[0]
+                    + "/" + stats[1] + "/" + stats[2] + "/"
+                    + firstFallback[0];
+            if (!sig.equals(lastRetainedOnlySig)) {
+                lastRetainedOnlySig = sig;
+                if (stats[1] > 0) Glass.warn(msg);
+                else Glass.log(msg);
+            }
+            return;
         }
+        String key = "retained-sampling-" + label + mode
+                + (selected >= 0 ? "-tab" + selected : "");
+        if ("all".equals(mode)) {
+            Glass.logOnce(key, msg);
+        } else {
+            Glass.warnOnce(key, msg);
+        }
+    }
+
+    private static String lastRetainedOnlySig = "";
+    /** 禁重放格已挂硬件层的 WebView（只记一次，免逐帧写）。 */
+    private static final java.util.Set<View> RETAINED_WEB_HW =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+
+    /**
+     * 禁重放格认不到保留节点的子树处理（京东逛赚现金/
+     * AI穿搭 2027-01-02：二级页/频道页是服务端下发的
+     * Taro/H5 页，整棵跳过玻璃后整页空采、不跳过退旧路
+     * v.draw 重放又自激一直闪）。容器层下钻子层逐层直画
+     * 已提交节点（预算封顶、剪不可见层），玻璃后内容跟
+     * 滚动/页面走；叶子 WebView 非硬件层挂硬件层等下一
+     * 帧节点提交（拼多多领券同口径），SurfaceView/软件层
+     * 叶子跳过空采记首个跳过类名，绝不软件重放、不冻结。
+     * 返回 true 表示已下钻接管（不计跳过），false 表示
+     * 该层跳过。只 retainedOnly 路调用，其它家不变。
+     */
+    private static boolean drillRetainedOnly(View v, Canvas canvas,
+            View excludeA, View excludeB, int[] stats,
+            String[] firstFallback, int[] drillBudget,
+            int drillStatIndex) {
+        boolean web = v instanceof android.webkit.WebView
+                || "meco.webkit.WebView".equals(v.getClass().getName());
+        if (web) {
+            if (v.getLayerType() != View.LAYER_TYPE_HARDWARE
+                    && RETAINED_WEB_HW.add(v)) {
+                // 采样绘制中途不改层类型，post 到下一帧挂，
+                // 免绘制中途失效自激闪一帧。
+                v.post(() -> {
+                    try {
+                        if (v.getLayerType()
+                                != View.LAYER_TYPE_HARDWARE) {
+                            v.setLayerType(
+                                    View.LAYER_TYPE_HARDWARE, null);
+                        }
+                        Glass.log((spec == null ? "?" : spec.label())
+                                + ":禁软件重放 WebView挂硬件层 类="
+                                + v.getClass().getName() + " "
+                                + v.getWidth() + "x" + v.getHeight()
+                                + "，下一帧直画已提交节点跟页面");
+                    } catch (Throwable t) {
+                        Glass.warnOnce("retained-web-hw-"
+                                        + v.getClass().getName(),
+                                (spec == null ? "?" : spec.label())
+                                        + ":禁软件重放 WebView挂硬件层失败 类="
+                                        + v.getClass().getName() + " " + t
+                                        + "，该层空采不重放");
+                    }
+                });
+            }
+            return false;
+        }
+        if (!(v instanceof ViewGroup)
+                || v instanceof android.view.SurfaceView
+                || drillBudget[0] <= 0) return false;
+        ViewGroup g = (ViewGroup) v;
+        if (g.getChildCount() == 0) return false;
+        stats[drillStatIndex]++;
+        int save = canvas.save();
+        try {
+            canvas.translate(v.getLeft() + v.getTranslationX(),
+                    v.getTop() + v.getTranslationY());
+            Matrix m = v.getMatrix();
+            if (m != null && !m.isIdentity()) canvas.concat(m);
+            float alpha = v.getAlpha();
+            int layerSave = -1;
+            if (alpha < 0.999f) {
+                layerSave = canvas.saveLayerAlpha(0, 0,
+                        v.getWidth(), v.getHeight(),
+                        (int) (alpha * 255));
+            }
+            Drawable bg = v.getBackground();
+            if (bg != null) {
+                try { bg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            int childSave = canvas.save();
+            if (g.getClipChildren()) {
+                canvas.clipRect(0, 0, v.getWidth(), v.getHeight());
+            }
+            if (g.getClipToPadding()) {
+                canvas.clipRect(v.getPaddingLeft(), v.getPaddingTop(),
+                        v.getWidth() - v.getPaddingRight(),
+                        v.getHeight() - v.getPaddingBottom());
+            }
+            canvas.translate(-v.getScrollX(), -v.getScrollY());
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (drillBudget[0]-- <= 0) break;
+                View child = g.getChildAt(i);
+                if (child == null || child == excludeA
+                        || child == excludeB
+                        || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                paintRetained(child, canvas, excludeA, excludeB,
+                        stats, firstFallback, true, drillBudget);
+            }
+            canvas.restoreToCount(childSave);
+            Drawable fg = v.getForeground();
+            if (fg != null) {
+                try { fg.draw(canvas); } catch (Throwable ignored) {}
+            }
+            if (layerSave >= 0) canvas.restoreToCount(layerSave);
+        } catch (Throwable ignored) {
+        } finally {
+            canvas.restoreToCount(save);
+        }
+        return true;
     }
 
     /**
@@ -5986,7 +6718,8 @@ public final class UnifiedDock {
      */
     private static void paintRetained(View v, Canvas canvas,
             View excludeA, View excludeB, int[] stats,
-            String[] firstFallback) {
+            String[] firstFallback, boolean retainedOnly,
+            int[] drillBudget) {
         if (v == null || v == excludeA || v == excludeB
                 || v.getVisibility() != View.VISIBLE) return;
         boolean hasExclude = v instanceof ViewGroup
@@ -5997,6 +6730,18 @@ public final class UnifiedDock {
             if (retainedUsable(v, node)) {
                 canvas.drawRenderNode(node);
                 stats[0]++;
+                return;
+            }
+            // 禁软件重放的格（京东逛/赚现金/AI穿搭）：容器
+            // 下钻子层直画已提交节点，叶子跳过空采，绝不
+            // v.draw 重放宿主绘制自激闪，也不整页空采。
+            if (retainedOnly) {
+                if (drillRetainedOnly(v, canvas, excludeA, excludeB,
+                        stats, firstFallback, drillBudget, 2)) return;
+                stats[1]++;
+                if (firstFallback[0] == null) {
+                    firstFallback[0] = v.getClass().getName();
+                }
                 return;
             }
             stats[1]++;
@@ -6048,7 +6793,8 @@ public final class UnifiedDock {
                         || child == excludeB
                         || child.getVisibility() != View.VISIBLE) continue;
                 paintRetained(child, canvas, excludeA, excludeB,
-                        stats, firstFallback);
+                        stats, firstFallback, retainedOnly,
+                        drillBudget);
             }
             canvas.restoreToCount(childSave);
             Drawable fg = v.getForeground();
@@ -6165,14 +6911,238 @@ public final class UnifiedDock {
         // 和挡板，不改 visibility（旧版采样前藏、画完恢复，
         // 首页/市集初进 Dock 不见，见 paintSkipping 注释）。
         View dock = h.layer == null ? null : h.layer.view();
-        if (h.stripSampling && spec != null
+        if (spec != null && spec.sampleBelowDockOnly() && dock != null) {
+            // 只采 Dock 下面层（QQ 聊天覆盖/京东赚现金三杠
+            // 沉层）：覆盖层不进玻璃、祖先平移补齐，见
+            // sampleBelowDockOnly。禁重放格（京东逛）在这条
+            // 路同样禁软件重放下钻子层，不然沉层后采样退
+            // 旧路 v.draw 又把赚现金/AI穿搭闪回来。
+            boolean retainedOnly = h.selected >= 0
+                    && spec.retainedOnlySamplingOnTab(h.selected);
+            int[] stats = new int[5];
+            String[] firstFallback = new String[1];
+            paintBelowDock(h.decor, dock, h.shield, canvas, stats,
+                    firstFallback, retainedOnly);
+            String sig = stats[2] + "/" + stats[3] + "/"
+                    + h.hostVisible + (retainedOnly
+                            ? "/" + stats[0] + "/" + stats[1] + "/"
+                                    + stats[4] + "/"
+                                    + firstFallback[0] + "/"
+                                    + h.selected + "/"
+                                    + h.externalUnderActive : "");
+            if ((stats[2] > 0 || stats[3] > 0 || retainedOnly)
+                    && !sig.equals(h.sampleBelowLogSig)) {
+                h.sampleBelowLogSig = sig;
+                String msg = spec.label()
+                        + (retainedOnly ? ":覆盖采样只采Dock下面层"
+                                : ":聊天覆盖采样只采Dock下面层")
+                        + " 排除上层分支="
+                        + stats[2] + "支 祖先平移≈" + stats[3]
+                        + "px 原生栏=" + (h.hostVisible ? "显示" : "藏")
+                        + " 选中格=" + h.selected
+                        + (retainedOnly
+                                ? " 模式=禁软件重放33ms 直画已提交节点="
+                                        + stats[0] + "层 禁软件重放跳过="
+                                        + stats[1] + "层 下钻子层="
+                                        + stats[4] + "层"
+                                        + (firstFallback[0] == null ? ""
+                                                : " 首个跳过="
+                                                        + firstFallback[0])
+                                : "")
+                        + " 未盖部分跟主画面 盖住部分不采覆盖层假画面";
+                if (retainedOnly && stats[1] > 0) Glass.warn(msg);
+                else Glass.log(msg);
+            }
+        } else if (h.stripSampling && spec != null
                 && spec.drawRetainedSampling(canvas, h.decor, h.selected)) {
             // 本家保留层已接管本帧采样（拼多多领券直画已提交
             // RenderNode），不再条带递归重放宿主绘制。
         } else {
             // 全家保留层采样（认不到的子树 paintHost 内退旧路）；
             // 条带格只剩 33ms 降帧口径，画法同全家。
-            paintHost(h.decor, dock, h.shield, canvas);
+            paintHost(h.decor, dock, h.shield, canvas, h.selected);
+        }
+    }
+
+    /**
+     * 本家守卫每帧调用（只 sampleBelowDockOnly 的家，QQ）：
+     * 聊天覆盖期间原生栏藏着、Dock 留在下面，未盖部分玻璃
+     * 要继续跟画面重录采样，不等渲染层自己的 16ms 节拍
+     * （覆盖层滑动时节拍慢半拍就是断层）。只 invalidate
+     * 玻璃层，层级/几何/显隐一字不动；没开钩子的家直接
+     * 返回，其它家刷新口径不变。
+     */
+    public static void invalidateDockExternal(View bar) {
+        if (spec == null || !spec.sampleBelowDockOnly()
+                || bar == null) return;
+        Holder h = HOLDERS.get(bar);
+        if (h == null || !h.live || h.layer == null) return;
+        try { h.layer.view().invalidate(); } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 只采 Dock 下面层（QQ 聊天覆盖，见 sampleBelowDockOnly）：
+     * 从 decor 下钻，每层祖先只画排在 Dock 支前面的兄弟支，
+     * Dock 支后面的覆盖层（聊天/侧边后位支）整支不采；
+     * 祖先手动下钻补 translationX/Y（matrix 不含平移，旧
+     * 手动路漏补，主支滑入平移时采样图不跟）。stats[0]=
+     * 直画保留节点数，[1]=退旧路数，[2]=排除上层分支数，
+     * [3]=祖先平移量级 px（日志坐实平移跟没跟上）。
+     */
+    private static void paintBelowDock(ViewGroup decor, View dock,
+            View shield, Canvas canvas, int[] stats,
+            String[] firstFallback, boolean retainedOnly) {
+        if (decor == null || dock == null) return;
+        if (retainedOnly && !canvas.isHardwareAccelerated()) {
+            // 禁重放格画布非硬件本帧空采，不整帧退旧路闪。
+            stats[1]++;
+            if (firstFallback[0] == null) {
+                firstFallback[0] = "画布非硬件";
+            }
+            return;
+        }
+        int save = canvas.save();
+        try {
+            canvas.translate(-decor.getScrollX(), -decor.getScrollY());
+            paintBelow(decor, decor, dock, shield, canvas, stats,
+                    firstFallback, retainedOnly, new int[]{600});
+        } catch (Throwable ignored) {
+        } finally {
+            canvas.restoreToCount(save);
+        }
+    }
+
+    private static void paintBelow(View v, ViewGroup decor, View dock,
+            View shield, Canvas canvas, int[] stats,
+            String[] firstFallback, boolean retainedOnly,
+            int[] drillBudget) {
+        if (v == null || v == dock || v == shield
+                || v.getVisibility() != View.VISIBLE) return;
+        boolean ancestor = v instanceof ViewGroup
+                && isAncestorOf(v, dock);
+        if (!ancestor) {
+            // Dock 下面整支：保留节点直画（节点自带位置/平移），
+            // 认不到退旧路 draw，平移补齐不许采样图停在原地。
+            if (canvas.isHardwareAccelerated()) {
+                RenderNode node = retainedNodeOf(v);
+                if (retainedUsable(v, node)) {
+                    canvas.drawRenderNode(node);
+                    stats[0]++;
+                    return;
+                }
+            }
+            if (retainedOnly) {
+                // 禁重放格（京东逛沉层采样）：容器下钻子层
+                // 直画已提交节点，叶子跳过，绝不 v.draw
+                // 重放赚现金/AI穿搭页自激闪。入口画布在 v
+                // 父层坐标，下钻内部自补 v 位置。
+                if (drillRetainedOnly(v, canvas, dock, shield,
+                        stats, firstFallback, drillBudget, 4)) {
+                    return;
+                }
+                stats[1]++;
+                if (firstFallback[0] == null) {
+                    firstFallback[0] = v.getClass().getName();
+                }
+                return;
+            }
+            stats[1]++;
+            if (firstFallback[0] == null) {
+                firstFallback[0] = v.getClass().getName();
+            }
+            int save = canvas.save();
+            try {
+                canvas.translate(v.getLeft() + v.getTranslationX(),
+                        v.getTop() + v.getTranslationY());
+                Matrix m = v.getMatrix();
+                if (m != null && !m.isIdentity()) canvas.concat(m);
+                v.draw(canvas);
+            } catch (Throwable ignored) {
+            } finally {
+                canvas.restoreToCount(save);
+            }
+            return;
+        }
+        ViewGroup g = (ViewGroup) v;
+        int save = canvas.save();
+        try {
+            if (v != decor) {
+                // 祖先平移必须补：聊天滑入主支 translationX
+                // 逐帧变，不补采样图就停在滑入前的位置，
+                // 未盖部分和真画面错位成断层。
+                float tx = v.getTranslationX();
+                float ty = v.getTranslationY();
+                int mag = (int) Math.max(Math.abs(tx), Math.abs(ty));
+                if (mag > stats[3]) stats[3] = mag;
+                canvas.translate(v.getLeft() + tx, v.getTop() + ty);
+                Matrix m = v.getMatrix();
+                if (m != null && !m.isIdentity()) canvas.concat(m);
+            }
+            float alpha = v.getAlpha();
+            int layerSave = -1;
+            if (v != decor && alpha < 0.999f) {
+                layerSave = canvas.saveLayerAlpha(0, 0,
+                        v.getWidth(), v.getHeight(),
+                        (int) (alpha * 255));
+            }
+            if (v != decor) {
+                Drawable bg = v.getBackground();
+                if (bg != null) {
+                    try { bg.draw(canvas); } catch (Throwable ignored) {}
+                }
+            }
+            int childSave = canvas.save();
+            if (g.getClipChildren()) {
+                canvas.clipRect(0, 0, v.getWidth(), v.getHeight());
+            }
+            if (g.getClipToPadding()) {
+                canvas.clipRect(v.getPaddingLeft(), v.getPaddingTop(),
+                        v.getWidth() - v.getPaddingRight(),
+                        v.getHeight() - v.getPaddingBottom());
+            }
+            canvas.translate(-v.getScrollX(), -v.getScrollY());
+            boolean pastDock = false;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View child = g.getChildAt(i);
+                if (child == null
+                        || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                if (child == dock || child == shield) {
+                    // 挡板在玻璃下面、玻璃本身都不采；玻璃
+                    // 后面的同支层盖在 Dock 上面，同样不采。
+                    if (child == dock) pastDock = true;
+                    continue;
+                }
+                boolean childAncestor = child instanceof ViewGroup
+                        && isAncestorOf(child, dock);
+                if (pastDock) {
+                    stats[2]++;
+                    continue;
+                }
+                if (childAncestor) {
+                    paintBelow(child, decor, dock, shield, canvas,
+                            stats, firstFallback, retainedOnly,
+                            drillBudget);
+                    // Dock 支后面的兄弟支是覆盖层（聊天/侧边
+                    // 后位支），整支排除不采假画面。
+                    pastDock = true;
+                } else {
+                    paintBelow(child, decor, dock, shield, canvas,
+                            stats, firstFallback, retainedOnly,
+                            drillBudget);
+                }
+            }
+            canvas.restoreToCount(childSave);
+            if (v != decor) {
+                Drawable fg = v.getForeground();
+                if (fg != null) {
+                    try { fg.draw(canvas); } catch (Throwable ignored) {}
+                }
+            }
+            if (layerSave >= 0) canvas.restoreToCount(layerSave);
+        } finally {
+            canvas.restoreToCount(save);
         }
     }
 

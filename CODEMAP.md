@@ -65,7 +65,9 @@
 - `src/com/hoverbar/app/apps/instagram/InstagramReels.java`
 - `src/com/hoverbar/app/apps/instagram/InstagramSpec.java`
 - `src/com/hoverbar/app/apps/jd/JdEntry.java`
+- `src/com/hoverbar/app/apps/jd/JdOverlay.java`
 - `src/com/hoverbar/app/apps/jd/JdSpec.java`
+- `src/com/hoverbar/app/apps/jd/JdVideoSwipe.java`
 - `src/com/hoverbar/app/apps/kuaishou/KuaishouBaseColor.java`
 - `src/com/hoverbar/app/apps/kuaishou/KuaishouEntry.java`
 - `src/com/hoverbar/app/apps/kuaishou/KuaishouSpec.java`
@@ -92,7 +94,9 @@
 - `src/com/hoverbar/app/apps/simu/SimuSpec.java`
 - `src/com/hoverbar/app/apps/taobao/TaobaoBaseColor.java`
 - `src/com/hoverbar/app/apps/taobao/TaobaoEntry.java`
+- `src/com/hoverbar/app/apps/taobao/TaobaoIcons.java`
 - `src/com/hoverbar/app/apps/taobao/TaobaoSpec.java`
+- `src/com/hoverbar/app/apps/taobao/TaobaoVideoSwipe.java`
 - `src/com/hoverbar/app/apps/telecom/TelecomEntry.java`
 - `src/com/hoverbar/app/apps/telecom/TelecomEntryImpl.java`
 - `src/com/hoverbar/app/apps/telecom/TelecomSpec.java`
@@ -108,9 +112,11 @@
 - `src/com/hoverbar/app/apps/unicom/UnicomSpec.java`
 - `src/com/hoverbar/app/apps/wechat/WechatBaseColor.java`
 - `src/com/hoverbar/app/apps/wechat/WechatEntry.java`
+- `src/com/hoverbar/app/apps/wechat/WechatIcons.java` — 微信存图标两态（icons-svg/wechat 官方 iOS 矢量，实心不要绿色烘内容色）
 - `src/com/hoverbar/app/apps/wechat/WechatSpec.java`
 - `src/com/hoverbar/app/apps/xhs/XhsBaseColor.java`
 - `src/com/hoverbar/app/apps/xhs/XhsEntry.java`
+- `src/com/hoverbar/app/apps/xhs/XhsIcons.java` — 小红书存图标两态（icons-svg/xhs 官方矢量，选中红 #FF2442，中间宽圆角红底白加号）
 - `src/com/hoverbar/app/apps/xhs/XhsSpec.java`
 - `src/com/hoverbar/app/apps/xianyu/XianyuBaseColor.java`
 - `src/com/hoverbar/app/apps/xianyu/XianyuEntry.java`

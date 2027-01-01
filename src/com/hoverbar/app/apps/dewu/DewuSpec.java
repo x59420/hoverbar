@@ -57,6 +57,13 @@ public final class DewuSpec implements UnifiedDock.Spec {
     @Override public Bitmap lineIconOverride(int index, int count, View cell) {
         return DewuIcons.lineIcon(index, cell);
     }
+    // 实心每轮重问本家：通用「选中捕获」156x156 先占缓存
+    // 后共用层不再问本家，线框是本地 252x192、实心是通用
+    // 裁图，两态大小中心对不上。重问走 DewuIcons 快路缓存，
+    // 本地图一到就替换通用裁图；取不到保留旧图不闪。
+    @Override public boolean dynamicFillIcon(int index) {
+        return true;
+    }
     // 文字两态色照原生实测推：不推时文字跟图标主色，
     // 得物两态图标同为白/黑，拖过去文字不变色。
     @Override public int[] labelColors(View bar,

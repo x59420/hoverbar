@@ -169,8 +169,12 @@ public final class TiebaBaseColor {
             // 消息页铺底没认到内容层时露出0px是祖先满屏量的，
             // 不是内容铺满，报未查清不报干净（山口真机消息
             // 底色还在、日志却报干净，是假话）。
-            if (selected == 3 && st.paveNote.startsWith("没认到")) {
-                reasons.append("消息页铺底没认到内容层，底色未查清;");
+            if (selected == 3 && (st.paveNote.startsWith("没认到")
+                    || st.paveNote.contains("铺不了")
+                    || st.paveNote.contains("超封顶"))) {
+                reasons.append("消息页铺底没铺成(")
+                        .append(st.paveNote)
+                        .append(")，底色未查清;");
             }
             if (selected == 1 && st.paveNote.startsWith("没认到")) {
                 reasons.append("进吧页铺底没认到滚动层，底色未查清;");
@@ -878,6 +882,62 @@ public final class TiebaBaseColor {
                 return;
             }
             ViewGroup.LayoutParams lp = target.getLayoutParams();
+            if (!(lp instanceof ViewGroup.MarginLayoutParams)) {
+                // 2027-01-02 日志：消息页认到 ViewPager2 内层
+                // RecyclerViewImpl，无边距参数铺不了，底色停
+                // 着还报露出0。内层铺不了就爬祖先：找底边
+                // 同样停在栏上沿、带边距参数的整宽祖先
+                // （ViewPager2 本体）伸它，内层下内边距补
+                // 缺口保末项原生位。
+                View inner = target;
+                View anc = null;
+                Object po = inner.getParent();
+                for (int i = 0; i < 6 && po instanceof View; i++) {
+                    View a = (View) po;
+                    if (a == decor) break;
+                    int[] aloc = new int[2];
+                    a.getLocationInWindow(aloc);
+                    int abottom = aloc[1] + a.getHeight();
+                    if (a.getWidth() >= screenW * 0.8f
+                            && abottom <= bottom + 2
+                            && abottom > barTop - bh
+                            && a.getLayoutParams() instanceof
+                                    ViewGroup.MarginLayoutParams) {
+                        anc = a;
+                        break;
+                    }
+                    po = a.getParent();
+                }
+                if (anc == null) {
+                    st.paveNote = name + "无边距参数且祖先无可伸层铺不了";
+                    return;
+                }
+                if (!st.paved.containsKey(inner)) {
+                    st.paved.put(inner, new int[] {0, 0,
+                            inner.getPaddingBottom()});
+                }
+                inner.setPadding(inner.getPaddingLeft(),
+                        inner.getPaddingTop(),
+                        inner.getPaddingRight(),
+                        Math.max(inner.getPaddingBottom(),
+                                st.paved.get(inner)[2] + gap));
+                target = anc;
+                name = simple(target)
+                        + (idName(target) == null ? ""
+                                : "#" + idName(target))
+                        + "(内层" + simple(inner) + "无边距爬祖先)";
+                int[] aloc2 = new int[2];
+                target.getLocationInWindow(aloc2);
+                bottom = aloc2[1] + target.getHeight();
+                gap = screenBottom - bottom;
+                if (gap <= 2) {
+                    st.paveNote = name + "底已到屏底内层补内边距";
+                    return;
+                }
+                rec = st.paved.get(target);
+                applied = rec == null ? 0 : rec[0];
+                lp = target.getLayoutParams();
+            }
             if (!(lp instanceof ViewGroup.MarginLayoutParams)) {
                 st.paveNote = name + "无边距参数铺不了";
                 return;

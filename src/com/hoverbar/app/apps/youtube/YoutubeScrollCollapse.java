@@ -20,8 +20,12 @@ import com.hoverbar.app.UnifiedDock;
  * 不拦，事件原样交给宿主，不扫页面、不拿几何猜页面；方向结果交
  * UnifiedDock 判定，首页到顶与否由它实测已登记的首页列表能不能
  * 再往上滚。按下点落在 Dock 本体那一条带上不判定，免得点格子/
- * 拖胶囊被当刷视频；横滑占优放弃判定。首页下滑每一帧宿主处理完
- * 触摸后立刻判定到顶，抬手后惯性逐帧判定，列表一到顶部同帧展开。
+ * 拖胶囊被当刷视频；横滑占优放弃判定。
+ * 旁观不许拖慢原生滑动（2027-01-02 山口：首页滑动有阻尼感、
+ * 收圆乱）：MOVE 里只做算术，不排队、不查列表、不记日志；
+ * 同一手势同方向只发一次（下滑复查到顶也要隔一段距离才再发），
+ * 状态没变 UnifiedDock 不重复同步显隐。首页到顶靠下滑跨段复查
+ * +抬手后惯性限频复查，不再每一帧 post 查。
  */
 public final class YoutubeScrollCollapse {
 
@@ -33,8 +37,12 @@ public final class YoutubeScrollCollapse {
     private static float anchorY;
     private static float lastY;
     private static long downStartAt;
-    private static boolean homeTopCheckPending;
     private static boolean lastDirectionUp;
+    // 同一手势上次发出的方向：-1 上滑 / 0 没发 / 1 下滑。
+    private static int lastSentDir;
+    private static float cachedThreshold;
+    private static float cachedSlop;
+    private static float cachedDensity;
     private static int homeTopGen;
     private static boolean downOnCircle;
 
@@ -70,23 +78,25 @@ public final class YoutubeScrollCollapse {
 
     private static void onTouch(Activity act, MotionEvent e) {
         if (!YoutubeSpec.PKG.equals(act.getPackageName())) return;
-        float density = act.getResources().getDisplayMetrics().density;
-        float threshold = Math.max(28f * density,
-                2f * ViewConfiguration.get(act).getScaledTouchSlop());
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            // 密度/阈值只在按下时算一次，MOVE 里不碰
+            // Resources/ViewConfiguration，滑动帧只剩算术。
+            cachedDensity = act.getResources().getDisplayMetrics().density;
+            cachedSlop = ViewConfiguration.get(act).getScaledTouchSlop();
+            cachedThreshold = Math.max(28f * cachedDensity, 2f * cachedSlop);
             homeTopGen++;
             downStartAt = 0L;
-            homeTopCheckPending = false;
             downX = e.getRawX();
             downY = e.getRawY();
             anchorY = downY;
             lastY = downY;
             crossed = false;
             lastDirectionUp = false;
-            armed = !downOnDockBand(act, e.getRawY(), density);
+            lastSentDir = 0;
+            armed = !downOnDockBand(act, e.getRawY(), cachedDensity);
             downOnCircle = downOnCollapsedCircle(act, e.getRawX(),
-                    e.getRawY(), density);
+                    e.getRawY(), cachedDensity);
         } else if (action == MotionEvent.ACTION_POINTER_DOWN
                 || action == MotionEvent.ACTION_CANCEL) {
             armed = false;
@@ -94,31 +104,36 @@ public final class YoutubeScrollCollapse {
             homeTopGen++;
         } else if (action == MotionEvent.ACTION_MOVE) {
             if (!armed) return;
-            // 首页下滑中即时判定：本观察在宿主处理触摸前触发，判定
-            // 必须排到本次分发之后，才能量到这一帧滚动后的列表状态；
-            // decor.post 在分发消息后立刻跑，不等下一段位移或抬手。
-            if (e.getRawY() > lastY) {
-                if (downStartAt == 0L) downStartAt = e.getEventTime();
-                scheduleHomeTopMoveCheck(act, e.getEventTime(), "下滑中");
+            if (e.getRawY() > lastY && downStartAt == 0L) {
+                downStartAt = e.getEventTime();
             }
             lastY = e.getRawY();
             float dx = e.getRawX() - downX;
             float dy = e.getRawY() - anchorY;
             if (Math.abs(dx) > Math.abs(dy)
-                    && Math.abs(dx) > ViewConfiguration.get(act)
-                            .getScaledTouchSlop()) {
+                    && Math.abs(dx) > cachedSlop) {
                 armed = false;
                 return;
             }
-            if (dy < -threshold || dy > threshold) {
+            if (dy < -cachedThreshold || dy > cachedThreshold) {
+                boolean up = dy < 0;
+                int dir = up ? -1 : 1;
+                // 同手势同方向不重复发：上滑收圆发一次就够，
+                // 反复发只会反复同步显隐、藏栏、记日志，滑动
+                // 就有阻尼感、收圆也乱。下滑要复查首页到顶，
+                // 也隔两倍阈值距离才再发一次；反向滑过阈值
+                // 立刻再判定。没发时锚点不重置，位移继续累计。
+                if (dir == lastSentDir
+                        && (up || dy < 2f * cachedThreshold)) {
+                    return;
+                }
                 boolean accepted = UnifiedDock.onScrollDirectionExternal(
-                        act, dy < 0, Math.round(dy));
+                        act, up, Math.round(dy));
                 crossed = true;
-                lastDirectionUp = dy < 0;
-                if (lastDirectionUp) homeTopGen++;
+                lastDirectionUp = up;
+                lastSentDir = dir;
+                if (up) homeTopGen++;
                 if (accepted) {
-                    // 锚点重置：同一手势里反向滑过阈值能立刻再判定，
-                    // 首页下滑每滑一段复查一次到顶没到顶。
                     anchorY = e.getRawY();
                 } else {
                     // 不在收圆界面：这一手势不再判定。
@@ -129,8 +144,7 @@ public final class YoutubeScrollCollapse {
             if (downOnCircle) {
                 float tapDx = e.getRawX() - downX;
                 float tapDy = e.getRawY() - downY;
-                float tapSlop = Math.max(12f * density,
-                        ViewConfiguration.get(act).getScaledTouchSlop());
+                float tapSlop = Math.max(12f * cachedDensity, cachedSlop);
                 downOnCircle = false;
                 if (Math.abs(tapDx) <= tapSlop
                         && Math.abs(tapDy) <= tapSlop
@@ -149,7 +163,8 @@ public final class YoutubeScrollCollapse {
                 float dx = e.getRawX() - downX;
                 float dy = e.getRawY() - downY;
                 if (Math.abs(dy) > Math.abs(dx)
-                        && (dy < -threshold || dy > threshold)) {
+                        && (dy < -cachedThreshold
+                                || dy > cachedThreshold)) {
                     UnifiedDock.onScrollDirectionExternal(
                             act, dy < 0, Math.round(dy));
                     lastDirectionUp = dy < 0;
@@ -160,78 +175,48 @@ public final class YoutubeScrollCollapse {
             if (downStartAt == 0L && e.getRawY() > downY) {
                 downStartAt = e.getEventTime();
             }
-            // 首页惯性滑回顶部：抬手同帧先查一次，之后逐帧查到展开
-            // 或超时，不等 150/400/800ms；下面的有界延迟复查只作兜底。
+            // 首页惯性滑回顶部：抬手后限频复查到展开或超时。
+            // 只受理这一手势确实下滑过、且最后方向不是上滑的
+            // 手势；纯上滑/点按抬手不查到顶，免得列表本来就在
+            // 顶部把刚收的圆立刻展开（2026-12-27 日志）。
             if (downStartAt > 0L && !lastDirectionUp) {
                 int gen = ++homeTopGen;
                 long startAt = downStartAt;
                 long deadline = SystemClock.uptimeMillis() + 1500L;
-                scheduleHomeTopMoveCheck(act, e.getEventTime(), "抬手同帧");
-                scheduleHomeTopFrames(act, startAt, gen, deadline);
-            }
-            // 2026-12-27 日志：纯上滑收圆后无条件抬手复查，列表
-            // 本来就在顶部就把刚收的圆立刻展开，反复上滑反复展开。
-            // 到顶复查只受理这一手势确实下滑过、且最后方向不是
-            // 上滑的手势；纯上滑/点按抬手不查到顶。
-            if (downStartAt > 0L && !lastDirectionUp) {
-                scheduleTopChecks(act, 0);
+                scheduleHomeTopFrames(act, startAt, gen, deadline, 0L);
             }
         }
     }
 
-    /** 下滑一帧分发完立刻判定首页是否到顶（同一时刻只排一个）。 */
-    private static void scheduleHomeTopMoveCheck(Activity act, long eventAt,
-            String phase) {
-        if (homeTopCheckPending) return;
-        homeTopCheckPending = true;
-        long startAt = downStartAt;
-        int gen = homeTopGen;
-        try {
-            act.getWindow().getDecorView().post(() -> {
-                homeTopCheckPending = false;
-                if (gen != homeTopGen) return;
-                UnifiedDock.onHomeScrollTopImmediateExternal(
-                        act, startAt, eventAt, phase);
-            });
-        } catch (Throwable ignored) {
-            homeTopCheckPending = false;
-        }
-    }
-
-    /** 抬手惯性逐帧判定首页到顶：每帧绘制后查，查到同帧展开。 */
+    /** 抬手惯性复查首页到顶：限频约 48ms 一次，不逐帧抢主线程。 */
     private static void scheduleHomeTopFrames(Activity act, long startAt,
-            int gen, long deadline) {
+            int gen, long deadline, long lastCheckAt) {
         try {
             Choreographer.getInstance().postFrameCallback(frameTimeNanos -> {
                 if (gen != homeTopGen) return;
+                long now = SystemClock.uptimeMillis();
+                if (lastCheckAt > 0L && now - lastCheckAt < 48L) {
+                    if (now < deadline) {
+                        scheduleHomeTopFrames(act, startAt, gen, deadline,
+                                lastCheckAt);
+                    }
+                    return;
+                }
                 try {
                     act.getWindow().getDecorView().post(() -> {
                         if (gen != homeTopGen) return;
                         int result = UnifiedDock
                                 .onHomeScrollTopImmediateExternal(act, startAt,
-                                        frameTimeNanos / 1_000_000L, "惯性逐帧");
+                                        frameTimeNanos / 1_000_000L, "惯性复查");
                         if (result == 2
                                 && SystemClock.uptimeMillis() < deadline) {
-                            scheduleHomeTopFrames(act, startAt, gen, deadline);
+                            scheduleHomeTopFrames(act, startAt, gen, deadline,
+                                    SystemClock.uptimeMillis());
                         }
                     });
                 } catch (Throwable ignored) {
                 }
             });
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void scheduleTopChecks(Activity act, int step) {
-        long[] delays = {150L, 400L, 800L};
-        if (step >= delays.length) return;
-        try {
-            View decor = act.getWindow().getDecorView();
-            decor.postDelayed(() -> {
-                if (!UnifiedDock.onScrollTopCheckExternal(act)) {
-                    scheduleTopChecks(act, step + 1);
-                }
-            }, delays[step]);
         } catch (Throwable ignored) {
         }
     }

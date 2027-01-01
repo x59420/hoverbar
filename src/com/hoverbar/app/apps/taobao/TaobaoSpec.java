@@ -65,8 +65,15 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     }
     // 首页翻列表图标会变成另一个图标且有动画：选中图每轮
     // 重问（前景/动态图来去跟上），跟随窗拉长盖住动画。
+    // 五格全开（山口 2027-01-02：Dock 图标还有小图标
+    // 缓存）：共用层实心缓存只在没学到/来源不是本家图
+    // 时才重问本家，早期通用小图以「选中捕获」进缓存
+    // 后永远不重问、小图占住不变大。每轮重问本家直取
+    // 替换（TaobaoIcons 两态图有本家缓存、同对象返回，
+    // 不反复画），小图/占位图被本家拒绝不进缓存后
+    // 下一轮就能换上长大的图。
     @Override public boolean dynamicFillIcon(int index) {
-        return index == 0;
+        return true;
     }
     // 点击回顶部变回来（山口 2027-01-01）：原生点当前首页
     // 格走手势 onClickEvent→clickEvent 选中分支，里面是
@@ -109,6 +116,26 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public float iconDisplayDp() { return 30f; }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 1; }
+    // 视频收圆全套（山口 2027-01-02：淘宝视频收成圆那
+    // 一套弄上）：旧路只有 collapseOnHide 等宿主藏原生
+    // 栏才收，切进视频可能直接收、下滑/点圆没人展开、
+    // 无 30 秒自动收。改滑动方向机制（只开已有默认关
+    // 钩子，其它家不变）：切到视频格先展开，人在视频
+    // 里上滑收圆、下滑/点圆展开、停留 30 秒自动收，
+    // 方向信号本家 TaobaoVideoSwipe 旁观喂入。视频页
+    // 宿主本身会藏原生栏（collapseOnHide 原口径），
+    // 判定不要求原生栏显示，不然上滑藏栏当帧就被判
+    // 二级页全藏、圆出不来。代价：视频页点进同窗口
+    // 二级页可能还留圆/展开态，真机看。
+    @Override public boolean swipeDirectionCollapseTab() {
+        return true;
+    }
+    @Override public boolean swipeCollapseNativeBarMayHide() {
+        return true;
+    }
+    @Override public long scrollSurfaceAutoCollapseMs() {
+        return 30_000L;
+    }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TaobaoBaseColor.onSelectedChanged(bar, decor, selected);

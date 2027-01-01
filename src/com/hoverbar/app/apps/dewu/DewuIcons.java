@@ -69,9 +69,15 @@ public final class DewuIcons {
         }
     }
 
-    // tab_mall=得物 / tab_service=购买 / tab_trends=探索 /
-    // tab_user=我。比对时四套全试、认对上的那套，不靠格序
-    // 和格 id 硬映射，宿主调序/改 id 也不会认错格。
+    // 格序实测（2026-12-30/2027-01-01 日志）：格0 tab_trends
+    // =得物、格1 tab_mall=购买、格2 tab_service=探索、格3
+    // tab_user=我。官方包 6.7.0 aapt2 实测四套 id 与
+    // local12 哈希逐一对上（未选中浅色是矢量 aa0-aa3）。
+    // 比对只在本格图层 id 认出的那一套四图里比，不再四套
+    // 全试：2027-01-01 浅色日志格0线框对上「我」套、格2
+    // 对上「得物」套（差异 5-6%），线框墨迹稀疏、错格
+    // 线框全画布差异也能压进 8% 阈值，返回的另一态就是
+    // 错格图，两态看起来就乱了。图层 id 认不出才四套全试。
     private static final TabSet[] TAB_SETS = {
             new TabSet("得物", 0x7f081169, 0x7f08116b,
                     0x7f081168, 0x7f08116a),
@@ -88,6 +94,12 @@ public final class DewuIcons {
     // 比对差异率上限：同图不同栅格/压缩的噪声远低于此，
     // 错格/错态两图差异在两成以上。
     private static final float MATCH_MAX_DIFF = 0.08f;
+    // 墨迹形状差异上限（对称差/墨迹并集）：同字形换栅格/
+    // 平移 2px/缩放 95% 离线模拟 0.39-0.43，同格另一态
+    // 0.55-0.72、错格线框 0.66-0.80。浅色可见层是
+    // RootDrawable 动态图，栅格和本地矢量/位图差一截，
+    // 全画布差异超 8% 时靠形状认态，不靠颜色硬卡。
+    private static final float MATCH_MAX_MASK_DIFF = 0.45f;
     // 实心墨迹下限：官方选中 33-41%、未选中 13-18%。
     private static final float SOLID_MIN_INK = 0.28f;
 
@@ -218,26 +230,33 @@ public final class DewuIcons {
                     layers.toString(), visible, hidden);
         }
         float visibleInk = inkRatio(visibleBmp);
+        TabSet expected = tabForLayer(idName(visible));
         Match match;
         synchronized (CACHE) {
             match = lastMatchDr != null
                     && lastMatchDr.get() == visible.getDrawable()
+                    && (expected == null || lastMatch == null
+                            || lastMatch.tab == expected)
                     ? lastMatch : null;
         }
         if (match == null) {
-            match = matchLocal(cell, visibleBmp);
+            match = matchLocal(cell, visibleBmp, expected);
             synchronized (CACHE) {
                 lastMatchDr = new java.lang.ref.WeakReference<>(
                         visible.getDrawable());
                 lastMatch = match;
             }
         }
-        if (match != null && match.diff <= MATCH_MAX_DIFF) {
+        if (match != null && (match.diff <= MATCH_MAX_DIFF
+                || match.maskDiff <= MATCH_MAX_MASK_DIFF)) {
             int selId = wantSelected
                     ? (dark ? match.tab.selDark : match.tab.selLight)
                     : (dark ? match.tab.unselDark
                             : match.tab.unselLight);
-            Bitmap fill = normalizeInk(localFill(cell, selId));
+            // 两态同 252x192 原生画布直接喂，不再按墨迹框
+            // 逐态归一：0.2.222 归一后每态独立缩放居中，
+            // 原生相对大小/中心被抹掉，切格拖动字形跳。
+            Bitmap fill = localFill(cell, selId);
             if (fill == null || !hasInk(fill)) {
                 return fail(slot,
                         "可见层=" + layerName(visible) + " 对上本地"
@@ -271,6 +290,7 @@ public final class DewuIcons {
                             + "） 可见层=" + layerName(visible)
                             + " 当前态对上本地" + match.state
                             + " 差异=" + pct(match.diff)
+                            + " 墨迹形状差异=" + pct(match.maskDiff)
                             + " 可见墨迹框=" + inkBox(visibleBmp)
                             + " 墨迹=" + pct(visibleInk)
                             + " " + stateName + "墨迹框=" + inkBox(fill)
@@ -283,8 +303,8 @@ public final class DewuIcons {
                 : visibleInk < SOLID_MIN_INK) {
             // 本地四图对不上但可见层已是所要状态：活动动态图，
             // 可见层本身就是原生该态图，直接取它。
-            Bitmap fill = normalizeInk(
-                    scaleTo(visibleBmp, MATCH_W * 2, MATCH_H * 2));
+            Bitmap fill = scaleTo(visibleBmp,
+                    MATCH_W * 2, MATCH_H * 2);
             if (fill != null && hasInk(fill)) {
                 synchronized (CACHE) {
                     Entry e = new Entry();
@@ -329,14 +349,31 @@ public final class DewuIcons {
         TabSet tab;
         String state;
         float diff = 1f;
+        float maskDiff = 1f;
     }
 
-    /** 可见层当前图和四格本地四图逐一比对，取差异最小的。 */
-    private static Match matchLocal(View cell, Bitmap visibleBmp) {
+    /** 图层 id 认本格套：trend=得物 mall=购买 service=探索
+     *  user=我（日志实测格序，宿主调序也认图层不认格序）。 */
+    private static TabSet tabForLayer(String id) {
+        if (id == null) return null;
+        if (id.contains("tab_trend")) return TAB_SETS[0];
+        if (id.contains("tab_mall")) return TAB_SETS[1];
+        if (id.contains("tab_service")) return TAB_SETS[2];
+        if (id.contains("tab_user")) return TAB_SETS[3];
+        return null;
+    }
+
+    /** 可见层当前图和本格本地四图比对（认不出本格才四套
+     *  全试）。先挑过阈值的（全画布差异或墨迹形状差异），
+     *  过阈值里取全画布差异最小的定主题；都不过取形状
+     *  差异最小的只作诊断，不冒充。 */
+    private static Match matchLocal(View cell, Bitmap visibleBmp,
+                                    TabSet expected) {
         Bitmap probe = scaleTo(visibleBmp, MATCH_W, MATCH_H);
         if (probe == null) return null;
         Match best = null;
         for (TabSet tab : TAB_SETS) {
+            if (expected != null && tab != expected) continue;
             int[] ids = {tab.unselDark, tab.unselLight,
                     tab.selDark, tab.selLight};
             String[] states = {"未选中深色", "未选中浅色",
@@ -344,23 +381,33 @@ public final class DewuIcons {
             for (int i = 0; i < ids.length; i++) {
                 Bitmap local = localMatchBitmap(cell, ids[i]);
                 if (local == null) continue;
-                float diff = diffRatio(probe, local);
-                if (best == null || diff < best.diff) {
-                    best = new Match();
-                    best.tab = tab;
-                    best.state = states[i];
-                    best.diff = diff;
-                }
+                Match cand = new Match();
+                cand.tab = tab;
+                cand.state = states[i];
+                cand.diff = diffRatio(probe, local);
+                cand.maskDiff = maskDiffRatio(probe, local);
+                if (best == null || better(cand, best)) best = cand;
             }
         }
         if (probe != visibleBmp) probe.recycle();
         return best;
     }
 
+    private static boolean better(Match cand, Match best) {
+        boolean candOk = cand.diff <= MATCH_MAX_DIFF
+                || cand.maskDiff <= MATCH_MAX_MASK_DIFF;
+        boolean bestOk = best.diff <= MATCH_MAX_DIFF
+                || best.maskDiff <= MATCH_MAX_MASK_DIFF;
+        if (candOk != bestOk) return candOk;
+        return candOk ? cand.diff < best.diff
+                : cand.maskDiff < best.maskDiff;
+    }
+
     private static String matchDiag(Match match) {
         return match == null ? "无（本地图全取不到）"
                 : match.tab.name + match.state
-                        + " 差异=" + pct(match.diff);
+                        + " 差异=" + pct(match.diff)
+                        + " 墨迹形状差异=" + pct(match.maskDiff);
     }
 
     private static Bitmap fail(int index, String why,
@@ -397,10 +444,26 @@ public final class DewuIcons {
         return null;
     }
 
-    /** 图标层当前图栅格：只画 drawable 本体，不强制显形
-     * 画视图（setVisibility 会被共用层钩子认成角标变化、
-     * 自激一轮全量 refresh）；图为空如实记空。 */
+    /** 图标层当前图栅格：画视图本体（照原生 scaleType/
+     *  矩阵/tint），不改显隐不强制显形——旧 drawViewScaled
+     *  自激 refresh 是 setVisibility 引起的，画本身不改
+     *  状态。0.2.220 整理改只画 drawable 复制件后，浅色
+     *  RootDrawable 复制件不带宿主矩阵，栅格和本地图对
+     *  不上、错格线框反而先过阈值。视图没布局（0 尺寸）
+     *  才退 drawable 栅格；图为空如实记空。 */
     private static Bitmap layerBitmap(ImageView iv) {
+        if (iv.getWidth() > 0 && iv.getHeight() > 0) {
+            try {
+                Bitmap bmp = Bitmap.createBitmap(MATCH_W, MATCH_H,
+                        Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bmp);
+                canvas.scale(MATCH_W / (float) iv.getWidth(),
+                        MATCH_H / (float) iv.getHeight());
+                iv.draw(canvas);
+                if (hasInk(bmp)) return bmp;
+                bmp.recycle();
+            } catch (Throwable ignored) {}
+        }
         Drawable dr = iv.getDrawable();
         if (dr == null) return null;
         Bitmap bmp = raster(dr, MATCH_W, MATCH_H);
@@ -580,40 +643,6 @@ public final class DewuIcons {
         }
     }
 
-    /**
-     * 两态统一画布：本地图 252x192、通用捕获 156x156，
-     * 墨迹占比差一截（日志线框 50-62%、实心捕获 64-77%），
-     * 同塞 30dp 框字形大小跳、切格像闪。按墨迹框居中
-     * 归一到 192 方画布、长边占 72%，两态同大小同中心。
-     */
-    private static Bitmap normalizeInk(Bitmap bmp) {
-        if (bmp == null || bmp.isRecycled()) return bmp;
-        int w = bmp.getWidth(), h = bmp.getHeight();
-        int minX = w, minY = h, maxX = -1, maxY = -1;
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                if ((bmp.getPixel(x, y) >>> 24) > 40) {
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
-            }
-        }
-        if (maxX < 0) return bmp;
-        int inkW = maxX - minX + 1, inkH = maxY - minY + 1;
-        int size = 192;
-        float scale = size * 0.72f / Math.max(inkW, inkH);
-        Bitmap out = Bitmap.createBitmap(size, size,
-                Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(out);
-        canvas.translate(size / 2f, size / 2f);
-        canvas.scale(scale, scale);
-        canvas.translate(-(minX + inkW / 2f), -(minY + inkH / 2f));
-        canvas.drawBitmap(bmp, 0, 0, null);
-        return out;
-    }
-
     private static Bitmap scaleTo(Bitmap bmp, int w, int h) {
         if (bmp == null) return null;
         if (bmp.getWidth() == w && bmp.getHeight() == h) return bmp;
@@ -631,8 +660,8 @@ public final class DewuIcons {
         int h = Math.min(a.getHeight(), b.getHeight());
         int total = 0;
         int diff = 0;
-        int budget = (int) (((w + 1) / 2) * ((h + 1) / 2)
-                * MATCH_MAX_DIFF);
+        int fullTotal = ((w + 1) / 2) * ((h + 1) / 2);
+        int budget = (int) (fullTotal * MATCH_MAX_DIFF);
         for (int y = 0; y < h; y += 2) {
             for (int x = 0; x < w; x += 2) {
                 total++;
@@ -645,14 +674,33 @@ public final class DewuIcons {
                                 - ((pb >> 8) & 0xff)) > 32
                         || Math.abs((pa & 0xff) - (pb & 0xff)) > 32) {
                     if (++diff > budget) {
-                        // 早退只证明超阈值，返回已测下限，
-                        // 不写假的 100% 误导判读。
-                        return diff / (float) Math.max(1, total);
+                        // 早退只证明超阈值，返回已测差异占
+                        // 全画布的下限，不写假的 100%。
+                        return diff / (float) Math.max(1, fullTotal);
                     }
                 }
             }
         }
         return total == 0 ? 1f : diff / (float) total;
+    }
+
+    /** 墨迹形状差异：alpha 墨迹对称差/并集，隔点采样。
+     *  颜色/主题不参与，只认字形。 */
+    private static float maskDiffRatio(Bitmap a, Bitmap b) {
+        if (a == null || b == null) return 1f;
+        int w = Math.min(a.getWidth(), b.getWidth());
+        int h = Math.min(a.getHeight(), b.getHeight());
+        int sym = 0;
+        int union = 0;
+        for (int y = 0; y < h; y += 2) {
+            for (int x = 0; x < w; x += 2) {
+                boolean ia = (a.getPixel(x, y) >>> 24) > 40;
+                boolean ib = (b.getPixel(x, y) >>> 24) > 40;
+                if (ia || ib) union++;
+                if (ia != ib) sym++;
+            }
+        }
+        return union == 0 ? 1f : sym / (float) union;
     }
 
     private static boolean hasInk(Bitmap bmp) {

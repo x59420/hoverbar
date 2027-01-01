@@ -109,6 +109,15 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 进聊天同侧边真层级（山口 2027-01-01）：Dock 在下面
     // 被聊天层盖，不隐藏又出现，返回不慢一拍。
     @Override public boolean keepDockUnderOverlay() { return true; }
+    // 聊天覆盖采样只采 Dock 下面层（山口 2027-01-02
+    // 00:57 真机 0.2.223：点进聊天 Dock 会停止采样有
+    // 断层感，层级都没问题）。旧采样整棵 decor 都画，
+    // 盖住 Dock 的聊天层也采进玻璃，未盖部分折射聊天
+    // 假画面；手动下钻祖先支漏补 translationX/Y，主支
+    // 滑入平移采样图不跟。开已有默认关钩子只 QQ：只采
+    // Dock 下面层、祖先平移补齐、覆盖期间守卫每帧催
+    // 玻璃重录，层级口径不动。
+    @Override public boolean sampleBelowDockOnly() { return true; }
     // 藏栏时导航栏也压透明（山口 2027-01-01 17:11 真机：
     // 联系人/动态导航栏底色）。QQ 已开 keepDockUnderOverlay，
     // 滚动/进二级层原生栏藏着 Dock 还在下面，宿主这时写回

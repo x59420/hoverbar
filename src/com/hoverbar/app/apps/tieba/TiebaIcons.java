@@ -748,6 +748,39 @@ public final class TiebaIcons {
                 && !e.getClass().getName().contains("Lottie")) {
             return (View) e;
         }
+        // 2027-01-02 日志：字段 e 认不到，但格内明明有
+        // FrameLayout 79x100 里 ImageView 79x79 alpha=0.8
+        // 正在弹跳。宿主更新/Titan 热补丁下字段不可靠，
+        // 按官方包图标层 id 0x7f091229 认，认不到按结构认
+        // （图标框子层里带 drawable 的 ImageView，避开
+        // TbImageView 动图层和角标层）。
+        View byId = cell.findViewById(0x7f091229);
+        if (byId instanceof ImageView
+                && ((ImageView) byId).getDrawable() != null) {
+            return byId;
+        }
+        return findStaticIcon(cell, 0);
+    }
+
+    private static View findStaticIcon(View v, int depth) {
+        if (v == null || depth > 3) return null;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View c = g.getChildAt(i);
+                if (c == null) continue;
+                String cn = c.getClass().getName();
+                if (c instanceof ImageView
+                        && cn.equals("android.widget.ImageView")
+                        && ((ImageView) c).getDrawable() != null
+                        && c.getWidth() > 0
+                        && Math.abs(c.getWidth() - c.getHeight()) <= 4) {
+                    return c;
+                }
+                View f = findStaticIcon(c, depth + 1);
+                if (f != null) return f;
+            }
+        }
         return null;
     }
 
@@ -776,6 +809,15 @@ public final class TiebaIcons {
                 && !(f instanceof ImageView
                         && ((ImageView) f).getDrawable() == null)) {
             return (View) f;
+        }
+        // 字段不可靠时按官方包 id 认动图层 f/g。
+        for (int id : new int[] {0x7f092d15, 0x7f091228}) {
+            View v = cell.findViewById(id);
+            if (v != null && visible(v)
+                    && !(v instanceof ImageView
+                            && ((ImageView) v).getDrawable() == null)) {
+                return v;
+            }
         }
         // 静态层 e 藏着也认（宿主藏了不恢复，见 staticIconLayer）。
         return staticIconLayer(cell);
@@ -975,6 +1017,18 @@ public final class TiebaIcons {
         try {
             int resId = intField(cell, selected ? "p" : "o");
             int normalId = intField(cell, "o");
+            if (!isDrawableRes(cell, resId)) {
+                // 2027-01-02 日志：o=0x1c、p=0x1 根本不是
+                // 资源 id（宿主更新字段移位/热补丁），直取
+                // 全异常、拖动缺实心。扫格子全部 int 字段
+                // 找 drawable 资源 id 相邻对，按当前图标层
+                // 图与候选比对定哪张是当前态、另一张是对态。
+                int[] pair = scanStateResIds(cell, selected);
+                if (pair != null) {
+                    normalId = pair[0];
+                    resId = selected ? pair[1] : pair[0];
+                }
+            }
             if (resId == 0) {
                 Glass.warnOnce("tieba-fill-none-" + index + "-" + selected,
                         "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
@@ -1042,6 +1096,91 @@ public final class TiebaIcons {
                     "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index + " 异常 " + t);
             return null;
         }
+    }
+
+    private static boolean isDrawableRes(View cell, int id) {
+        if (id < 0x7f000000) return false;
+        try {
+            return "drawable".equals(cell.getResources()
+                    .getResourceTypeName(id));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 扫格子 int 字段找两态资源 id 对，返回 {线框,实心}。
+     * 候选须是 drawable 资源；相邻字段优先（o/p 本就相邻）。
+     * 定向：当前图标层图与哪张候选同墨迹，哪张就是当前态
+     * （格子选中与否由 isSelected/alpha 弹跳判，判不准时
+     * 按字段顺序 o 在前=线框、p 在后=实心）。
+     */
+    private static int[] scanStateResIds(View cell,
+                                         boolean selected) {
+        java.util.List<int[]> cands = new java.util.ArrayList<>();
+        Class<?> cls = cell.getClass();
+        int order = 0;
+        while (cls != null && cls != View.class) {
+            for (Field f : cls.getDeclaredFields()) {
+                order++;
+                if (f.getType() != int.class) continue;
+                try {
+                    f.setAccessible(true);
+                    int v = f.getInt(cell);
+                    if (isDrawableRes(cell, v)) {
+                        cands.add(new int[] {order, v});
+                    }
+                } catch (Throwable ignored) {}
+            }
+            cls = cls.getSuperclass();
+        }
+        if (cands.size() < 2) {
+            Glass.warnOnce("tieba-res-scan-" + cands.size(),
+                    "百度贴吧:两态资源扫描候选=" + cands.size()
+                            + " o=" + intField(cell, "o")
+                            + " p=" + intField(cell, "p")
+                            + " 字段里没有资源id，拖动暂用捕获学图");
+            return null;
+        }
+        int[] a = cands.get(0), b = cands.get(1);
+        for (int i = 0; i + 1 < cands.size(); i++) {
+            if (cands.get(i + 1)[0] - cands.get(i)[0] <= 2) {
+                a = cands.get(i); b = cands.get(i + 1); break;
+            }
+        }
+        // 当前态定向：图标层当前图墨迹框与候选比。
+        View layer = staticIconLayer(cell);
+        boolean cellSelected = cell.isSelected();
+        if (layer instanceof ImageView) {
+            Bitmap cur = raster(((ImageView) layer).getDrawable(),
+                    cell);
+            String curBox = inkBox(cur);
+            if (cur != null) cur.recycle();
+            for (int[] c : new int[][] {a, b}) {
+                try {
+                    Bitmap bmp = raster(cell.getResources()
+                            .getDrawable(c[1],
+                                    cell.getContext().getTheme()),
+                            cell);
+                    boolean same = curBox.equals(inkBox(bmp));
+                    if (bmp != null) bmp.recycle();
+                    if (same) {
+                        int other = c == a ? b[1] : a[1];
+                        Glass.logOnce("tieba-res-scan-ok",
+                                "百度贴吧:两态资源扫描定向 当前态资源="
+                                        + c[1] + " 对态=" + other
+                                        + " 格选中=" + cellSelected);
+                        return cellSelected
+                                ? new int[] {other, c[1]}
+                                : new int[] {c[1], other};
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        Glass.logOnce("tieba-res-scan-order",
+                "百度贴吧:两态资源扫描按字段序 线框=" + a[1]
+                        + " 实心=" + b[1]);
+        return new int[] {a[1], b[1]};
     }
 
     /**

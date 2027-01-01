@@ -196,6 +196,24 @@ public final class TaobaoIcons {
             applyOwnTransform(canvas, fg);
             fg.draw(canvas);
             if (!hasInk(bmp)) { bmp.recycle(); return null; }
+            // 小图不进画面（山口 2027-01-02：Dock 图标还有
+            // 小图标缓存）：前景图异步加载中/占位小图墨迹
+            // 只有画布一小截时不喂 Dock，退落定实心图，
+            // 下一轮刷新重问前景，图长大自动换上，不许
+            // 小图占住选中缓存不变大。
+            int[] ink = inkBounds(bmp);
+            if (ink != null && Math.max(ink[2] - ink[0] + 1,
+                    ink[3] - ink[1] + 1) < side * 0.35f) {
+                Glass.warnOnce("taobao-home-foreground-small",
+                        "淘宝:首页前景图太小不喂Dock 墨迹="
+                                + (ink[2] - ink[0] + 1) + "x"
+                                + (ink[3] - ink[1] + 1) + "/画布"
+                                + side + "px 前景=" + fg.getWidth()
+                                + "x" + fg.getHeight()
+                                + "px，退落定图下一轮重问");
+                bmp.recycle();
+                return null;
+            }
             Glass.logOnce("taobao-home-foreground",
                     "淘宝:首页选中图取前景层当前帧 前景="
                             + fg.getWidth() + "x" + fg.getHeight()
@@ -296,6 +314,92 @@ public final class TaobaoIcons {
         }
     }
 
+    /** 首页前景当前真生效没（守卫变回判定日志用）。 */
+    public static boolean homeForegroundEffective(View cell) {
+        return foregroundEffective(fieldView(cell,
+                "mIconForegroundView"));
+    }
+
+    /** 首页前景状态一句话（变回判定日志：前景/图标层/模式）。 */
+    public static String homeForegroundDescribe(View cell) {
+        View fg = fieldView(cell, "mIconForegroundView");
+        View icon = fieldView(cell, "mIconView");
+        return "前景=" + (fg == null ? "无"
+                : fg.getClass().getSimpleName() + " vis="
+                        + fg.getVisibility() + " alpha="
+                        + fg.getAlpha() + " 生效="
+                        + foregroundEffective(fg))
+                + " 图标层=" + (icon == null ? "无"
+                        : "vis=" + icon.getVisibility()
+                                + " alpha=" + icon.getAlpha())
+                + " mode=" + fieldValue(cell,
+                        "mForegroundViewDisplayMode")
+                + " mMode=" + fieldValue(cell, "mMode");
+    }
+
+    /**
+     * drawable 身份：对象身份+固有尺寸+内含位图身份。
+     * 宿主动态图常是同一 drawable 对象原地换位图
+     * （TUrlImageView 异步加载），只认对象身份时变图/
+     * 变回签名都不变、缓存也不失效，就是变了不变
+     * 回去和小图占缓存不变大。位图身份变了签名/缓存
+     * 键跟着变，当帧重问重画。
+     */
+    private static String drawableIdentity(Drawable d, int depth) {
+        if (d == null) return "无";
+        StringBuilder sb = new StringBuilder();
+        sb.append(System.identityHashCode(d)).append(':')
+                .append(d.getIntrinsicWidth()).append('x')
+                .append(d.getIntrinsicHeight());
+        if (depth < 3) {
+            try {
+                if (d instanceof android.graphics.drawable
+                        .BitmapDrawable) {
+                    android.graphics.Bitmap b =
+                            ((android.graphics.drawable
+                                    .BitmapDrawable) d).getBitmap();
+                    sb.append("/bmp=").append(b == null ? "无"
+                            : System.identityHashCode(b) + ":"
+                                    + b.getWidth() + "x"
+                                    + b.getHeight());
+                } else if (d instanceof android.graphics.drawable
+                        .LayerDrawable) {
+                    android.graphics.drawable.LayerDrawable l =
+                            (android.graphics.drawable
+                                    .LayerDrawable) d;
+                    for (int i = 0; i < l.getNumberOfLayers()
+                            && i < 4; i++) {
+                        sb.append('/').append(drawableIdentity(
+                                l.getDrawable(i), depth + 1));
+                    }
+                } else if (d instanceof android.graphics.drawable
+                        .DrawableContainer) {
+                    sb.append('/').append(drawableIdentity(
+                            ((android.graphics.drawable
+                                    .DrawableContainer) d)
+                                    .getCurrent(), depth + 1));
+                } else if (d instanceof android.graphics.drawable
+                        .DrawableWrapper) {
+                    sb.append('/').append(drawableIdentity(
+                            ((android.graphics.drawable
+                                    .DrawableWrapper) d)
+                                    .getDrawable(), depth + 1));
+                }
+            } catch (Throwable ignored) {}
+        }
+        return sb.toString();
+    }
+
+    /** 变换分桶：滑出/缩放变回时签名跟着变，不逐帧重启。 */
+    private static String transformBucket(View v) {
+        if (v == null) return "无";
+        return "t" + Math.round(v.getTranslationX() / 8f) + ","
+                + Math.round(v.getTranslationY() / 8f)
+                + "s" + Math.round(v.getScaleX() * 20f) + ","
+                + Math.round(v.getScaleY() * 20f)
+                + "r" + Math.round(v.getRotation());
+    }
+
     /**
      * 首页前景签名：变图/变回任一入口没走换图钩子时，守卫
      * 靠签名变化认出来。认身份/显隐/drawable 身份/内容
@@ -313,11 +417,13 @@ public final class TaobaoIcons {
                             + "/a" + alphaBucket(fg.getAlpha())
                             + "/" + fg.getWidth() + "x"
                             + fg.getHeight());
+            sb.append("/").append(transformBucket(fg));
             if (fg instanceof ImageView) {
-                Drawable d = ((ImageView) fg).getDrawable();
-                sb.append("/drawable=").append(d == null ? "无"
-                        : System.identityHashCode(d));
+                sb.append("/drawable=").append(drawableIdentity(
+                        ((ImageView) fg).getDrawable(), 0));
             }
+            sb.append("/bg=").append(drawableIdentity(
+                    fg == null ? null : fg.getBackground(), 0));
             if (fg instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) fg;
                 sb.append("/子层=").append(g.getChildCount());
@@ -326,20 +432,24 @@ public final class TaobaoIcons {
                     sb.append(',').append(c.getVisibility())
                             .append('a')
                             .append(alphaBucket(c.getAlpha()));
+                    sb.append(transformBucket(c));
                     if (c instanceof ImageView) {
-                        Drawable d = ((ImageView) c).getDrawable();
-                        sb.append(':').append(d == null ? "无"
-                                : System.identityHashCode(d));
+                        sb.append(':').append(drawableIdentity(
+                                ((ImageView) c).getDrawable(), 0));
                     }
                 }
             }
             sb.append(" icon=").append(icon == null ? "无"
                     : icon.getVisibility() + "a"
                             + alphaBucket(icon.getAlpha())
-                            + "/bg" + (icon.getBackground() == null
-                                    ? "无" : String.valueOf(System
-                                            .identityHashCode(icon
-                                                    .getBackground()))));
+                            + "/" + transformBucket(icon)
+                            + "/bg" + drawableIdentity(
+                                    icon.getBackground(), 0));
+            sb.append(" selDraw=").append(drawableIdentity(
+                    fieldDrawable(cell, "mSelectedDrawable"), 0));
+            sb.append(" unselDraw=").append(drawableIdentity(
+                    fieldDrawable(cell, "mUnSelectedDrawable"), 0));
+            sb.append(" mMode=").append(fieldValue(cell, "mMode"));
             sb.append(" mode=").append(
                     fieldValue(cell, "mForegroundViewDisplayMode"));
             sb.append(" sel=").append(fieldValue(cell, "mSelected"));
@@ -478,8 +588,8 @@ public final class TaobaoIcons {
                             .UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration
                             .UI_MODE_NIGHT_YES ? 1 : 0;
-            String key = System.identityHashCode(selected) + "|"
-                    + System.identityHashCode(unselected) + "|"
+            String key = drawableIdentity(selected, 0) + "|"
+                    + drawableIdentity(unselected, 0) + "|"
                     + iconView.getWidth() + "x"
                     + iconView.getHeight() + "|" + dark + "|"
                     + fieldValue(cell, "mSelectedColorFilter")
@@ -543,6 +653,22 @@ public final class TaobaoIcons {
                 if (shot != null) shot.recycle();
                 return null;
             }
+            // 小图不进缓存（山口 2027-01-02）：字形墨迹高
+            // 不到画布 38%（原生约 76%）是异步占位/小图
+            // 还没长大，进缓存就占住不变大。不缓存不冷却，
+            // 返回 null 下一轮刷新重问（五格 dynamicFill
+            // 每轮重问实心、线框每轮重问），图长大自动换。
+            int[] ink = inkBounds(shot);
+            int inkH = ink == null ? 0 : ink[3] - ink[1] + 1;
+            if (inkH < shot.getHeight() * 0.38f) {
+                Glass.warnOnce("taobao-icon-small-" + index
+                                + stateName + key,
+                        diag + " 结果=小图不进缓存 墨迹高=" + inkH
+                                + "/" + shot.getHeight()
+                                + "px，下一轮重问");
+                shot.recycle();
+                return null;
+            }
             synchronized (TaobaoIcons.class) {
                 cacheBmp[index] = shot;
                 cacheKey[index] = key;
@@ -577,15 +703,25 @@ public final class TaobaoIcons {
         int w = iconView.getWidth();
         int h = iconView.getHeight();
         if (w <= 0 || h <= 0) return null;
-        int side = Math.max(1, Math.round(
-                Math.min(w, h) * CANVAS_DP / NATIVE_CANVAS_DP));
+        // 固定 30dp 画布（山口 2027-01-02 小图标缓存）：
+        // 旧路画布边长跟图标层当刻尺寸走，层还没布局到
+        // 52dp 时画出小图进缓存，显示框里字形占比虽对
+        // 像素却小、缓存键不变就一直小。画布恒 30dp，
+        // 图标层坐标等比缩放进画布，层小就放大画、
+        // 层大就缩小画，字形大小恒定；缓存键带层尺寸，
+        // 层长大后重画更清晰的一张替换。
+        int side = Math.max(1, Math.round(CANVAS_DP * density));
+        float bandSide = Math.min(w, h) * CANVAS_DP
+                / NATIVE_CANVAS_DP;
+        float k = bandSide > 0 ? side / bandSide : 1f;
         float centerX = w / 2f;
         float centerY = h * GLYPH_CENTER_Y_DP / NATIVE_CANVAS_DP;
         Bitmap bmp = Bitmap.createBitmap(side, side,
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
-        canvas.translate(side / 2f - centerX,
-                side / 2f - centerY);
+        canvas.translate(side / 2f - centerX * k,
+                side / 2f - centerY * k);
+        canvas.scale(k, k);
         if (target != null) {
             Rect oldBounds = new Rect(target.getBounds());
             int oldAlpha = target.getAlpha();
@@ -656,6 +792,26 @@ public final class TaobaoIcons {
         }
         return bestN == 0 ? "无墨迹"
                 : "0x" + Integer.toHexString(0xff000000 | best);
+    }
+
+    /** 墨迹包围盒 [minX,minY,maxX,maxY]，无墨迹返回 null。 */
+    private static int[] inkBounds(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return null;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((bmp.getPixel(x, y) >>> 24) > 24) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        return maxX < 0 ? null
+                : new int[]{minX, minY, maxX, maxY};
     }
 
     /** 墨迹包围盒（图内坐标），日志验字形在框内偏没偏。 */
