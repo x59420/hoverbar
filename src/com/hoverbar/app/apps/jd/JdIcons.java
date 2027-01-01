@@ -73,19 +73,26 @@ import java.util.WeakHashMap;
  * bitmap 身份判变重裁，不拿旧缓存顶新图。
  *
  * <p>首页回顶部箭头是动图（山口 2026-12-28 01:59 真机截图
- * 红圈+02:00 强调箭头是动图）：官方包 16.2.85 实证图标层
- * NavigationIconView extends JDLottieAnimationView，首页上滑
- * 宿主 updateIconForHome(HomeTabsEntry) 换首页特殊入口，
- * tabType=5 时 palyLottie 把服务端 lottieString 设进图标层
- * 本体 playAnimation() 播，joyRadioStateDrawable 是同入口
- * 静态图；回顶 updateIconForHome(...,1) 清 joy 入口、回
- * clickDrawable。旧取图只读 clickDrawable.bitmap 静态图，
- * 箭头动图帧一张没进 Dock、画面冻住。改只京东：格0 选中
- * 且 joy 入口在或 Lottie 正在播时，实心直取改画图标层本体
- * 当前帧（同裁墨迹同方画布），播放中京东分类自起约 30fps
- * 跟帧触发刷新（借格内标签 setText 同值走共用刷新触发，
- * 不碰 Lottie 的 setImageDrawable 以免清掉动画），播完/
- * 回顶/切格停跟帧并补刷落定帧。京东不去底色不动。
+ * 红圈+02:00 强调箭头是动图；2027-01-01 真机追问还没
+ * 找到另外一个图标）：官方包 16.2.85 拆包实证 Ai 界面
+ * 箭头不走 joy 入口——AiNavigationButton.changeTabIcon
+ * 在首页格+默认皮肤+UI14 时直接 return false，
+ * updateIconForHome 根本不会被调用，旧路钩它永远不响、
+ * 取的又是被藏起来的原图标层，Dock 里永远是首页图。
+ * 真路子是引导图标：changeTabGuideState(0, GuideIconEntry)
+ * 把原图标层 INVISIBLE，格内另加独立 LottieAnimationView
+ * （20dp）播回顶部箭头，播完落定帧留在该层；回顶部/
+ * 下滑回顶 changeTabGuideState(1, null) 摘箭头层、原
+ * 图标层恢复；切走 setDefault 箭头层 GONE 但引导状态
+ * 还在，切回 setClick 重新显示。改只京东：JdEntry 精确
+ * 钩 changeTabGuideState 当帧通知逐帧跟随，格0 引导
+ * 状态在（naviIconView.getGuideIconEntry 非空）时实心
+ * 直取改画箭头层当前帧（同裁墨迹同方画布），播放中
+ * 京东分类自起约 30fps 跟帧触发刷新（借格内标签
+ * setText 同值走共用刷新触发），播完落定箭头照旧取
+ * 箭头层末帧、回顶引导状态清掉自动回 clickDrawable
+ * 首页图。非 Ai 皮肤 joy 路（updateIconForHome/
+ * joyRadioStateDrawable）保留同口径。京东不去底色不动。
  *
  * <p>日志逐格记来源/原图尺寸/墨迹框/取图尺寸/显示墨迹
  * dp，退回上次图也记原因，下一轮能证明哪格哪次变小。
@@ -123,6 +130,9 @@ public final class JdIcons {
     private static boolean tickerRunning;
     private static long tickerDeadlineMs;
     private static boolean tickerSawPlaying;
+    // 上次取到的引导箭头帧：composition 异步还没回来/箭头层
+    // 一时画不出时退它，不让首页图在箭头状态里冒充。
+    private static Bitmap lastGuideFrame;
 
     /** 选中态（实心）直取：clickDrawable.bitmap。 */
     public static Bitmap selectedIcon(int index, View cell) {
@@ -188,7 +198,8 @@ public final class JdIcons {
 
 
     /**
-     * 宿主 updateIconForHome 换完图当帧（JdEntry 精确钩子）：
+     * 宿主 updateIconForHome 换完图当帧（JdEntry 精确钩子，
+     * 非 Ai 皮肤 joy 路；Ai 界面走 onHomeGuideChanged）：
      * mode=0 翻列表变回顶部箭头、mode=1 回顶变回首页，
      * 两边原生都有 Lottie 变化过程。立刻通知 Dock 逐帧
      * 跟随格0（animIcon 逐帧取图标层当前帧），并起有界
@@ -241,9 +252,197 @@ public final class JdIcons {
         });
     }
 
-    /** 首页特殊入口（回顶部箭头等）在场：joy 静态图或 Lottie 播放中。 */
+    /** 格子 navigationId（首页格=0）；读不到返回 -1。 */
+    static int navigationIdOf(View button) {
+        Object v = callNoArg(button, "getNavigationId");
+        if (v instanceof Number) return ((Number) v).intValue();
+        Object f = field(button, "navigationId");
+        return f instanceof Number ? ((Number) f).intValue() : -1;
+    }
+
+    /** 引导/首页 entry 字段实测（日志用，读不到为 null）。 */
+    static Object entryField(Object entry, String name) {
+        return field(entry, name);
+    }
+
+    static String entryLottieDesc(Object entry) {
+        Object lottie = field(entry, "lottieString");
+        return lottie instanceof String
+                && ((String) lottie).length() > 0
+                ? "有(" + ((String) lottie).length() + "字)" : "无";
+    }
+
+    /**
+     * 宿主 changeTabGuideState 换完当帧（JdEntry 精确钩子，
+     * Ai 界面首页箭头真路子）：mode=0 上滑变回顶部箭头、
+     * mode=1 回顶部/下滑回顶变回首页。立刻通知 Dock 逐帧
+     * 跟随格0，并起有界跟帧兜底异步 composition 加载。
+     * 日志记 entry 与箭头层实测，下一轮能分清是服务端没
+     * 下发、箭头层没认到还是跟帧没跑。
+     */
+    public static void onHomeGuideChanged(View button, int mode,
+            Object entry) {
+        View iconView = findIconView(button);
+        View guide = guideLottieView(button, iconView, 0);
+        Glass.log("京东:首页引导箭头 mode=" + mode
+                + " resType=" + field(entry, "resType")
+                + " actionType=" + field(entry, "actionType")
+                + " lottieString=" + entryLottieDesc(entry)
+                + " 静态icon=" + (field(entry, "icon") != null
+                        ? "有" : "无")
+                + " 箭头层=" + (guide == null ? "没认到"
+                        : guide.getClass().getSimpleName() + " "
+                                + guide.getWidth() + "x"
+                                + guide.getHeight() + " vis="
+                                + guide.getVisibility())
+                + " 原图标层vis=" + (iconView == null ? "没认到"
+                        : String.valueOf(iconView.getVisibility()))
+                + " 引导状态=" + (guideEntryOf(iconView) != null
+                        ? "在" : "无")
+                + " 播放中=" + (guide != null && isAnimating(guide))
+                + "，当帧逐帧跟随格0");
+        if (mode == 1) lastGuideFrame = null;
+        View bar = null;
+        View cur = button;
+        for (int i = 0; i < 6 && cur != null; i++) {
+            if (cur.getClass().getName()
+                    .endsWith(".AiNavigationGroup")) {
+                bar = cur;
+                break;
+            }
+            Object parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        final View targetBar = bar;
+        button.post(() -> {
+            if (targetBar != null) {
+                UnifiedDock.selectedChangedExternal(targetBar, 0);
+            } else {
+                Glass.warnOnce("jd-guide-hook-no-bar",
+                        "京东:首页引导箭头没认到 AiNavigationGroup"
+                                + " 祖先，逐帧跟随没启动，"
+                                + "只靠跟帧兜底");
+            }
+            ensureHomeTicker(button);
+        });
+    }
+
+    /** 引导状态在场：宿主把 GuideIconEntry 记在原图标层上。 */
+    private static Object guideEntryOf(View iconView) {
+        return iconView == null ? null
+                : callNoArg(iconView, "getGuideIconEntry");
+    }
+
+    private static boolean guideActive(View iconView) {
+        return guideEntryOf(iconView) != null;
+    }
+
+    /**
+     * 格内独立箭头层：Ai 格子另加的 LottieAnimationView 本体
+     * （类名精确相等，原图标层是 AiNavigationIconView 子类
+     * 不会误认）。切走时它 GONE 但还在树上，照样认——
+     * 拖动照到首页露的应是落定箭头，同切回 setClick 重新
+     * 显示的那张。
+     */
+    private static View guideLottieView(View v, View iconView,
+            int depth) {
+        if (v == null || depth > 4) return null;
+        if (v != iconView && "com.airbnb.lottie.LottieAnimationView"
+                .equals(v.getClass().getName())) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = guideLottieView(g.getChildAt(i),
+                        iconView, depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 引导箭头当前帧：画箭头层本体（Lottie 当前帧/落定末帧
+     * 就在它身上），摘背景防底色烤进图、画完恢复；同裁墨迹
+     * 同方画布，20dp 框里和落定图同大小。composition 异步
+     * 还没回来画不出墨迹时退上次箭头帧并续跟帧，再退 null
+     * 走旧路，不拿首页图冒充箭头落定图。
+     */
+    private static Bitmap captureGuideFrame(int index, View cell,
+            View iconView) {
+        try {
+            View guide = guideLottieView(cell, iconView, 0);
+            if (guide == null) {
+                Glass.warnOnce("jd-guide-layer-missing",
+                        "京东:首页引导状态在但格内没认到独立"
+                                + " LottieAnimationView 箭头层，"
+                                + "箭头帧取不到");
+                return lastGuideFrame != null
+                        && !lastGuideFrame.isRecycled()
+                        ? lastGuideFrame : null;
+            }
+            int w = guide.getWidth();
+            int h = guide.getHeight();
+            Bitmap frame = null;
+            Rect ink = null;
+            if (w > 0 && h > 0) {
+                Bitmap bmp = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                Drawable bg = guide.getBackground();
+                try {
+                    guide.setBackground(null);
+                    guide.draw(new Canvas(bmp));
+                } finally {
+                    guide.setBackground(bg);
+                }
+                ink = inkBox(bmp);
+                if (ink != null) frame = bmp; else bmp.recycle();
+            }
+            if (frame == null || ink == null) {
+                Glass.logOnce("jd-guide-frame-not-ready",
+                        "京东:首页引导箭头层还没画出墨迹 箭头层="
+                                + w + "x" + h + " vis="
+                                + guide.getVisibility()
+                                + " 播放中=" + isAnimating(guide)
+                                + "（composition 异步未到，"
+                                + "跟帧续跑等它）");
+                ensureHomeTicker(cell);
+                return lastGuideFrame != null
+                        && !lastGuideFrame.isRecycled()
+                        ? lastGuideFrame : null;
+            }
+            Entry entry = trimToSquare(frame, ink, cell);
+            if (entry == null) return null;
+            entry.route = "首页引导箭头当前帧(独立Lottie层)";
+            remember(index, true, entry);
+            lastGuideFrame = entry.out;
+            Object progress = callNoArg(guide, "getProgress");
+            Glass.logOnce("jd-guide-frame",
+                    "京东:首页引导箭头 格0 来源=" + entry.route
+                            + " 箭头层=" + w + "x" + h
+                            + " vis=" + guide.getVisibility()
+                            + " 墨迹框=" + ink.left + "," + ink.top
+                            + "-" + ink.right + "," + ink.bottom
+                            + " 取图=" + entry.out.getWidth() + "x"
+                            + entry.out.getHeight()
+                            + " 播放中=" + isAnimating(guide)
+                            + " progress=" + progress);
+            return entry.out;
+        } catch (Throwable t) {
+            Glass.warnOnce("jd-guide-frame-fail",
+                    "京东:首页引导箭头当前帧取图失败 " + t
+                            + "，退上次箭头帧/旧路");
+            return lastGuideFrame != null
+                    && !lastGuideFrame.isRecycled()
+                    ? lastGuideFrame : null;
+        }
+    }
+
+    /** 首页特殊入口（回顶部箭头等）在场：引导状态、joy 静态图或 Lottie 播放中。 */
     private static boolean homeDynamicActive(View iconView) {
-        return field(iconView, "joyRadioStateDrawable") != null
+        return guideActive(iconView)
+                || field(iconView, "joyRadioStateDrawable") != null
                 || isAnimating(iconView);
     }
 
@@ -363,7 +562,12 @@ public final class JdIcons {
                         && cell.isAttachedToWindow()
                         && Boolean.TRUE.equals(
                                 field(iconView, "isCheck"));
-                boolean playing = attached && isAnimating(iconView);
+                View guide = attached
+                        ? guideLottieView(cell, iconView, 0) : null;
+                boolean playing = attached
+                        && (isAnimating(iconView)
+                                || (guide != null
+                                        && isAnimating(guide)));
                 if (playing) tickerSawPlaying = true;
                 triggerHomeRefresh(cell);
                 long now = android.os.SystemClock.uptimeMillis();
@@ -456,6 +660,21 @@ public final class JdIcons {
             if (iconView == null) {
                 return fallback(index, selected, state,
                         "格内没认到 AiNavigationIconView");
+            }
+            if (selected && index == 0 && guideActive(iconView)) {
+                // Ai 界面箭头真路子：原图标层已被宿主藏起来，
+                // 箭头在格内独立 Lottie 层，取它当前帧/落定
+                // 末帧。取不到（composition 未到）退上次箭头
+                // 帧，都没有才落到下面旧路暂显并靠跟帧换上。
+                Bitmap guideFrame = captureGuideFrame(index, cell,
+                        iconView);
+                if (guideFrame != null) {
+                    View guide = guideLottieView(cell, iconView, 0);
+                    if (guide != null && isAnimating(guide)) {
+                        ensureHomeTicker(cell);
+                    }
+                    return guideFrame;
+                }
             }
             if (selected && index == 0
                     && homeDynamicActive(iconView)) {

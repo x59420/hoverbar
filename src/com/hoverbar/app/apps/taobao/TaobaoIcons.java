@@ -169,6 +169,84 @@ public final class TaobaoIcons {
         canvas.translate(-px, -py);
     }
 
+    /** 首页格（栏内 TabWidget 第一格 NavigationTabIndicatorView）。 */
+    public static View findHomeCell(View bar) {
+        return findHomeCell(bar, 0);
+    }
+
+    private static View findHomeCell(View v, int depth) {
+        if (v == null || depth > 3) return null;
+        if (v.getClass().getName().endsWith(
+                ".NavigationTabIndicatorView")) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = findHomeCell(g.getChildAt(i), depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /** 前景层（变后图标本体）；不可见/没装返回 null。 */
+    public static View foregroundView(View cell) {
+        try {
+            View fg = fieldView(cell, "mIconForegroundView");
+            if (fg == null || fg.getVisibility() != View.VISIBLE
+                    || fg.getWidth() <= 0 || fg.getHeight() <= 0) {
+                return null;
+            }
+            return fg;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 首页前景签名：变图/变回任一入口没走换图钩子时，守卫
+     * 靠签名变化认出来。只认身份/显隐/有效/drawable 身份，
+     * 不认 alpha/scale 动画中间值（过渡帧跟随窗逐帧取）。
+     */
+    public static String homeForegroundSignature(View cell) {
+        try {
+            View fg = fieldView(cell, "mIconForegroundView");
+            View icon = fieldView(cell, "mIconView");
+            StringBuilder sb = new StringBuilder();
+            sb.append("fg=").append(fg == null ? "无"
+                    : System.identityHashCode(fg)
+                            + "/" + fg.getVisibility()
+                            + "/" + fg.getWidth() + "x"
+                            + fg.getHeight());
+            if (fg instanceof ImageView) {
+                Drawable d = ((ImageView) fg).getDrawable();
+                sb.append("/drawable=").append(d == null ? "无"
+                        : System.identityHashCode(d));
+            }
+            if (fg instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) fg;
+                sb.append("/子层=").append(g.getChildCount());
+                for (int i = 0; i < g.getChildCount() && i < 4; i++) {
+                    View c = g.getChildAt(i);
+                    sb.append(',').append(c.getVisibility());
+                    if (c instanceof ImageView) {
+                        Drawable d = ((ImageView) c).getDrawable();
+                        sb.append(':').append(d == null ? "无"
+                                : System.identityHashCode(d));
+                    }
+                }
+            }
+            sb.append(" icon=").append(icon == null ? "无"
+                    : String.valueOf(icon.getVisibility()));
+            sb.append(" mode=").append(
+                    fieldValue(cell, "mForegroundViewDisplayMode"));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "签名异常" + t;
+        }
+    }
+
     private static int cellIndex(View cell) {
         Object po = cell.getParent();
         if (po instanceof ViewGroup) {

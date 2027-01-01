@@ -52,6 +52,20 @@ import java.util.WeakHashMap;
  * 补偿共用层记账被拦截污染（origNavColor 会存成透明）。
  * 二级页是新 Activity 就是新窗口自动排除；同窗口从首页开、
  * 栏藏着选中格仍0的二级页会被误拦，真机要验这一格。
+ *
+ * 多多视频去圈处返回导航栏底色出现（山口 2027-01-01
+ * 16:57 截图圈：左上个人、右上搜索/相机、头像关注、评论、
+ * 分享）：视频格1原生栏本身就藏着（swipeCollapseNativeBar
+ * MayHide），旧门控只认栏显示中或选中格0，视频格门控是关
+ * 的——去二级页/弹层再返回时宿主写回的导航栏色没人拦，
+ * 预绘制守卫门控关分支还会把记住的原色主动写回去，返回
+ * 后底色就停在导航区；同格复查同选中格跳过/封顶也没人
+ * 重压。改法只拼多多：门控加选中格1（视频主界面同首页
+ * 上滑藏栏口径，keepNavTransparentWhenBarHidden 本就开），
+ * 写回当场拦透明、预绘制守卫返回帧重压（含分隔线/对比度
+ * 只写回其一也触发），不再往视频格写回原色。代价：同窗口
+ * 从视频开的二级页/弹层导航区也透明（新 Activity 新窗口
+ * 照旧排除），真机看评论/分享弹层底边。
  * 钩子挂不上明说，退到 decor 预绘制守卫逐帧查色重压。
  *
  * 领券一直闪（山口同日 20:17，日志同上）：日志领券格2只
@@ -90,6 +104,7 @@ public final class PddBaseColor {
     private static volatile boolean pendingRestore;
     private static volatile int interceptCount;
     private static volatile long lastInterceptLogMs;
+    private static volatile long lastPreDrawLogMs;
     private static volatile boolean navHookInstalled;
     private static ViewTreeObserver.OnPreDrawListener preDrawGuard;
     private static WeakReference<ViewGroup> preDrawDecor;
@@ -146,7 +161,12 @@ public final class PddBaseColor {
         }
     }
 
-    /** 门控：登记主窗口、栏还挂着、栏显示中或选中格0（首页上滑藏栏）。 */
+    /**
+     * 门控：登记主窗口、栏还挂着、栏显示中或选中格0/1。
+     * 格0首页上滑藏栏、格1多多视频原生栏本身藏着，两格都
+     * 是主界面藏栏，导航区照旧透明；去二级页返回写回的色
+     * 在这两格都要拦（2027-01-01 视频返回底色）。
+     */
     private static boolean guardOpen(Window w) {
         ViewGroup decor = guardDecor == null ? null : guardDecor.get();
         View bar = guardBar == null ? null : guardBar.get();
@@ -157,7 +177,7 @@ public final class PddBaseColor {
             return false;
         }
         if (!bar.isAttachedToWindow()) return false;
-        return bar.isShown() || guardSelected == 0;
+        return bar.isShown() || guardSelected == 0 || guardSelected == 1;
     }
 
     private static Window windowOf(ViewGroup decor) {
@@ -194,8 +214,29 @@ public final class PddBaseColor {
                 View bar = guardBar == null ? null : guardBar.get();
                 if (w == null || bar == null) return true;
                 if (guardOpen(w)) {
-                    if (w.getNavigationBarColor() != 0) {
-                        UnifiedDock.reapplyTransparentNavExternal(bar);
+                    // 返回主界面那帧宿主可能只写回分隔线/对比度
+                    // 不写导航栏色，只查色会漏，底色照样出现。
+                    int navBefore = w.getNavigationBarColor();
+                    boolean dividerBack = android.os.Build.VERSION.SDK_INT >= 28
+                            && w.getNavigationBarDividerColor() != 0;
+                    boolean contrastBack = android.os.Build.VERSION.SDK_INT >= 29
+                            && w.isNavigationBarContrastEnforced();
+                    if (navBefore != 0 || dividerBack || contrastBack) {
+                        int navAfter = UnifiedDock
+                                .reapplyTransparentNavExternal(bar);
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (now - lastPreDrawLogMs > 5000L) {
+                            lastPreDrawLogMs = now;
+                            Glass.log("拼多多:导航栏预绘制守卫重压透明"
+                                    + " 选中格=" + guardSelected
+                                    + " 原生栏=" + (bar.isShown()
+                                            ? "显示" : "藏")
+                                    + " 导航栏色=0x"
+                                    + Integer.toHexString(navBefore)
+                                    + "->0x" + Integer.toHexString(navAfter)
+                                    + " 分隔线写回=" + dividerBack
+                                    + " 对比度写回=" + contrastBack);
+                        }
                     }
                 } else if (pendingRestore
                         && w.getNavigationBarColor() == 0

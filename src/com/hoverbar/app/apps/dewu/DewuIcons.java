@@ -237,7 +237,7 @@ public final class DewuIcons {
                     ? (dark ? match.tab.selDark : match.tab.selLight)
                     : (dark ? match.tab.unselDark
                             : match.tab.unselLight);
-            Bitmap fill = localFill(cell, selId);
+            Bitmap fill = normalizeInk(localFill(cell, selId));
             if (fill == null || !hasInk(fill)) {
                 return fail(slot,
                         "可见层=" + layerName(visible) + " 对上本地"
@@ -283,7 +283,8 @@ public final class DewuIcons {
                 : visibleInk < SOLID_MIN_INK) {
             // 本地四图对不上但可见层已是所要状态：活动动态图，
             // 可见层本身就是原生该态图，直接取它。
-            Bitmap fill = scaleTo(visibleBmp, MATCH_W * 2, MATCH_H * 2);
+            Bitmap fill = normalizeInk(
+                    scaleTo(visibleBmp, MATCH_W * 2, MATCH_H * 2));
             if (fill != null && hasInk(fill)) {
                 synchronized (CACHE) {
                     Entry e = new Entry();
@@ -579,6 +580,40 @@ public final class DewuIcons {
         }
     }
 
+    /**
+     * 两态统一画布：本地图 252x192、通用捕获 156x156，
+     * 墨迹占比差一截（日志线框 50-62%、实心捕获 64-77%），
+     * 同塞 30dp 框字形大小跳、切格像闪。按墨迹框居中
+     * 归一到 192 方画布、长边占 72%，两态同大小同中心。
+     */
+    private static Bitmap normalizeInk(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return bmp;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((bmp.getPixel(x, y) >>> 24) > 40) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < 0) return bmp;
+        int inkW = maxX - minX + 1, inkH = maxY - minY + 1;
+        int size = 192;
+        float scale = size * 0.72f / Math.max(inkW, inkH);
+        Bitmap out = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.translate(size / 2f, size / 2f);
+        canvas.scale(scale, scale);
+        canvas.translate(-(minX + inkW / 2f), -(minY + inkH / 2f));
+        canvas.drawBitmap(bmp, 0, 0, null);
+        return out;
+    }
+
     private static Bitmap scaleTo(Bitmap bmp, int w, int h) {
         if (bmp == null) return null;
         if (bmp.getWidth() == w && bmp.getHeight() == h) return bmp;
@@ -609,7 +644,11 @@ public final class DewuIcons {
                         || Math.abs(((pa >> 8) & 0xff)
                                 - ((pb >> 8) & 0xff)) > 32
                         || Math.abs((pa & 0xff) - (pb & 0xff)) > 32) {
-                    if (++diff > budget) return 1f;
+                    if (++diff > budget) {
+                        // 早退只证明超阈值，返回已测下限，
+                        // 不写假的 100% 误导判读。
+                        return diff / (float) Math.max(1, total);
+                    }
                 }
             }
         }

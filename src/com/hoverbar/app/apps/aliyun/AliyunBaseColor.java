@@ -26,7 +26,7 @@ import java.util.WeakHashMap;
  */
 public final class AliyunBaseColor {
     private AliyunBaseColor() {}
-    private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>());
+    private static final class State { int generation; String note=""; String errNote="";
         // 内容层约束原值记账（拆除还原）：官方 activity_main 是
         // ConstraintLayout，fragment_container 高 0、底约束钉在
         // tabBarContainer 上沿。旧版 stretch 把高改 MATCH_PARENT，
@@ -50,7 +50,7 @@ public final class AliyunBaseColor {
         if (bar == null || decor == null) return;
         State st = STATES.get(bar);
         if (st == null) { st = new State(); STATES.put(bar, st); }
-        st.cleared = 0; st.note = ""; st.errNote = ""; st.seen.clear();
+        st.note = ""; st.errNote = "";
         recheck(bar, decor, selected, st, ++st.generation, 60);
     }
     public static void onTeardown(View bar) {
@@ -221,7 +221,7 @@ public final class AliyunBaseColor {
                         .append("px透明窗;");
             }
             if (stripReason != null) reasons.append(stripReason).append(';');
-            String detail = "格=" + selected + " 本次清唯一层=" + st.cleared + "层(逐层名见底色动作行)"
+            String detail = "格=" + selected
                     + " 父链=" + chain(bar)
                     + " 原生栏背景=" + (bar.getBackground() == null ? "已清"
                             : bgTransparent(bar) ? "透明不画" : "还在会画")
@@ -235,9 +235,8 @@ public final class AliyunBaseColor {
                     + (ignored.length() == 0 ? ""
                             : " 透明矮祖先不算还在画=[" + ignored + "]")
                     + " " + truth;
-            if (reasons.length() == 0) {
-                Glass.log("阿里云盘:底色复查 " + detail);
-            } else {
+            // 整家已确认：干净不记成功日志，没去净警告照旧报全实测。
+            if (reasons.length() != 0) {
                 Glass.warn("阿里云盘:底色复查没去净 " + detail
                         + " 原因=" + reasons);
             }
@@ -398,12 +397,11 @@ public final class AliyunBaseColor {
         catch (Throwable t) { return null; }
     }
     private static String simple(View v){ String n=v.getClass().getName(); int i=n.lastIndexOf('.'); return i<0?n:n.substring(i+1); }
-    private static boolean press(View bar, View v, State st){
+    private static boolean press(View bar, View v){
         if(v==null||v==bar) return false;
         boolean ok=UnifiedDock.pressTransparentExternal(bar,v);
         try{ v.setForeground(null); }catch(Throwable ignored){}
         try{ v.setBackgroundTintList(null); }catch(Throwable ignored){}
-        if(ok && st.seen.add(v)) st.cleared++;
         return ok;
     }
     private static int barH(View bar){ int h=bar.getHeight(); if(h<=0)h=bar.getMeasuredHeight();
@@ -561,12 +559,12 @@ public final class AliyunBaseColor {
         View shell = p instanceof View ? (View) p : null;
         if (shell != null) {
             st.note = "父壳=" + simple(shell) + "#" + idName(shell);
-            press(bar, shell, st);
+            press(bar, shell);
             if (shell instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) shell;
                 for (int i = 0; i < g.getChildCount(); i++) {
                     View c = g.getChildAt(i);
-                    if (c != null && c != bar) press(bar, c, st);
+                    if (c != null && c != bar) press(bar, c);
                 }
             }
             Object gp = shell.getParent();

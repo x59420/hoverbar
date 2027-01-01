@@ -7,7 +7,6 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
-import android.graphics.RectF;
 import android.view.View;
 
 import com.hoverbar.app.Glass;
@@ -35,7 +34,7 @@ public final class AliyunIcons {
     private static final int CELLS = 3;
     private static final int ACCENT = 0xFF1E6FFF;
     // 每格元素串：F|色|填充规则|路径，S|色|描边宽|路径，
-    // R|色|x,y,宽,高,圆角，M|色|主路径|挖空路径。色 content
+    // M|色|主路径|挖空路径。色 content
     // 按深浅烘焙、accent 用本家选中色、其余为存图原色。
     private static final String[][] LINE = {
             { // 01-首页-line-通用字形库.svg
@@ -108,13 +107,6 @@ public final class AliyunIcons {
                 Bitmap bmp = render(filled ? FILL[index] : LINE[index],
                         px, dark);
                 CACHE[filled ? 1 : 0][index] = bmp;
-                Glass.logOnce("aliyun-stored-" + (filled ? "fill" : "line")
-                                + "-" + (dark ? "dark" : "light"),
-                        "阿里云盘:存图标喂 Dock "
-                                + (filled ? "选中一套" : "未选中一套")
-                                + " 来源=icons-svg/aliyun 存档"
-                                + " 格数=" + CELLS + " 栅格=" + px + "px"
-                                + " 深色=" + dark);
                 return bmp;
             }
         } catch (Throwable t) {
@@ -161,16 +153,6 @@ public final class AliyunIcons {
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
                 canvas.drawPath(parsePath(parts[3]), paint);
-            } else if ("R".equals(parts[0])) {
-                String[] v = parts[2].split(",");
-                float x = Float.parseFloat(v[0]);
-                float y = Float.parseFloat(v[1]);
-                float w = Float.parseFloat(v[2]);
-                float h = Float.parseFloat(v[3]);
-                float r = Float.parseFloat(v[4]);
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawRoundRect(new RectF(x, y, x + w, y + h),
-                        r, r, paint);
             } else if ("M".equals(parts[0])) {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawPath(parsePath(parts[2]), paint);
@@ -196,13 +178,7 @@ public final class AliyunIcons {
             return dark ? 0xFFEDEDED : 0xFF161616;
         }
         if ("accent".equals(token)) return ACCENT;
-        String hex = token.startsWith("#") ? token.substring(1) : token;
-        if (hex.length() == 3) {
-            hex = "" + hex.charAt(0) + hex.charAt(0)
-                    + hex.charAt(1) + hex.charAt(1)
-                    + hex.charAt(2) + hex.charAt(2);
-        }
-        return 0xFF000000 | Integer.parseInt(hex, 16);
+        throw new IllegalArgumentException("存图色不支持: " + token);
     }
 
     // 存档路径只用 M/L/H/V/C/Z（含相对与隐式重复组），逐字解析；

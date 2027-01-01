@@ -30,7 +30,14 @@ public final class TaobaoBaseColor {
     private TaobaoBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; String errNote=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder();
         final Map<View,int[]> paveSaved=new WeakHashMap<View,int[]>();
+        // clipBounds/clipToOutline 原值记账：null 值表示原本没设
+        // clipBounds（用 containsKey 区分没记账）。
+        final Map<View,android.graphics.Rect> clipSaved=
+                new WeakHashMap<View,android.graphics.Rect>();
+        final Map<View,Boolean> outlineSaved=
+                new WeakHashMap<View,Boolean>();
         int selected; ViewGroup decor; android.view.ViewTreeObserver.OnPreDrawListener guard;
+        View homeCell; String lastFgSig;
         android.view.Choreographer.FrameCallback frameGuard; boolean frameGuardRunning;
         int guardFrames; int guardCorrections; }
     private static final Map<View,State> STATES =
@@ -76,6 +83,69 @@ public final class TaobaoBaseColor {
             } catch (Throwable ignored) {}
         }
         st.paveSaved.clear();
+        for (Map.Entry<View,android.graphics.Rect> e
+                : st.clipSaved.entrySet()) {
+            try {
+                e.getKey().setClipBounds(e.getValue() == null
+                        ? null : new android.graphics.Rect(e.getValue()));
+            } catch (Throwable ignored) {}
+        }
+        st.clipSaved.clear();
+        for (Map.Entry<View,Boolean> e : st.outlineSaved.entrySet()) {
+            try { e.getKey().setClipToOutline(e.getValue()); }
+            catch (Throwable ignored) {}
+        }
+        st.outlineSaved.clear();
+    }
+
+    // 底色还在（山口 2027-01-01 16:51 日志）：命名层/祖先/
+    // 导航栏全压透明、还在画的层=无，内容底却停 2616/2772
+    // 露出 156px 透明窗；铺底明细滚动层底已到 2772，画面
+    // 底条还在——滚动层延伸段被祖先 clipBounds/clipToOutline
+    // 裁在内容容器底（2616），只开 clipChildren/clipToPadding
+    // 放不出来。只淘宝：滚动层和祖先 clipBounds 底边延到
+    // 屏底（顶边钉原 clip 顶/上内边距，顶部照原生裁），
+    // clipToOutline 关，原值记账拆除/进视频格还原；守卫每
+    // 30 帧对已记账层重延，宿主布局/insets 写回 clipBounds
+    // 也压回去。返回本轮真改了几层，日志坐实裁在哪。
+    private static int openClipBottom(View v, ViewGroup decor,
+                                      State st) {
+        if (v == null || decor == null) return 0;
+        try {
+            int[] vloc = new int[2];
+            int[] dloc = new int[2];
+            v.getLocationInWindow(vloc);
+            decor.getLocationInWindow(dloc);
+            int wantBottom = dloc[1] + decor.getHeight() - vloc[1];
+            if (wantBottom <= v.getHeight()) return 0;
+            int changed = 0;
+            if (!st.clipSaved.containsKey(v)) {
+                android.graphics.Rect orig = v.getClipBounds();
+                st.clipSaved.put(v, orig == null ? null
+                        : new android.graphics.Rect(orig));
+            }
+            android.graphics.Rect cur = v.getClipBounds();
+            if (cur == null || cur.bottom < wantBottom) {
+                int left = cur == null ? 0 : cur.left;
+                int top = cur == null ? v.getPaddingTop() : cur.top;
+                int right = cur == null
+                        ? Math.max(v.getWidth(), decor.getWidth())
+                        : cur.right;
+                v.setClipBounds(new android.graphics.Rect(
+                        left, top, right, wantBottom));
+                changed++;
+            }
+            if (!st.outlineSaved.containsKey(v)) {
+                st.outlineSaved.put(v, v.getClipToOutline());
+            }
+            if (v.getClipToOutline()) {
+                v.setClipToOutline(false);
+                changed++;
+            }
+            return changed;
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     // 常驻守卫（山口 2026-12-31：消息/我的白色底色、首页/购物车
@@ -158,6 +228,36 @@ public final class TaobaoBaseColor {
             // 补压，中间最长 3 秒色带停在 Dock 后面就是
             // 底色没去除。每 30 帧补压图层（差值才写、
             // 已登记层写入钩子同帧吞），铺底认层贵仍 180。
+            // 首页变图标后回顶部/点回顶部变回来（山口
+            // 2027-01-01）：宿主变回可能只藏前景层/换前景
+            // drawable，不走 setForegroundView/
+            // resetGuardianForegroundView 换图入口，Dock 没人
+            // 通知就一直停在变后图标。守卫每帧只读比对前景
+            // 签名（身份/显隐/有效/drawable 身份），变了当帧
+            // 通知逐帧跟随（传 -1 不改选中），过渡动画帧由
+            // 跟随窗逐帧取前景/mIconView 当前帧，和原生一样
+            // 变过去也变回来。
+            if (st.selected == 0) {
+                try {
+                    if (st.homeCell == null
+                            || !st.homeCell.isAttachedToWindow()) {
+                        st.homeCell = TaobaoIcons.findHomeCell(bar);
+                    }
+                    if (st.homeCell != null) {
+                        String sig = TaobaoIcons
+                                .homeForegroundSignature(st.homeCell);
+                        if (st.lastFgSig == null) {
+                            st.lastFgSig = sig;
+                        } else if (!sig.equals(st.lastFgSig)) {
+                            st.lastFgSig = sig;
+                            Glass.log("淘宝:首页前景状态变化 签名="
+                                    + sig + " 当帧逐帧跟随不改选中");
+                            UnifiedDock.selectedChangedExternal(
+                                    bar, -1);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (st.guardFrames % 30 == 0) {
                 try {
                     if (bar instanceof ViewGroup) {
@@ -165,6 +265,12 @@ public final class TaobaoBaseColor {
                     }
                     ancestors(bar, decor, st);
                     siblings(bar, st, 3.2f);
+                    // 宿主布局/insets 可能把 clipBounds 写回
+                    // 内容底，已记账的铺底层每 30 帧重延屏底。
+                    for (View v : new java.util.ArrayList<View>(
+                            st.clipSaved.keySet())) {
+                        openClipBottom(v, decor, st);
+                    }
                 } catch (Throwable ignored) {}
             }
             if (st.guardFrames % 180 == 0) {
@@ -456,7 +562,10 @@ public final class TaobaoBaseColor {
                             scroll.getPaddingRight(), wantPad);
                 }
             }
-            // 祖先 clip 打开，滚动层延伸段不被容器底裁掉。
+            // 祖先 clip 打开，滚动层延伸段不被容器底裁掉；
+            // clipBounds 底边一并延屏底（16:51 日志滚动层底
+            // 已到 2772 底条还在，只开 clipChildren 不够）。
+            int clipOpened = openClipBottom(scroll, decor, st);
             View cur = scroll;
             for (int i = 0; i < 10; i++) {
                 Object po = cur.getParent();
@@ -475,6 +584,7 @@ public final class TaobaoBaseColor {
                 if (parent.getClipToPadding()) {
                     parent.setClipToPadding(false);
                 }
+                clipOpened += openClipBottom(parent, decor, st);
                 if (parent == decor) break;
                 cur = parent;
             }
@@ -486,7 +596,9 @@ public final class TaobaoBaseColor {
                     + " " + scroll.getWidth() + "x"
                     + scroll.getHeight() + " 底" + scrollBottom
                     + "->屏底" + decorBottom + " 露出" + gap
-                    + "px 负边距+内边距补回";
+                    + "px 负边距+内边距补回 clip底延屏底改"
+                    + clipOpened + "层 内容容器clip="
+                    + content.getClipBounds();
         } catch (Throwable t) {
             st.note = "铺底=异常" + t;
         }

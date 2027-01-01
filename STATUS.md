@@ -1,3 +1,124 @@
+## 0.2.222（2027-01-01 山口知情明确继续发，真机未验）QQ/微信/得物/淘宝/拼多多/阿里云盘/联通/QQ/京东/陌陌/贴吧/支付宝/ChatGPT/GitHub
+
+- 山口批准（2027-01-01 17:48 发、17:51 知情明确继续）：版本 0.2.222 / versionCode 422，叠在 0.2.221 之上直推 main。不自测、不碰手机，山口自己检查，不画勾（阿里云盘整家勾为 0.2.221 已确认）。
+- 本批：QQ/微信侧边聊天真层级；得物黑底图标；淘宝底色首页图标变回；拼多多视频返回导航底色；阿里云盘画勾清理；联通底部内容/Dock下沉；QQ图标小缓存/频道联系人动态底色/角标；京东首页回顶部箭头；陌陌悬浮；贴吧拖动高亮动画；支付宝底色视频收圆拖动高亮消息动画；新增 ChatGPT/GitHub。细节见下方各节。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）新增 ChatGPT+GitHub 两家宿主
+
+- 山口（2027-01-01 17:29）：新增 ChatGPT 和 GitHub。本地改不推送不发版，版本号不动，不画勾。新增 apps/chatgpt/ChatgptSpec+ChatgptEntry、apps/github/GithubSpec+GithubEntry（Spec/Entry 在 build.sh 白名单口径内自动保留），HostRegistry 22→24 家，HoverBarModule 分发、scope.list、AndroidManifest queries、README、CODEMAP 同步登记；共用层一字不动。两家曾在 2026-12-16 虚拟底栏七家删除名单里，本次山口明说新增，照新增办，旧虚拟代码不复活。
+- 官方包实测下不到：ChatGPT com.openai.chatgpt 最新 1.2026.356、GitHub com.github.android 最新 1.289.1 均 Google Play 独占，APKPure/APKCombo 403、Uptodown 验证码、APKMirror 连不上、其余镜像 404/连不上（2027-01-01 实测），没拿旧版/改包冒充，host-apks 未新增。底栏口径靠公开资料：ChatGPT 新版底栏 Home/Dots/Explore 等格灰度中（格数可钉选、旧版无底栏），GitHub 底栏 Home/Notifications/Explore/Pull Requests/Profile 五格；两家大概率 Compose 底栏（ChatGPT Compose 有公开 ANR 栈实证），真层类名未实证。
+- 改法：两家锚点先认 Material BottomNavigationView（类名精确+validate 格数 2-6/高度 40-140dp 校验），pressTransparentBase 开、collapseOnHide 关，图标/文字/角标/选中/点击全走统一层原生格子口径；锚点不命中（Compose/旧版无底栏）原生栏保持原样不盖假 Dock。入口各带本家底部诊断：每 Activity 类首次 resume 后 1.2 秒有界扫底部四分之一 View 层（类名/id/几何/子层数，上限 40）+无障碍底部节点（文字/几何/选中/可点，上限 30），只记日志不动画面，下一轮日志坐实真层再收窄锚点/格子读法。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、两家新文件零错误，git diff --check 通过。没装机真机未验；发版后山口在 LSPosed 作用域勾上 ChatGPT/GitHub、强停重开，看 Dock 出不出来、原生栏还在不在，日志「统一Dock钩子 挂上/已挂上」+「底部诊断 页=/无障碍底部节点」坐实认到哪层；认不到把日志发回按真层改，不猜。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）支付宝消息图标动画左右被裁剪框太小
+
+- 山口真机（2027-01-01 17:25，0.2.221）：支付宝消息图标的动画动的时候左右被裁剪了，应该是框太小了。只改支付宝分类 AlipaySpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在支付宝首页上滑导航底色/其它底色/视频收圆/视频拖动高亮图不对等本地批之上。无新日志，原因官方包 12.12.68.8000 APNG 实测+代码审计。
+- 证据：官方 assets/tab_selected_effect_message.png 150x150、22 帧，首帧墨迹 66x64、末帧 72x62，中间帧左右扩散墨迹并集 110x88（最宽帧 110x78）。旧路 animIcon 全程同缩放：首帧墨迹高对齐落定占比（约八成）定 k，后续帧同变换塞 24dp 方框，并集宽约方框 1.38 倍，扩散帧左右必然出框被裁，上下顶边也贴边。原生 TabIconGifView 层 178px 比 tab_icon 107px 大一圈装扩散，Dock 统一 24dp 方框没有这圈余量；加宽消息格显示框会把图标列撑高、标签比其余格低一截错位，不走那条。
+- 改法只消息格（格3）：animIcon 逐帧量当帧墨迹框，墨迹离锚点（首帧墨迹中心）任一方向超出方框半宽 49% 的帧，等比收缩放把整幅扩散收进框内留 2% 边；首尾帧墨迹本就在框内照原缩放，落定同大小同中心不跳，峰值帧整图略小但左右完整、扩散过程照播。其它格动画、消息线框/实心/角标/标签口径一字不动。日志首帧行记逐帧适配框，结束行记「消息适配框帧=N 最小缩放比=」坐实收了多少。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，支付宝 AlipaySpec+AlipayBaseColor）通过，git diff --check 通过。没装机真机未验；发版后看点消息格动画左右扩散还裁不裁、峰值整图略小能不能接受、播完落定大小中心照旧不跳、消息角标标签位置照旧，日志消息适配框帧/最小缩放比行坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）支付宝首页上滑导航底色+其它底色未去除+视频收圆一套+视频拖动高亮图不对
+
+- 山口真机（2027-01-01 17:23-17:24，0.2.221）：支付宝首页上滑列表导航栏底色一直在，其它界面底色都未去除，视频收成圆那一套加上来；视频 tab 图标拖动高亮的图不对。只改支付宝分类 AlipayBaseColor.java+AlipaySpec.java+AlipayEntry.java+新增 AlipayVideoSwipe.java，build.sh 白名单+CODEMAP.md 同步，本地改不推送不发版，版本号不动，共用层不动（只开已有默认关钩子），不画勾。叠在贴吧/陌陌/联通/QQ/京东/阿里云盘/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计+官方包 12.12.68.8000 字符串核对（LifeTabWidgetItemView/isTabSelectedIconCustom/tab_selected_life/selected_iv/tab_bar_bg_iv 均在 classes4.dex）。
+- 首页上滑导航底色原因：旧守卫挂 decor preDraw、且只在导航栏色非透明时才重压；上滑宿主写回分隔线/对比度或静态帧不重绘时守卫不跑/不压，色带停导航区。改法只支付宝：守卫改 Choreographer 每 vsync 帧回调（不靠宿主重绘），每帧差值重压导航栏色/分隔线/对比度+tab_bar_bg_iv 写回，纠正记「守卫压回 格=/导航栏色写回=/压后=/第N次」；拆除摘回调。
+- 其它界面底色原因：旧路切格 360 帧后每 300 帧才全量补清，异步页晚建底色层长时间没人管；铺底外层候选一命中就不下钻，内层真滚动层底停栏上沿被外层底到屏底掩盖。改法只支付宝：守卫每 30 帧补压祖先/兄弟/具名层、每 90 帧补铺底；铺底先收集候选（认 ViewPager/NestedScroll、宽七成高两成、深 14 预算 6000）再按最深处理，外层是已处理层祖先跳过不重复铺，内层真层先铺/放行。
+- 视频收圆：旧路只有 collapseOnHide 等宿主藏栏才收，下滑/点圆不展开、无 30 秒自动收。改法只支付宝：AlipaySpec 开 swipeDirectionCollapseTab+swipeCollapseNativeBarMayHide+scrollSurfaceAutoCollapseMs=30000，新增 AlipayVideoSwipe 本家触摸旁观只看不拦喂方向+认左下圆点按。切到视频先展开，上滑收圆、下滑/点圆展开、停留 30 秒自动收。残留：视频页点进同窗口二级页可能还留圆/展开态，真机看。
+- 视频拖动高亮图不对原因：custom 发布开关旧路只反射 public 方法、量不到时看选中当刻显隐；拖动时视频格还没选中，显隐是未选中口径量不到 custom，直接退 tab_icon 高亮图，custom 开时拖过去露的不是原生选中发布图。改法只支付宝：isTabSelectedIconCustom 逐层声明方法反射放开访问；选中当刻量到的 custom 记 lastCustom，拖动量不到时复用记值；tab_icon selector 高亮态 selected 取到同图时再试 activated/checked/selected+activated，不拿普通图冒充。日志「视频实心来源=/custom=/格选中=」+量不到警告带 widgetGroup/selected_iv/tab_icon 实测坐实。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、支付宝文件零错误，git diff --check 通过。没装机真机未验；发版后看首页上滑列表导航区底色还在不在、五格底色、切视频展开上滑收圆下滑/点圆展开停 30 秒自动收、拖胶囊到视频格高亮图是不是原生选中图，日志守卫压回/铺底最深层/视频实心来源行坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）贴吧点击后才有拖动高亮+图标动画没有
+
+- 山口真机（2027-01-01 17:20，0.2.221）：贴吧怎么又变成要点击后才有拖动高亮了，图标动画也还是没有。只改贴吧分类 TiebaIcons.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在陌陌/联通 Dock 下沉/QQ角标/京东/QQ频道底色/QQ图标小缓存/联通底部留白/阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计+官方包 23.0.1.0 反编译实证（MainTabBottomOptIndicator 两态同色 2131099660 靠线框/实心形状区分、p() 只在静态层 e 跑 scale/alpha 0.8→1 300ms 弹跳、z() 动态图标期藏 e 显 f 且结束从不恢复 e 可见）。
+- 原因一（点击后才有高亮）：TiebaIcons.stateIcon 旧路 1500ms 节流期内返回空。首任 Holder 取过两态图后 Dock 一重挂（栏重挂/验真重试/热重载），新 Holder 两态缓存从零，本家直取被节流挡住，通用学图只学到线框、实心暂用线框，第一次拖过去不变样；点一次格触发全量刷新时节流已过期，实心才学进来。改法只贴吧：成功取到的两态图按格进种子缓存（弱引用键、签名=资源 id+皮肤色），签名不变复用同一张图喂任何一任 Holder，首轮刷新就两态齐、第一次拖动就有高亮；换肤/换资源签名变重取，失败/空墨才 1500ms 节流重试且不拿空图占缓存，皮肤色按原生层 drawable 身份缓存免每轮栅格量色。
+- 原因二（动画没有）：旧路 animIcon 只认可见层。动态图标期宿主把静态层 e 藏掉、f 静态动态图显示，期满只藏 g/f 从不恢复 e；平时弹跳只跑在藏着的 e 上，取帧要么拿到 f 静态图帧帧不变早停，要么一层认不到退通用静态帧，弹跳推不到画面，重播也无从记录。改法只贴吧：e 正在弹跳（scale/alpha 没落定）或本格重播没播完时，不管 e 藏没藏、f 显没显都直画 e 当帧带变换（手动 draw 不受宿主显隐影响，尺寸为 0 按 drawable 本体栅格同画布套变换）；WebP 期 p() 不跑 e 弹跳、e 落定不动，不抢 WebP/Lottie 真动图层；一层认不到记警告带格内层清单。日志动画行加路/vis/scale/alpha 坐实取的哪层。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock/DockPrefs 桩，贴吧四文件）通过，git diff --check（贴吧目录）通过。没装机真机未验；发版后看冷启动/重进贴吧不点任何格直接按住胶囊拖，图标线框→实心高亮跟不跟手，点每格图标弹不弹（原生弱弹跳+延时重播），日志「种子缓存=已存」「动画帧直取 路=静态层e弹跳 vis=/scale=」和拖动开始两态证据行坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）陌陌直播悬浮第一次偏低内容不实时+小宇宙悬浮太高
+
+- 山口真机（2027-01-01 17:18，0.2.221）：陌陌直播第一次点开右下角悬浮位置偏低，从别的 tab 切换回来就好了，悬浮里面的内容不是实时的了；小宇宙右下方悬浮太高。只改陌陌分类 MomoBaseColor.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在联通 Dock 下沉/QQ角标/京东/QQ频道底色/QQ图标小缓存/联通底部留白/阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计+官方包 9.23.9 布局实测（小宇宙发电波钮 uni_publish_view 底锚 FrameLayout、marginRight 15dp；直播粉条数据异步挂运营层无固定 id，旧截图实证）。
+- 原因一（第一次偏低）：直播粉条数据异步挂上，常在切格复查窗（头 12 帧+60 帧判定）之后才出现；守卫悬浮补扫每 180 帧靠 decor preDraw 帧数，画面静止不重绘帧数不走，低位置一直停到切走切回被切格 apply 抬对。改法只陌陌：切格后 250/700/1500/3000ms 各有界补扫一次悬浮（generation+拆除校验），不靠 preDraw 帧数，第一次进直播晚挂粉条不用切走切回就抬到 Dock 上方 4dp。
+- 原因二（内容不实时+小宇宙太高，同源）：旧路用 translationY 抬悬浮，和宿主入场/滚动显隐/内容轮换动画抢同一个值；宿主动画改过 translationY 就被当新原值重算、抬量叠加（小宇宙动画中被扫到越抬越高），直播粉条轮换动画被写回打断内容就不实时；可见底认主导子层旧门右贴 4px，发电波钮右 margin 15dp 认不到子层、按容器底多抬内缩量也太高。改法只陌陌：抬高改写下边距（底锚层边距加大多少底上移多少），宿主 translationY 一字不碰、算原生底先扣宿主动画量，动画中扫到不叠抬，原生底本就在目标上方降回原边距不抬；边距写了底不动（父层不认边距）才退 translationY 并记日志；可见底子层右内缩容差放宽 20dp、宽高门放宽。切格藏起/拆除下边距和 translationY 都还原原值。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，MomoBaseColor）通过，git diff --check 通过。没装机真机未验；发版后看第一次点开直播粉条位置对不对、停留内容还轮不轮换实时、小宇宙发电波钮高度照原生停 Dock 上方约 4dp 不再太高、切格来回四格悬浮不漂，日志「右下悬浮抬高/降回原位 格= 层= 可见底->目标底 下边距=原->写 宿主translationY=（不碰）/下边距没生效退translationY」坐实走的哪条路。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）联通 Dock 经常下沉
+
+- 山口真机（2027-01-01 17:15，0.2.221）：联通 Dock 经常会下沉。只改联通分类 UnicomSpec.java+UnicomBaseColor.java，共用层只加默认关钩子 dockBottomIgnoringNavVisibility（只联通开，其它家定位一字不变）+STATUS.md，本地改不推送不发版，版本号不动，不画勾。叠在 QQ角标/京东/联通底部留白等本地批之上。无新日志，原因代码审计，下一轮日志坐实。
+- 原因（代码审计）：Dock 定位底边由可见框底与屏底扣导航区内边距取小（UnifiedDock.applyGeometry），导航区内边距读 getInsets 当前显隐口径；宿主藏导航栏/内边距动画期间当前值变小到 0、可见框又伸到屏底，底边就伸到屏底，Dock 下沉一个导航区高（主屏实测 65px），内边距回来又跳回，就是经常下沉。联通本家定位条/箭头/底部留白的目标底同读当前内边距，跟着一起沉。
+- 改法只联通：UnicomSpec 开 dockBottomIgnoringNavVisibility，共用层 navBottom 对开了的家改读 getInsetsIgnoringVisibility 稳定内边距，导航栏藏不藏 Dock 都停同一位置，键盘等可见框变小照旧跟随；UnicomBaseColor.navBottomInset 同口径改忽略显隐，定位条/箭头/留白目标底不跟着沉，虚拟屏内边距仍 0 行为不变。当前值与稳定值不一致时记「Dock下沉防护 导航区内边距当前=/忽略显隐=/可见框底=/覆盖层高=」日志，下一轮能坐实是不是内边距在变。
+- 验证：Java 全量桩编译（jdk21+android.jar）既有缺 androidx/libxposed 错误、本批三文件零错误，git diff --check 通过。没装机真机未验；发版后看联通五格切格/滑动/进出二级页 Dock 还下不下沉、定位条箭头位置照旧，日志下沉防护行坐实内边距变化。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）QQ图标变正常后没角标
+
+- 山口真机（2027-01-01 17:12，0.2.221）：QQ图标变正常后就没有角标了。只改 QQ 分类新增 QqBadge.java+QqSpec.java+build.sh 白名单+CODEMAP.md+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在 QQ频道/联系人动态底色、QQ图标小缓存/联通/阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计+旧扫描版/LiquidTab 实证。
+- 原因：刚打开图标小的时候画面是通用整格裁图，格内原生角标层被一起裁进图里，看着有角标；过一会 QqIcons 本家图抓到图标变正常，本家图只画 TabDragAnimationView 图标层本身、不带格内角标层，角标就没了。通用角标读法救不回来：QQ 角标是格内独立自绘层 QUIBadge（com.tencent.mobileqq.quibadge.QUIBadge，旧扫描版 2026-12-19 真机日志实证消息格 23x18dp 药丸自绘数字、无 TextView 子层，动态红点 10x10dp 点尺寸，LiquidTab QQ 同认这层），不是 TextView/ImageView，通用读法对纯 View 只认名字带 badge 且有背景，自绘层背景为空永远读不到。
+- 改法只 QQ：QqSpec.cellBadge 走本家 QqBadge，格内限深 6 找 QUIBadge，真显示（祖先链全 VISIBLE、自身 alpha/缩放不为 0、尺寸>0）才算有角标；数字药丸尺寸（宽高>=14dp）反射文字/计数字段报数字（>99 报 100），点尺寸直接报红点不反射（旧实证点尺寸字段留旧计数会误报数字），数字药丸反射读不到报红点兜底+警告带字段摘要；层在但藏着/零尺寸报 0 不许通用冒充，没这层返回 null 退通用。出现/消失靠共用层格内后代 setVisibility 当帧重读，切格/栏布局变化也重读；残留：角标数字在显示中只变数不变尺寸/显隐时，要等下一次刷新触发才跟，日志「角标本家读法 格N QUIBadge数字药丸…反射读数=」坐实。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，QQ 四文件）通过，git diff --check 通过。没装机真机未验；发版后冷启动 QQ 看图标刚打开到变正常角标一直在不在、消息数字对不对、动态红点、角标消失后 Dock 跟不跟没。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）京东首页上滑变回顶部箭头没找到另外一个图标
+
+- 山口真机（2027-01-01 17:03，0.2.221）：京东首页还没有找到另外一个图标吗？也是上滑变成另外一个，然后点击回顶部或者下滑回顶部又变回来，和原生一样。只改京东分类 JdEntry.java+JdIcons.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。京东不去底色不动。无新日志，原因官方包 16.2.85 拆包实证（手机差一版）+代码审计。
+- 原因：旧路钩错入口。Ai 界面 AiNavigationButton.changeTabIcon 在 homeTabSelected（首页格+默认皮肤+UI14）时直接 return false，joy 路 updateIconForHome 根本不会被调用，0.2.219 的钩子挂了也永远不响；取图取的又是被宿主藏起来的原图标层（clickDrawable 首页图），所以 Dock 里永远是首页图、箭头从来没进来。真路子是引导图标：首页滚动逻辑 changeTabGuideState(0, GuideIconEntry)（resType=1 Lottie、actionType=1），Ai 格子把原图标层 INVISIBLE、格内另加独立 LottieAnimationView（20dp）播回顶部箭头，播完落定末帧留在该层；回顶部/下滑回顶 changeTabGuideState(1, null) 摘箭头层、原图标层恢复；切走 setDefault 箭头层 GONE 但引导状态（naviIconView.getGuideIconEntry）还在、切回 setClick 重新显示。点箭头回顶部走原生格子点击，Dock 点格 performClick 同路宿主自己处理。
+- 改法只京东：JdEntry 精确钩 AiNavigationButton.changeTabGuideState，首页格换完当帧 JdIcons.onHomeGuideChanged 通知 Dock 逐帧跟随格0+有界跟帧兜底 composition 异步加载，宿主拒引导图（resType 非 Lottie/没下发）警告如实记；两钩子装载成功才记已装、失败下次进进程重试。JdIcons 格0 引导状态在时实心直取改画格内独立箭头层当前帧/落定末帧（类名精确认 LottieAnimationView 本体、原图标层子类不误认，切走 GONE 也认供拖动照到首页露落定箭头），同裁墨迹同方画布 20dp 框；composition 未到画不出墨迹退上次箭头帧并续跟帧、不拿首页图冒充落定；回顶引导状态清掉自动回 clickDrawable 首页图并清上次箭头帧。非 Ai 皮肤 joy 路（updateIconForHome/joyRadioStateDrawable）保留同口径。日志「京东:首页引导箭头 mode/resType/actionType/lottieString/箭头层/原图标层vis/引导状态/播放中」+「引导箭头当前帧来源/墨迹框/progress」坐实哪条路。
+- 验证：桩编译（jdk21+android.jar+Glass/Hooks/UnifiedDock 桩，京东四文件）通过，git diff --check 通过。没装机真机未验；发版后看京东首页上滑 Dock 首页格变不变成回顶部箭头且有变化过程、停住落定箭头照旧、点箭头回不回顶部并变回首页图、下滑回顶部变不变回、切走再切回箭头/首页图照原生，日志首页引导箭头 mode=0/1 两行坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）QQ频道白色底色没去除+联系人/动态导航栏底色
+
+- 山口真机（2027-01-01 17:11，0.2.221）：QQ频道白色底色没有去除，联系人/动态导航栏底色。只改 QQ 分类 QqBaseColor.java+QqSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动（只开已有默认关钩子 keepNavTransparentWhenBarHidden），不画勾。叠在 QQ图标小缓存/联通/阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计。
+- 联系人/动态导航栏底色原因：QQ 已开 keepDockUnderOverlay 真层级，滚动/进二级层原生栏藏着 Dock 还在下面，但 keepNavTransparentWhenBarHidden 没开，导航栏色拦截只认原生栏可见，藏栏时宿主写回导航栏色不拦、复查重压也直接返回 0 假报透明，色带停在导航区。改法：QqSpec 开 keepNavTransparentWhenBarHidden 只 QQ，Dock 活着期间写回一律改透明；代价同真层级，同窗口聊天/侧边层导航区也透明，发版后看聊天底部输入区底边。
+- 频道白色底色原因：旧路切格后只复查 60 帧就停，认层只认祖先链+栏父容器裸兄弟+QQBlurViewWrapper 模糊底；频道页异步晚建的白色色带在页面分支里，不是祖先也不是栏兄弟，从没被认到，窗过期后更没人补。改法只 QQ：QqBaseColor 加常驻守卫（Choreographer 帧回调，拆除摘回调），每帧只读比对导航栏色差值才压、纠正记「守卫拦下导航栏写回」日志，每 30 帧补认祖先/兄弟/模糊底；频道格（格1）再认页面分支贴屏底色带——可见、宽>=八成屏、高半栏到两栏半、底贴屏底、顶在下半屏、不透明纯色背景、无文字子层、不可点、非本模块层，全中才压透明并登记背景写入钩子写回同帧吞，帖子卡片/评论框带文字或可点不碰、整页背景层太高不碰。复查日志加守卫导航纠正次数+频道色带认到层数，没认到如实写、靠露出底条/还在画的层判真层不报干净假话。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock/QqIcons 桩，QQ 两文件）通过，git diff --check 通过。没装机真机未验；发版后看频道白底还在不在、联系人/动态滚动藏栏导航区还出不出色带、进聊天底部输入区底边照旧，日志「守卫拦下导航栏写回/频道色带认到压透明=N层」坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）QQ图标刚打开小过一会正常还有小缓存
+
+- 山口真机（2027-01-01 17:10，0.2.221）：QQ图标现在是刚打开小，过一会就正常了，说明是还有小的缓存。只改 QQ 分类 QqIcons.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在联通/阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计。
+- 原因：冷启动 Lottie 未加载完/停起始帧时字形占固定裁框约 59%（落定约 82%），旧路 <60% 判没学到返回 null 且 1500ms 内不再重抓，共用层拿通用裁格小图进线框/实心缓存暂显；过一会本家落定图抓到才替换通用小图，画面就是刚打开小、过一会正常。另一条小缓存：占框 60%-80% 的中间大小图旧路直接进 QqIcons 本家缓存且键不变永不复核，小一号会被固定住。
+- 改法只 QQ：字形占框 40%-72% 未落定图不进本家缓存，但把宿主原生字形按墨迹归一放大到落定占框 82% 居中暂显返回，通用小图没机会进共用缓存，400ms 后下一次被问重抓落定图替换（线框每轮重问、实心 dynamicFillIcon 每轮重问）；占框 <40% 加载半截照旧判没学到警告。占框 >=72% 才进本家缓存，72%-80% 归一暂显并记未确认，1200ms 后重抓复核，字形长大替换、没长大确认是该格落定大小不再反复重抓；>=80% 直接落定确认，80%-84% 居中图原样返回不重采样。日志「字形占框N%未落定…归一到82%暂显不退通用小图」警告+「已学到…字形占框N%落定确认/归一暂显1200ms后复核」坐实。
+- 验证：桩编译（jdk21+android.jar+Glass 桩，QqIcons）通过，git diff --check 通过。没装机真机未验；发版后冷启动 QQ 看四格刚打开是不是直接正常大小、消息选中/拖动同大、过一会不跳大小，日志字形占框应从未落定暂显到落定确认。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）联通我的/服务最底下内容被 Dock 挡住
+
+- 山口真机（2027-01-01 17:01，0.2.221）：联通我的/服务最底下内容被 dock 挡住了。只改联通分类 UnicomBaseColor.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在阿里云盘画勾清理/拼多多/淘宝/得物/QQ微信本地批之上。无新日志，原因官方包 13.3 布局实证+代码审计。
+- 服务格（格1）原因：左右分栏，service_fragment_layout 左 RecyclerView#mian_left_recy 83dp、右 #mian_recy 约屏宽 77%（左 83+9dp 边距），service_page_new 左 ListView#service_menu_listview 60dp、右 RecyclerView#service_menu_reculerview；旧认层宽≥屏宽八成门槛把左右两列表全挡在外，0.2.219 的列表底部留白在这格从没加上（日志应是「格1没认到滚动层」）。改法只格1：按四个官方 id 精确认左右两列表（高≥屏高三成、底进 Dock 带门槛照旧），下内边距补到导航区+76dp、关 clipToPadding，最后一项滚到底停 Dock 上沿上方 4dp，内容照旧从 Dock 后面滚过；其它格认法不变。
+- 我的格（格4）原因：user_h5_fragment 根 SmartRefreshLayout#user_refreshLayout，内容 LinearLayout#user_login_layout 里 FrameLayout#user_h5_framelayout 装 H5 WebView；旧路认到整宽 WebView 只加下内边距，WebView 网页视口不跟内边距让，H5 最后一截还是停 Dock 后面。改法只格4：WebView 不再加下内边距，改负下边距把 H5 视口下延导航区+76dp（认不到 WebView 退 #user_h5_framelayout 容器，只对高 match_parent 的层写、固定高如实记日志不猜），内容照旧铺满 Dock 后面、滚到底最后一项停 Dock 上沿上方 4dp；原下边距记账拆除还原，守卫每 30 帧补认防宿主写回。残留如实：H5 页若有贴视口底的固定元素会跟着下延沉到 Dock 后面，真机看我的页底边有没有固定钮被盖。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock/DockPrefs 桩，UnicomBaseColor）通过，git diff --check 通过。没装机真机未验；发版后看服务左右两列表滑到底最后一项露不露得全、我的页滑到底最后一截露不露得全且底边固定元素照旧，日志「中国联通:列表底部留白 格=1 …#mian_recy/#mian_left_recy下内边距…/格=4 H5视口下延…下边距…→…px」坐实认到哪层。
+
+## ✓ 阿里云盘整家画勾（山口 2027-01-01 16:59 真机确认「阿里云盘OK了」，0.2.221）+ 清理没必要日志代码
+
+- 山口真机（2027-01-01 16:59，0.2.221/421）：阿里云盘OK了。阿里云盘整家画勾（认栏认全/底色去净/角标读对/日志写全说真话/长按拖动五大类同口径；角标本家无原生角标层、通用全格读照旧）。清理本地改不推送不发版，版本号仍 0.2.221/421，叠在拼多多/淘宝/得物/QQ微信本地批之上，只改阿里云盘分类 AliyunBaseColor.java+AliyunIcons.java+STATUS.md，共用层不动。清理本身真机未验，下版山口复查阿里云盘照旧即可。
+- 生效代码（0.2.221，勿丢）：认栏 AliyunSpec anchorClass=com.google.android.material.tabs.TabLayout、anchorId=tabBar，三格首页/文件/我，pressTransparentBase 开、collapseOnHide 关，显隐跟原生、点击转发原生、选中/文字实时取原生格；图标两态直喂存图（AliyunIcons，icons-svg/aliyun 通用字形库三格，线框深 0xFFEDEDED/浅 0xFF161616、实心阿里云盘蓝 #1E6FFF，栅格 48dp 像素显示 24dp，实心同色 2.1 描边对齐线框墨迹框防拖动边界错位、首页门洞挖空照存图 mask，animIcon 按非 GONE 子层数格守选中图不让通用动画帧拿原生文字裁图换存图），文字两态色 labelColors 同源（选中 #1E6FFF、未选中深浅内容色），accent 同蓝。
+- 生效底色（AliyunBaseColor）：父壳 tabBarContainer 与壳内分隔线等非栏子层 pressTransparentExternal 压透明清前景/tint（登记背景写入钩子宿主写回同帧吞）；内容 fragment_container 约束底从 tabBarContainer 上沿改接父层底（bottomToBottom=0、bottomToTop=-1、高保持 0），下边距负掉 main_root 缺口（实测 65px、封顶 240px）真到屏底，栏壳与栏壳上方创建/上传条位置不动，重接失败警告退旧拉伸；main_root 起祖先 clipChildren 关、带下 padding 祖先 clipToPadding 关放行伸出段；fragment 外框下内边距归零+clipToPadding 关（不走共用 pave 防负边距被归零），内层真滚动层（整宽≥85%、高≥35% 屏、显示中 RecyclerView/ScrollView/ListView 取最深、限深 12 预算 500，首页 EpoxyRecyclerView）补让开量=屏底到栏壳上沿保末项原生位、clipToPadding/clipChildren 关条目填进 Dock 条带、层底还短负下边距伸屏底只增不减、到内层祖先裁剪打开；全部原值记账 onTeardown 还原（约束/边距/内边距/clip）；切格/挂载后有界 60 帧复查不常驻，判定量内容底露出底条、原生栏背景/alpha、导航栏透明、父链栏带层背景真会不会画（透明 Gradient/StateList/Layer/Wrapper 不假警告，认不出保守算会画），量不到不报干净。
+- 清理删（只成功日志和只为日志/无数据的代码，生效机制一字不动，两文件 955→929 行）：AliyunBaseColor 删底色复查干净成功日志（判定照旧算、没去净警告照旧报全实测）、删只为日志计数的 cleared/seen 记账（press 不再带 State 参数）；AliyunIcons 删存图标喂 Dock 成功 logOnce，删存图数据里不存在的 R 矩形元素分支+RectF import 与十六进制色分支（数据只有 S/F/M、content/accent，未知色改抛错走既有栅格失败警告不猜色）。失败警告全留：底色复查没去净 warn、判定异常 warn、存图标格数对不上/栅格失败 warnOnce。阿里云盘现无任何成功日志。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、阿里云盘文件零错误，git diff --check 通过。清理后没装机真机未验；下版看阿里云盘三格照旧、Dock 后面内容铺满没底色、末项露得全、拖胶囊图标文字边界不错位、日志只剩失败警告无成功刷屏。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）拼多多多多视频去圈处返回导航栏底色出现
+
+- 山口真机截图（2027-01-01 16:57，15551_2_bxk6.jpg，多多视频推荐页 Dock 收成圆）：去圈处（左上个人、右上搜索/相机、头像关注、评论、分享）后返回，导航栏底色会出现。只改拼多多分类 PddBaseColor.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在淘宝/得物/QQ微信本地批之上。无新日志，原因代码审计。
+- 原因：视频格1原生栏本身藏着（swipeCollapseNativeBarMayHide），本家导航栏守卫旧门控只认栏显示中或选中格0（首页上滑藏栏那次加的），视频格门控关——去二级页/弹层返回时宿主写回的导航栏色 PhoneWindow 钩子不拦，预绘制守卫门控关分支还会把记住的原色主动写回去补偿记账，同格底色复查同选中格跳过/封顶也没人重压，底色就停在导航区。
+- 改法只拼多多：guardOpen 门控加选中格1（视频主界面同首页藏栏口径，keepNavTransparentWhenBarHidden 本就开），返回写回当场拦透明、不再往视频格写回原色；预绘制守卫重压触发加分隔线/对比度写回（只写回其一也重压），重压记节流日志「导航栏预绘制守卫重压透明 选中格=/原生栏=/导航栏色=->/分隔线写回=/对比度写回=」坐实。代价：同窗口从视频开的二级页/弹层（评论/分享）导航区也透明，新 Activity（个人/搜索/相机若是新窗口）照旧排除；真机看弹层底边。
+- 验证：桩编译（jdk21+android.jar+Glass/Hooks/UnifiedDock 桩，PddBaseColor）通过，git diff --check 通过。没装机真机未验；发版后看多多视频逐个去圈处再返回导航区底色还出不出现、评论/分享弹层底边照旧、回首页/切其它格底色照旧，日志守卫拦下写回/预绘制重压行坐实返回那帧拦没拦住。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）淘宝底色还在+首页变图标回顶变回
+
+- 山口真机+日志（2027-01-01 16:51，hoverbar-log-0101-1651_1_k54f.txt，149 行全淘宝）：淘宝底色还是在；首页变成另一个图标后回到顶部要变回来，点击回顶部也要变回来，和原生一样。只改淘宝分类 TaobaoBaseColor.java+TaobaoIcons.java+TaobaoSpec.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在得物/QQ微信本地批之上。
+- 底色证据：命名层 uik_navigation_tab_background 白底/分隔线、祖先 tbFragment #f2f2f2、导航栏全压透明，还在画的层=无；但内容底停 2616/2772 露出 156px 透明窗，铺底明细滚动层（InfoFlowRecyclerView 等）底已到 2772——滚动层延伸段被祖先 clipBounds/clipToOutline 裁在内容容器底，只开 clipChildren/clipToPadding 放不出来。改法只淘宝：openClipBottom 滚动层+祖先 clipBounds 底边延屏底（顶边钉原 clip 顶/上内边距，顶部照原生裁）、clipToOutline 关，原值记账拆除/进视频格还原；守卫每 30 帧对已记账层重延防宿主布局/insets 写回。铺底日志加「clip底延屏底改N层 内容容器clip=」坐实裁在哪层。
+- 变回证据/原因：官方包 10.70.30 NavigationTabIndicatorView 实证原生点当前格走手势 onClickEvent→clickEvent 选中分支，里面 mIconForegroundView.performClick() 触发回顶部/变回；Dock 点格只对格子 performClick（日志 performClick=true）绕不过手势链，变后图标点不动。回顶部变回若只藏前景层/换 drawable 不走 setForegroundView/resetGuardianForegroundView 换图入口，Dock 没通知一直停变后图标。改法只淘宝：TaobaoSpec.clickTarget 首页已选中且前景可见时点击目标给前景层（同原生路），其余点格子切 tab 不变；TaobaoBaseColor 守卫每帧只读比对 TaobaoIcons.homeForegroundSignature（前景身份/显隐/drawable 身份/mIconView 显隐/mode），变了当帧 selectedChangedExternal(bar,-1) 逐帧跟随不改选中，过渡帧取前景/mIconView 当前帧，变过去变回来同口径。日志「淘宝:首页前景状态变化 签名=」坐实。
+- 验证：桩编译（jdk21+android.jar+Glass/Hooks/UnifiedDock 桩，淘宝四文件）通过，git diff --check 通过。没装机真机未验；发版后看五格底条还在不在、首页翻列表变图标后滑回顶部变不变回、点变后图标回不回顶部并变回、过渡动画照旧，日志 clip底延屏底改层数/首页前景状态变化行坐实。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）得物日志判黑底闪图标
+
+- 山口日志（2027-01-01 12:01，hoverbar-log-0101-1201_0_w6mq.txt，144 行全得物，12:01:33-37 四格快速切）：只改得物分类 DewuBaseColor.java+DewuIcons.java+STATUS.md，本地改不推送不发版，版本号不动，共用层不动，不画勾。叠在 QQ/微信层级本地批之上。
+- 黑底证据：具名三层 alpha=0 背景=无、原生栏 alpha=0、导航栏透明、守卫纠正=0次、alpha写回拦=0次——不是重复压。真问题在铺底认层：格0首帧滚动层底 2687/2772 差85px，格2/格3首帧「铺底=没认到滚动层」，约1秒后才认到伸227px到底；切回格2末帧又没认到。旧路每切格清铺底缓存、认层只在第1/2/4/7/10次复查和守卫每120帧，晚建页长时间没铺底露窗口黑带；且没认到时 scrollGap=-1 落进干净判据，日志报「底色复查」干净是假话。改法：不清铺底缓存（切回已铺页复用）、每次到期复查和守卫每30帧都允许认层（缓存有效零扫描、失效才扫）、认层横向容差 0.2→0.35 屏宽容过渡期、没认到 scrollGap=-999 判定必警告不报干净。
+- 闪证据：条带采样已开（格0 33ms），守卫零纠正，闪不是守卫抢压；2秒内切格/角标变化当刻15次、两态直取槽0-7先全空（动态图0x0未加载）后槽2/槽7本地比对不上。图标画布不一致是可见跳闪：线框本地图252x192墨迹宽占比50-62%、实心通用捕获156x156占比64-77%，同塞30dp框字形大小跳。改法：DewuIcons 本家两态图按墨迹框居中归一到192方画布长边占72%，两态同大小同中心；比对早退不再写假差异100%，写已测下限。
+- 图标/文字证据：四格最终线框都学到，实心格2本家图、其余选中捕获；槽2（购买线框，可见墨迹29%是选中态）/槽7（我实心，可见墨迹14%是未选中态）本地四图比对超8%阈值学不到不冒充，靠切到该格捕获补齐，拖动前该态可能暂用另一态。文字两态色只读到同色 0xff14151a 不假推，labelColors 本批不动（无不同色实测不猜）。iconDisplayDp 30 不擅改。
+- 验证：桩编译（jdk21+android.jar+Glass/UnifiedDock 桩，得物三文件）通过，git diff --check 通过。没装机真机未验；发版后看四格首进/切回黑带还在不在、切格图标大小跳不跳、Dock周围还闪不闪，日志没认到滚动层应警告、底边2772/2772、两态取图192x192。
+
+## 未发版（叠在 0.2.221 之上，版本号仍 0.2.221/421，真机未验）QQ/微信 Dock 出现但侧边/聊天层级没生效
+
+- 山口真机（2027-01-01 12:00，0.2.221）：QQ/微信 Dock 出现了，但是之前改的没生效（侧边/聊天真层级）。本地改不推送不发版，版本号不动，不画勾。只改 QQ/微信分类 dockParent 认法 + 共用层真层级强制布局（只 dockParent!=decor 的家触发，直挂 decor 的家不变；小红书普通容器尺寸本就对齐只读比对）。
+- 原因（代码审计+LiquidTab QQ 实证，无新日志）：旧认法两个错。①best 逐层覆盖选「最高整屏支」，Dock 加在最高支最后，侧边/聊天层在支内反而被 Dock 压住。②要求挂载时已有后位兄弟层，侧边/聊天层是打开时才插入的后位层（LiquidTab GlassHostLayout 实证 QQ profile/settings 页插入为含 QQTabLayout 支的后位整屏兄弟），挂载时不存在，正确主支被排除，只剩高支或退 decor——退 decor 就是 Dock 回来但层级旧口径。
+- 改法：QQ/微信 dockParent 改挂最低的整屏内容支（原生栏所在主支），后来插入的侧边/聊天层无论插在哪一层后位都盖住整支含 Dock、未盖部分照常在；抽屉容器处停不往外找。自定义容器（QQ TabFrameLayout/DragFrameLayout）也挂，共用层 applyGeometry 强制玻璃层/挡板整屏与 Dock 带布局 + 玻璃层布局监听宿主重排后对齐，不再靠退 decor 保 Dock。日志链带每层类名/尺寸/子层数+内容支普通容器与否，下一轮一眼判挂在哪支。
+- 验证：Java 全量桩编译（jdk21+android.jar）59 个缺 androidx/libxposed 既有错误、本批三文件零错误，git diff --check 通过。没装机真机未验；发版后看 QQ 右滑/点头像侧边盖不盖 Dock、进聊天 Dock 被盖返回不慢一拍，微信进聊天/同窗口二级页 Dock 在下面，日志「真层级 内容支=…链=」坐实挂载支，有没有「真层级挂载失败退回decor」警告。
+
 ## 0.2.221（2027-01-01 山口批准发下一版，真机未验）QQ/微信/淘宝/拼多多/Muse/闲鱼清理
 
 - 山口批准（2027-01-01 11:31）：发。版本 0.2.221 / versionCode 421，叠在 0.2.220 之上直推 main。不自测、不碰手机后台，山口自己检查，不画勾（闲鱼整家勾为 0.2.220 已确认）。

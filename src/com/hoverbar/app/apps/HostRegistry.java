@@ -23,9 +23,11 @@ import com.hoverbar.app.apps.simu.SimuSpec;
 import com.hoverbar.app.apps.alipay.AlipaySpec;
 import com.hoverbar.app.apps.muse.MuseSpec;
 import com.hoverbar.app.apps.telecom.TelecomSpec;
+import com.hoverbar.app.apps.chatgpt.ChatgptSpec;
+import com.hoverbar.app.apps.github.GithubSpec;
 
 /**
- * 宿主登记表：22 家规格清单。设置页、作用域、日志短名从这里来。
+ * 宿主登记表：24 家规格清单。设置页、作用域、日志短名从这里来。
  * 每家差异只在自己的 Spec（锚点/几何），没有能力位表。
  */
 public final class HostRegistry {
@@ -55,6 +57,8 @@ public final class HostRegistry {
             AlipaySpec.INSTANCE,
             TelecomSpec.INSTANCE,
             MuseSpec.INSTANCE,
+            ChatgptSpec.INSTANCE,
+            GithubSpec.INSTANCE,
     };
 
     public static UnifiedDock.Spec[] all() { return ALL.clone(); }

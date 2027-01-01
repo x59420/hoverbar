@@ -73,6 +73,16 @@ public final class QqIcons {
     private static final String[] LINE_KEY = new String[SLOTS];
     private static final String[] FILL_KEY = new String[SLOTS];
     private static final long[][] FAIL_AT = new long[SLOTS][2];
+    // 缓存图落定复核：字形占框 72%-80% 的图可能是 Lottie
+    // 还没完全落定的中间大小，进了缓存就把小一号固定住
+    // （山口 2027-01-01 17:10 真机：刚打开小、过一会
+    // 正常，说明还有小缓存）。这类图先归一暂显，1200ms
+    // 后下一次被问时重抓复核，字形长大就替换、没长大
+    // 才算落定确认；占框 >=80%（落定约 82%）直接确认。
+    private static final long[][] CACHE_AT = new long[SLOTS][2];
+    private static final boolean[][] CACHE_CONFIRMED =
+            new boolean[SLOTS][2];
+    private static final int[][] CACHE_INK = new int[SLOTS][2];
     private static final Set<String> ANIM_LOGGED = new HashSet<>();
 
     /** 未选中线框图：翻 BACK 末帧画图标层。 */
@@ -162,15 +172,21 @@ public final class QqIcons {
                     + "|fixed485";
             Bitmap[] cacheBmp = fill ? FILL_CACHE : LINE_CACHE;
             String[] cacheKey = fill ? FILL_KEY : LINE_KEY;
+            long now = android.os.SystemClock.uptimeMillis();
             synchronized (QqIcons.class) {
                 if (cacheBmp[index] != null
                         && !cacheBmp[index].isRecycled()
                         && key.equals(cacheKey[index])) {
-                    return cacheBmp[index];
+                    // 未确认落定的缓存图 1200ms 内先暂显，
+                    // 到期不直接返回、往下重抓复核替换。
+                    if (CACHE_CONFIRMED[index][fill ? 1 : 0]
+                            || now - CACHE_AT[index][fill ? 1 : 0]
+                                    < 1200L) {
+                        return cacheBmp[index];
+                    }
                 }
             }
-            long now = android.os.SystemClock.uptimeMillis();
-            if (now - FAIL_AT[index][fill ? 1 : 0] < 1500L) {
+            if (now - FAIL_AT[index][fill ? 1 : 0] < 400L) {
                 return null;
             }
 
@@ -260,15 +276,27 @@ public final class QqIcons {
             boolean flippedFromOpposite = fill != oldPressed;
             // 字形占框太小=刚打开 Lottie 没加载完/停在动画
             // 起始帧抓的图（落定字形占框约 82%，四格同
-            // 画布同字形尺寸）：不许进缓存把小图固定住，
-            // 判没学到等下一轮重抓（山口 2027-01-01 06:39
-            // 真机：刚打开都是小的、大小没固定）。
+            // 画布同字形尺寸；冷启动实测约 59%）。旧路
+            // <60% 判没学到返回 null，共用层就拿通用裁格
+            // 小图进线框/实心缓存暂显，400ms-1.5s 后本家
+            // 落定图才替换——画面就是刚打开小、过一会
+            // 正常（山口 2027-01-01 17:10 真机：还有小
+            // 缓存）。改法只 QQ：占框 40%-72% 的未落定图
+            // 不进本家缓存，但把原生字形按墨迹归一放大到
+            // 落定占框 82% 暂显返回，通用小图没机会进
+            // 缓存；400ms 后下一次被问重抓，落定图替换
+            // 暂显图（线框每轮重问、实心 dynamicFillIcon
+            // 每轮重问，替换路都在）。占框 <40% 是加载
+            // 半截图，放大也糊，照旧判没学到。
             int[] shotInk = shot == null ? null : inkRect(shot);
-            boolean glyphTooSmall = shotInk == null
-                    || Math.max(shotInk[2] - shotInk[0] + 1,
-                            shotInk[3] - shotInk[1] + 1)
-                            < shot.getWidth() * 0.60f;
-            if (shot == null || !hasInk(shot) || glyphTooSmall
+            int inkLong = shotInk == null ? 0
+                    : Math.max(shotInk[2] - shotInk[0] + 1,
+                            shotInk[3] - shotInk[1] + 1);
+            float inkRatio = shot == null ? 0f
+                    : inkLong / (float) shot.getWidth();
+            boolean glyphTooSmall = inkRatio < 0.72f;
+            boolean glyphPartial = inkRatio < 0.40f;
+            if (shot == null || !hasInk(shot) || glyphPartial
                     || (flippedFromOpposite && baseline != null
                             && visuallySame(shot, baseline))) {
                 FAIL_AT[index][fill ? 1 : 0] = now;
@@ -276,8 +304,11 @@ public final class QqIcons {
                                 + json + dark,
                         diag + " 结果=没学到（"
                                 + (shot == null || !hasInk(shot)
-                                        ? "空图" : glyphTooSmall
-                                        ? "字形太小未落定"
+                                        ? "空图" : glyphPartial
+                                        ? "字形占框"
+                                                + Math.round(
+                                                        inkRatio * 100)
+                                                + "%加载半截"
                                         : "翻反态与基线同图")
                                 + "），退通用取图");
                 if (shot != null) shot.recycle();
@@ -285,15 +316,49 @@ public final class QqIcons {
                 return null;
             }
             if (baseline != null) baseline.recycle();
+            if (glyphTooSmall) {
+                FAIL_AT[index][fill ? 1 : 0] = now;
+                Bitmap provisional = normalizeGlyph(shot, shotInk);
+                Glass.warnOnce("qq-icon-small-" + index + stateName
+                                + json + dark,
+                        diag + " 结果=字形占框"
+                                + Math.round(inkRatio * 100)
+                                + "%未落定，不进本家缓存，归一到"
+                                + "82%暂显不退通用小图，400ms后重抓");
+                if (provisional != shot) shot.recycle();
+                return provisional;
+            }
+            // 占框 >=72% 才进本家缓存；72%-80% 可能是中间
+            // 大小，归一暂显+1200ms 后重抓复核（见
+            // CACHE_CONFIRMED），>=80% 算落定确认。复核
+            // 重抓到这里时新图直接替换旧缓存图。
+            // 复核重抓字形没再长大=这就是该格落定大小
+            // （个别格字形天生小一号），确认不再反复重抓。
+            boolean confirmed = inkRatio >= 0.80f
+                    || (key.equals(cacheKey[index])
+                            && !CACHE_CONFIRMED[index][fill ? 1 : 0]
+                            && CACHE_INK[index][fill ? 1 : 0] > 0
+                            && inkLong
+                                    <= CACHE_INK[index][fill ? 1 : 0]
+                                            + 2);
+            Bitmap shown = normalizeGlyph(shot, shotInk);
+            if (shown != shot) shot.recycle();
             synchronized (QqIcons.class) {
-                cacheBmp[index] = shot;
+                cacheBmp[index] = shown;
                 cacheKey[index] = key;
+                CACHE_AT[index][fill ? 1 : 0] = now;
+                CACHE_CONFIRMED[index][fill ? 1 : 0] = confirmed;
+                CACHE_INK[index][fill ? 1 : 0] = inkLong;
             }
             Glass.logOnce("qq-icon-ok-" + index + stateName + json
-                            + dark,
+                            + dark + (confirmed ? "-settled"
+                                    : "-recheck"),
                     diag + " 结果=已学到("
-                            + (fill ? "ENTER" : "BACK") + "末帧图标层)");
-            return shot;
+                            + (fill ? "ENTER" : "BACK") + "末帧图标层"
+                            + " 字形占框" + Math.round(inkRatio * 100)
+                            + "%" + (confirmed ? "落定确认"
+                                    : "归一暂显1200ms后复核") + ")");
+            return shown;
         } catch (Throwable t) {
             FAIL_AT[index][fill ? 1 : 0] =
                     android.os.SystemClock.uptimeMillis();
@@ -335,6 +400,43 @@ public final class QqIcons {
                 rect[0], rect[1], rect[2], rect[2]);
         if (square != full) full.recycle();
         return square;
+    }
+
+    /**
+     * 把原生字形按墨迹框归一到落定占框（长边占画布 82%、
+     * 墨迹中心对画布中心）。只放大未落定的小字形暂显和
+     * 72%-80% 中间大小，字形本身还是宿主原图不描不画；
+     * 已在 80%-84% 且居中的落定图原样返回不重采样免糊。
+     */
+    private static Bitmap normalizeGlyph(Bitmap shot, int[] ink) {
+        if (shot == null || ink == null) return shot;
+        int w = shot.getWidth();
+        int h = shot.getHeight();
+        int inkW = ink[2] - ink[0] + 1;
+        int inkH = ink[3] - ink[1] + 1;
+        int inkLong = Math.max(inkW, inkH);
+        float ratio = inkLong / (float) w;
+        int cx = (ink[0] + ink[2]) / 2;
+        int cy = (ink[1] + ink[3]) / 2;
+        if (ratio >= 0.80f && ratio <= 0.84f
+                && Math.abs(cx - w / 2) <= 3
+                && Math.abs(cy - h / 2) <= 3) {
+            return shot;
+        }
+        float scale = (w * 0.82f) / inkLong;
+        int dstW = Math.max(1, Math.round(inkW * scale));
+        int dstH = Math.max(1, Math.round(inkH * scale));
+        Bitmap glyph = Bitmap.createBitmap(shot, ink[0], ink[1],
+                inkW, inkH);
+        Bitmap scaled = Bitmap.createScaledBitmap(glyph, dstW,
+                dstH, true);
+        if (scaled != glyph) glyph.recycle();
+        Bitmap out = Bitmap.createBitmap(w, h,
+                Bitmap.Config.ARGB_8888);
+        new Canvas(out).drawBitmap(scaled,
+                (w - dstW) / 2f, (h - dstH) / 2f, null);
+        if (scaled != out) scaled.recycle();
+        return out;
     }
 
     private static int[] clampRect(int cx, int cy, int side,

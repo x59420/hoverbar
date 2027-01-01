@@ -59,6 +59,7 @@ public final class UnicomBaseColor {
         final Map<View,float[]> arrowSaved=new WeakHashMap<>();
         int arrowSearchCooldown; boolean arrowLogged; String arrowNote="";
         final Map<View,int[]> scrollSaved=new WeakHashMap<>();
+        final Map<View,Integer> marginSaved=new WeakHashMap<>();
         String scrollNote=""; int guardFrames; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
@@ -399,13 +400,19 @@ public final class UnicomBaseColor {
         }
     }
 
-    /** decor 导航区下内边距（主屏实测 65px，虚拟屏 0）。 */
+    /**
+     * decor 导航区下内边距（主屏实测 65px，虚拟屏 0）。
+     * 读忽略显隐的稳定值（山口 2027-01-01：Dock 经常
+     * 下沉）：宿主藏导航栏/内边距动画期间当前值变小到
+     * 0，定位条/箭头/底部留白的目标底跟着沉一个导航
+     * 区高；和 Dock 定位同口径钉住，虚拟屏仍为 0。
+     */
     private static int navBottomInset(ViewGroup decor) {
         try {
             WindowInsets wi = decor.getRootWindowInsets();
             if (wi == null) return 0;
             if (Build.VERSION.SDK_INT >= 30) {
-                return wi.getInsets(
+                return wi.getInsetsIgnoringVisibility(
                         WindowInsets.Type.navigationBars()).bottom;
             }
             return wi.getSystemWindowInsetBottom();
@@ -552,13 +559,10 @@ public final class UnicomBaseColor {
                     + DockPrefs.BOTTOM_GAP_DP) * density);
             java.util.List<View> scrolls =
                     new java.util.ArrayList<>();
-            findScrolls(content, decor, dockTop, scrolls,
-                    new int[] {6000});
-            if (scrolls.isEmpty()) {
-                st.scrollNote = "格" + st.selected
-                        + "没认到滚动层";
-                return;
-            }
+            java.util.List<View> webs =
+                    new java.util.ArrayList<>();
+            findScrolls(content, decor, dockTop, st.selected,
+                    scrolls, webs, new int[] {6000});
             StringBuilder note = new StringBuilder();
             for (View v : scrolls) {
                 int[] saved = st.scrollSaved.get(v);
@@ -589,6 +593,28 @@ public final class UnicomBaseColor {
                         .append("→").append(Math.max(saved[0],
                                 wantPad)).append("px");
             }
+            // 我的格（格4）H5 页（山口 2027-01-01）：
+            // 官方包 user_h5_fragment 根
+            // SmartRefreshLayout#user_refreshLayout，
+            // 内容 LinearLayout#user_login_layout 里
+            // FrameLayout#user_h5_framelayout 装 H5
+            // WebView。WebView 加下内边距网页视口不
+            // 跟着让，最后一截还是停 Dock 后面；改负
+            // 下边距把 H5 视口下延 wantPad，内容照旧
+            // 铺满 Dock 后面滚过，滚到底最后一项停
+            // Dock 上沿上方 4dp。只格4，其它格 WebView
+            // 照旧下内边距口径不动。
+            if (st.selected == 4) {
+                String ext = extendH5(content, webs,
+                        wantPad, dockTop, st);
+                if (note.length() > 0) note.append(',');
+                note.append(ext);
+            }
+            if (note.length() == 0) {
+                st.scrollNote = "格" + st.selected
+                        + "没认到滚动层";
+                return;
+            }
             String n = "格" + st.selected + " " + note;
             if (!n.equals(st.scrollNote)) {
                 st.scrollNote = n;
@@ -601,26 +627,43 @@ public final class UnicomBaseColor {
         }
     }
 
-    /** 最外层滚动层：认到就不钻子层，防内层列表重复加。 */
+    /**
+     * 最外层滚动层：认到就不钻子层，防内层列表重复加。
+     * 服务格（格1，山口 2027-01-01）左右分栏：官方包
+     * service_fragment_layout 左 RecyclerView
+     * #mian_left_recy 83dp、右 #mian_recy 约屏宽
+     * 77%，service_page_new 左 ListView
+     * #service_menu_listview 60dp、右 RecyclerView
+     * #service_menu_reculerview——宽八成门槛把左右
+     * 两列表全挡在认层外，底部留白从没加上。只格1
+     * 按这四个官方 id 精确认（不靠几何猜），高/底
+     * 门槛照旧；其它格认法不变。格4 WebView 不进
+     * 下内边距名单，单独下延视口（见 scrollClearance）。
+     */
     private static void findScrolls(View root, ViewGroup decor,
-            int dockTop, java.util.List<View> out,
-            int[] budget) {
+            int dockTop, int selected,
+            java.util.List<View> out,
+            java.util.List<View> webs, int[] budget) {
         if (root == null || budget[0]-- <= 0
                 || root.getVisibility() != View.VISIBLE) return;
         String cn = root.getClass().getName();
+        boolean web = cn.contains("WebView");
         boolean scrollable = cn.contains("RecyclerView")
                 || cn.contains("ScrollView")
                 || cn.contains("ListView")
                 || cn.contains("GridView")
-                || cn.contains("WebView");
-        if (scrollable && root.getWidth()
-                        >= decor.getWidth() * 0.8f
+                || web;
+        boolean serviceList = selected == 1 && scrollable
+                && isServiceListId(idName(root));
+        if (scrollable && (serviceList
+                || root.getWidth() >= decor.getWidth() * 0.8f)
                 && root.getHeight() >= decor.getHeight() * 0.3f) {
             int[] loc = new int[2];
             root.getLocationInWindow(loc);
             int bottom = loc[1] + root.getHeight();
             if (bottom > dockTop && loc[1] < dockTop) {
-                out.add(root);
+                if (web && selected == 4) webs.add(root);
+                else out.add(root);
                 return;
             }
         }
@@ -628,9 +671,78 @@ public final class UnicomBaseColor {
             ViewGroup g = (ViewGroup) root;
             for (int i = 0; i < g.getChildCount(); i++) {
                 findScrolls(g.getChildAt(i), decor, dockTop,
-                        out, budget);
+                        selected, out, webs, budget);
             }
         }
+    }
+
+    private static boolean isServiceListId(String id) {
+        return "mian_left_recy".equals(id)
+                || "mian_recy".equals(id)
+                || "service_menu_listview".equals(id)
+                || "service_menu_reculerview".equals(id);
+    }
+
+    /**
+     * 我的格 H5 视口下延：优先认到的整宽 WebView，
+     * 没认到退官方容器 #user_h5_framelayout。只对
+     * 高 match_parent 的层写负下边距（固定高写了
+     * 也不伸，如实记日志不猜）；原下边距记账拆除
+     * 还原，守卫补认时同值重写防宿主写回。
+     */
+    private static String extendH5(View content,
+            java.util.List<View> webs, int wantPad,
+            int dockTop, State st) {
+        View target = webs.isEmpty() ? null : webs.get(0);
+        if (target == null) {
+            target = findByIdName(content,
+                    "user_h5_framelayout", new int[] {6000});
+        }
+        if (target == null) return "H5层没认到(WebView/"
+                + "user_h5_framelayout都没有)";
+        ViewGroup.LayoutParams lp = target.getLayoutParams();
+        if (!(lp instanceof ViewGroup.MarginLayoutParams)
+                || lp.height != ViewGroup.LayoutParams
+                        .MATCH_PARENT) {
+            return "H5层" + simple(target) + "#"
+                    + idName(target) + "高非match_parent不下延"
+                    + " 高=" + target.getHeight();
+        }
+        ViewGroup.MarginLayoutParams mlp =
+                (ViewGroup.MarginLayoutParams) lp;
+        Integer saved = st.marginSaved.get(target);
+        if (saved == null) {
+            saved = mlp.bottomMargin;
+            st.marginSaved.put(target, saved);
+        }
+        int wantMargin = saved - wantPad;
+        if (mlp.bottomMargin != wantMargin) {
+            mlp.bottomMargin = wantMargin;
+            target.setLayoutParams(mlp);
+        }
+        return "H5视口下延" + simple(target) + "#"
+                + idName(target) + " " + target.getWidth()
+                + "x" + target.getHeight() + "下边距"
+                + saved + "→" + wantMargin + "px"
+                + " dockTop=" + dockTop;
+    }
+
+    private static View findByIdName(View root, String id,
+            int[] budget) {
+        if (root == null || budget[0]-- <= 0
+                || root.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (id.equals(idName(root))) return root;
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View hit = findByIdName(g.getChildAt(i), id,
+                        budget);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
     }
 
     private static void restoreScrollClearance(State st) {
@@ -648,6 +760,20 @@ public final class UnicomBaseColor {
             } catch (Throwable ignored) {}
         }
         st.scrollSaved.clear();
+        for (Map.Entry<View,Integer> e
+                : st.marginSaved.entrySet()) {
+            try {
+                ViewGroup.LayoutParams lp =
+                        e.getKey().getLayoutParams();
+                if (lp instanceof ViewGroup
+                        .MarginLayoutParams) {
+                    ((ViewGroup.MarginLayoutParams) lp)
+                            .bottomMargin = e.getValue();
+                    e.getKey().setLayoutParams(lp);
+                }
+            } catch (Throwable ignored) {}
+        }
+        st.marginSaved.clear();
     }
 
     /** 内容铺屏底：认 realtabcontent 伸到屏底，量底差记判定。 */

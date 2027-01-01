@@ -34,6 +34,13 @@ public final class UnicomSpec implements UnifiedDock.Spec {
     // 其它家默认跟随系统不变。
     @Override public int dockAppearance() { return 1; }
     @Override public boolean collapseOnHide() { return false; }
+    // Dock 经常下沉（山口 2027-01-01 真机）：定位底边
+    // 跟导航区内边距走，内边距变小/归零那阵 Dock 沉到
+    // 屏底。只联通按忽略显隐的稳定内边距钉住位置，
+    // 导航栏藏不藏都停同一处，其它家默认关不变。
+    @Override public boolean dockBottomIgnoringNavVisibility() {
+        return true;
+    }
     // 选中图编号版 main_tab_*_1->_2（首页 _1->_select）：
     // 上一轮只开这个开关，但初始图是布局 src 灌的、资源 id
     // 记不到，候选根本没触发（山口 2026-12-28 02:24 拖动

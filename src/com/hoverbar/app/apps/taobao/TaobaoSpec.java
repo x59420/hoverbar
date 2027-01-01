@@ -68,6 +68,25 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public boolean dynamicFillIcon(int index) {
         return index == 0;
     }
+    // 点击回顶部变回来（山口 2027-01-01）：原生点当前首页
+    // 格走手势 onClickEvent→clickEvent 选中分支，里面是
+    // mIconForegroundView.performClick() 触发回顶部/变回；
+    // Dock 点格只对格子 performClick（16:51 日志=true），
+    // 绕不过手势链，变后图标点不动。首页已选中且前景层
+    // 可见时点击目标直接给前景层，和原生同路；其余情况
+    // 点格子本身切 tab 不变。
+    @Override public View clickTarget(int index, View bar,
+                                      View cell) {
+        if (index == 0) {
+            java.util.List<View> one =
+                    java.util.Collections.singletonList(cell);
+            if (selectedIndex(bar, one) == 0) {
+                View fg = TaobaoIcons.foregroundView(cell);
+                if (fg != null) return fg;
+            }
+        }
+        return null;
+    }
     @Override public int animFollowFrames() { return 240; }
     // Dock 行为全家统一（盖多少露多少、文字跟手、无重影
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。

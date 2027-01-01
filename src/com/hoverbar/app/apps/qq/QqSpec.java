@@ -34,33 +34,41 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 或有后位兄弟层（侧边层）的最高整屏支，侧边滑动
     // 自然盖 Dock。认不到退 decor，日志记祖先链坐实。
     @Override public ViewGroup dockParent(View bar, ViewGroup decor) {
+        // 0.2.221 山口真机：Dock 出现了但侧边/聊天层级没
+        // 生效。旧认法两个错：①best 逐层覆盖选最高支，
+        // Dock 加在最高支最后，侧边/聊天层在支内反而被
+        // Dock 压住；②要求挂载时已有后位兄弟层，侧边/
+        // 聊天层是打开时才插入的后位层（LiquidTab QQ
+        // 实证：profile/settings 页插入为含 QQTabLayout
+        // 支的后位整屏兄弟），挂载时不存在，正确支被
+        // 排除、只剩高支或退 decor。改法：挂最低的整屏
+        // 内容支（原生栏所在主支），后来插入的侧边/聊天
+        // 层无论插在哪一层后位都盖住整支含 Dock；抽屉
+        // 容器处停，不往抽屉外找。自定义容器（QQ
+        // TabFrameLayout/DragFrameLayout）也挂，共用层
+        // 强制布局保玻璃层整屏尺寸，不再靠退 decor 保
+        // Dock（退 decor 就是层级没生效）。
         StringBuilder chain = new StringBuilder();
         View child = bar;
         View cur = bar;
         ViewGroup best = null;
         while (cur.getParent() instanceof View) {
             View parent = (View) cur.getParent();
-            chain.append(parent.getClass().getSimpleName()).append('>');
+            chain.append(parent.getClass().getSimpleName())
+                    .append('(').append(parent.getWidth())
+                    .append('x').append(parent.getHeight())
+                    .append(" 子=").append(parent instanceof ViewGroup
+                            ? ((ViewGroup) parent).getChildCount() : -1)
+                    .append(")> ");
+            if (best == null && child instanceof ViewGroup
+                    && child != bar && fullScreen(child, decor)) {
+                best = (ViewGroup) child;
+            }
             if (hasSuper(parent, "DrawerLayout")
                     || hasSuper(parent, "SlidingPaneLayout")) {
-                Glass.log("QQ:真层级(侧边/聊天) 抽屉容器="
-                        + parent.getClass().getName()
-                        + " 内容支=" + child.getClass().getName()
-                        + " 链=" + chain);
-                if (child instanceof ViewGroup
-                        && overlaySafe((ViewGroup) child)) {
-                    return (ViewGroup) child;
-                }
-                // 抽屉内容支是自定义容器（自绘布局不认外来
-                // 子层）时不挂它，继续往上找普通叠放容器，
-                // 找不到退 decor，Dock 不能没。
-            }
-            if (parent instanceof ViewGroup
-                    && child instanceof ViewGroup
-                    && overlaySafe((ViewGroup) child)
-                    && fullScreen(child, decor)
-                    && hasLaterSibling((ViewGroup) parent, child)) {
-                best = (ViewGroup) child;
+                // 抽屉内容支就是主支，停在这里不往外找。
+                if (child instanceof ViewGroup) best = (ViewGroup) child;
+                break;
             }
             if (parent == decor) break;
             child = parent;
@@ -68,17 +76,12 @@ public final class QqSpec implements UnifiedDock.Spec {
         }
         Glass.log("QQ:真层级(侧边/聊天) 内容支="
                 + (best == null ? "没认到退decor"
-                        : best.getClass().getName())
+                        : best.getClass().getName()
+                        + " " + best.getWidth() + "x" + best.getHeight()
+                        + " 普通容器=" + overlaySafe(best))
                 + " 链=" + chain);
         return best;
     }
-    // 只挂普通叠放容器：自定义容器（QQ TabFrameLayout/
-    // DragFrameLayout 这类自绘布局，官方包布局实证底栏
-    // 祖先就是它俩）onLayout 只摆自己认的孩子，外来整屏
-    // 子层会被摆成 0 尺寸/屏外，验真失败拆除恢复原生栏，
-    // 画面只剩原生底栏（山口 2027-01-01 0.2.220 QQ/微信
-    // 都只有原生底栏）。FrameLayout/RelativeLayout 原生
-    // 叠放、ConstraintLayout 小红书实证可挂，其余不挂。
     private static boolean overlaySafe(ViewGroup v) {
         if (v.getVisibility() != View.VISIBLE) return false;
         Class<?> c = v.getClass();
@@ -91,15 +94,6 @@ public final class QqSpec implements UnifiedDock.Spec {
         if (dw <= 0 || dh <= 0) return true;
         return v.getWidth() >= dw * 0.9f
                 && v.getHeight() >= dh * 0.7f;
-    }
-    private static boolean hasLaterSibling(ViewGroup parent,
-                                           View child) {
-        for (int i = 0; i < parent.getChildCount(); i++) {
-            if (parent.getChildAt(i) == child) {
-                return i < parent.getChildCount() - 1;
-            }
-        }
-        return false;
     }
     private static boolean hasSuper(View v, String name) {
         Class<?> c = v.getClass();
@@ -115,6 +109,16 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 进聊天同侧边真层级（山口 2027-01-01）：Dock 在下面
     // 被聊天层盖，不隐藏又出现，返回不慢一拍。
     @Override public boolean keepDockUnderOverlay() { return true; }
+    // 藏栏时导航栏也压透明（山口 2027-01-01 17:11 真机：
+    // 联系人/动态导航栏底色）。QQ 已开 keepDockUnderOverlay，
+    // 滚动/进二级层原生栏藏着 Dock 还在下面，宿主这时写回
+    // 导航栏色旧路不拦（拦截只认原生栏可见），色带就停在
+    // 导航区。开已有默认关钩子只 QQ：Dock 活着期间写回一律
+    // 改透明。代价同真层级：同窗口聊天/侧边层导航区也透明，
+    // 发版后看聊天底部输入区底边。
+    @Override public boolean keepNavTransparentWhenBarHidden() {
+        return true;
+    }
     // 两态图直取 TabDragAnimationView 图标层本身
     // （QqIcons）：宿主 setPressChanged 代码切 ENTER/BACK
     // 播 xxx.json/xxx_back.json，翻 selected 不换图，通用
@@ -149,6 +153,14 @@ public final class QqSpec implements UnifiedDock.Spec {
     // 直接返回不反复翻状态。
     @Override public boolean dynamicFillIcon(int index) {
         return true;
+    }
+    // 角标本家读法（山口 2027-01-01 17:12 真机：图标变
+    // 正常后没角标）：小图时角标是通用整格裁图带进来的，
+    // 本家图只画图标层不带格内角标层；QQ 角标是自绘
+    // QUIBadge 层，通用读法认不到。读格内 QUIBadge 真值
+    // （QqBadge），数字药丸反射读数、点尺寸红点。
+    @Override public Integer cellBadge(int index, View cell) {
+        return QqBadge.badge(index, cell);
     }
     // 显示框回标准 24dp：图标层实测是整格 100x54dp、
     // 字形墨迹在上半，旧 29dp 框+层中心裁方图标偏上、

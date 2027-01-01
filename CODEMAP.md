@@ -42,9 +42,12 @@
 - `src/com/hoverbar/app/apps/alipay/AlipayBaseColor.java`
 - `src/com/hoverbar/app/apps/alipay/AlipayEntry.java`
 - `src/com/hoverbar/app/apps/alipay/AlipaySpec.java`
+- `src/com/hoverbar/app/apps/alipay/AlipayVideoSwipe.java`
 - `src/com/hoverbar/app/apps/aliyun/AliyunBaseColor.java`
 - `src/com/hoverbar/app/apps/aliyun/AliyunEntry.java`
 - `src/com/hoverbar/app/apps/aliyun/AliyunSpec.java`
+- `src/com/hoverbar/app/apps/chatgpt/ChatgptEntry.java`
+- `src/com/hoverbar/app/apps/chatgpt/ChatgptSpec.java`
 - `src/com/hoverbar/app/apps/dewu/DewuBaseColor.java`
 - `src/com/hoverbar/app/apps/dewu/DewuEntry.java`
 - `src/com/hoverbar/app/apps/dewu/DewuIcons.java`
@@ -55,6 +58,8 @@
 - `src/com/hoverbar/app/apps/fanqie/FanqieBaseColor.java`
 - `src/com/hoverbar/app/apps/fanqie/FanqieEntry.java`
 - `src/com/hoverbar/app/apps/fanqie/FanqieSpec.java`
+- `src/com/hoverbar/app/apps/github/GithubEntry.java`
+- `src/com/hoverbar/app/apps/github/GithubSpec.java`
 - `src/com/hoverbar/app/apps/instagram/InstagramEntry.java`
 - `src/com/hoverbar/app/apps/instagram/InstagramLog.java`
 - `src/com/hoverbar/app/apps/instagram/InstagramReels.java`
@@ -78,6 +83,7 @@
 - `src/com/hoverbar/app/apps/pdd/PddSampling.java`
 - `src/com/hoverbar/app/apps/pdd/PddSpec.java`
 - `src/com/hoverbar/app/apps/pdd/PddVideoSwipe.java`
+- `src/com/hoverbar/app/apps/qq/QqBadge.java`
 - `src/com/hoverbar/app/apps/qq/QqBaseColor.java`
 - `src/com/hoverbar/app/apps/qq/QqEntry.java`
 - `src/com/hoverbar/app/apps/qq/QqSpec.java`

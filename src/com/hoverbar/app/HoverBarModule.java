@@ -8,7 +8,7 @@ import io.github.libxposed.api.XposedModuleInterface;
 /**
  * 模块入口（libxposed API 102，{@code META-INF/xposed/java_init.list} 里登记这一个类）。
  *
- * <p>只做三件事：绑定本代模块实例、按包名把宿主分发到 22 家各自入口、热重载时先拆旧代再接管。
+ * <p>只做三件事：绑定本代模块实例、按包名把宿主分发到 24 家各自入口、热重载时先拆旧代再接管。
  * 任何一家的判据/图标/页面逻辑都不在这里（各在 {@code apps/<app>/}）。
  *
  * <p>与旧版（api-82 {@code IXposedHookLoadPackage.handleLoadPackage}）的时序差异：
@@ -162,7 +162,9 @@ public final class HoverBarModule extends XposedModule {
         if (com.hoverbar.app.apps.simu.SimuSpec.PKG.equals(pkg)) { com.hoverbar.app.apps.simu.SimuEntry.install(pkg, cl); return; }
         if (com.hoverbar.app.apps.alipay.AlipaySpec.PKG.equals(pkg)) { com.hoverbar.app.apps.alipay.AlipayEntry.install(pkg, cl); return; }
         if (com.hoverbar.app.apps.muse.MuseSpec.PKG.equals(pkg)) { com.hoverbar.app.apps.muse.MuseEntry.install(pkg, cl); return; }
-        // 22 家以外不装载（作用域外本就不会进来）。
+        if (com.hoverbar.app.apps.chatgpt.ChatgptSpec.PKG.equals(pkg)) { com.hoverbar.app.apps.chatgpt.ChatgptEntry.install(pkg, cl); return; }
+        if (com.hoverbar.app.apps.github.GithubSpec.PKG.equals(pkg)) { com.hoverbar.app.apps.github.GithubEntry.install(pkg, cl); return; }
+        // 24 家以外不装载（作用域外本就不会进来）。
     }
 
     /** 热重载后把 Dock 立刻挂回当前页面（原生栏还在树上时重新对齐）。 */

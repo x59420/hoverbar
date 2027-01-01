@@ -62,7 +62,7 @@ public final class DewuBaseColor {
         final List<WeakReference<View>> named = new ArrayList<>();
         WeakReference<View> content;
         WeakReference<View> scroll;
-        int scrollGap = -1;
+        int scrollGap = -999;
         String note = "";
         Choreographer.FrameCallback frameGuard;
         boolean guardRunning;
@@ -127,8 +127,9 @@ public final class DewuBaseColor {
         st.shortFrames = 0;
         st.applyCount = 0;
         st.note = "";
-        st.scroll = null;
-        st.scrollGap = -1;
+        // 不清铺底缓存：切回已铺页直接复用，认层只在缓存失效时跑；
+        // 旧路每切格清缓存+稀疏认层，晚建页近 1 秒没铺底露黑带。
+        st.scrollGap = -999;
         recheck(bar, decor, selected, st, ++st.generation, 60, 0);
     }
 
@@ -175,11 +176,9 @@ public final class DewuBaseColor {
         }
         st.applyCount++;
         try {
-            apply(bar, decor, st,
-                    st.applyCount == 1 || st.applyCount == 2
-                            || st.applyCount == 4
-                            || st.applyCount == 7
-                            || st.applyCount == 10);
+            // 每次到期复查都允许认层；paveInnerScroll 只在缓存
+            // 失效/没认到时才真扫，缓存有效零扫描。
+            apply(bar, decor, st, true);
         } catch (Throwable t) {
             if (!st.warned) {
                 st.warned = true;
@@ -240,13 +239,13 @@ public final class DewuBaseColor {
         boolean clean = namedClean
                 && bar.getBackground() == null
                 && bar.getAlpha() <= 0.01f && nav == 0
-                && st.scrollGap >= -2 && st.scrollGap <= 2;
+                && Math.abs(st.scrollGap) <= 2;
         if (clean) {
             Glass.log("得物:底色复查 " + detail);
         } else {
             String why = layers.isEmpty() ? "具名三层没认到"
                     : !namedClean ? "具名层没压净"
-                    : st.scrollGap < -2 ? "没认到滚动层"
+                    : st.scrollGap == -999 ? "没认到滚动层"
                     : st.scrollGap > 2 ? "滚动层底仍差" + st.scrollGap
                             + "px没到屏底"
                     : bar.getAlpha() > 0.01f ? "原生栏alpha没压住"
@@ -289,8 +288,7 @@ public final class DewuBaseColor {
             st.guardFrames++;
             if (st.guardFrames % 30 == 0) {
                 try {
-                    paveInnerScroll(b, d, st,
-                            st.guardFrames % 120 == 0);
+                    paveInnerScroll(b, d, st, true);
                 } catch (Throwable ignored) {}
                 UnifiedDock.reapplyTransparentNavExternal(b);
             }
@@ -484,7 +482,7 @@ public final class DewuBaseColor {
                 int x = loc[0] - dloc[0];
                 int bottom = loc[1] - dloc[1] + v.getHeight();
                 int dist = Math.abs(bottom - barTop);
-                if (x > -decorW * 0.2f && x < decorW * 0.2f
+                if (x > -decorW * 0.35f && x < decorW * 0.35f
                         && bottom >= barTop - bh
                         && bottom <= decorH + 2
                         && (dist < bestDist
@@ -511,7 +509,7 @@ public final class DewuBaseColor {
                                         boolean maySearch) {
         View content = contentFrame(bar, st);
         if (content == null) {
-            st.scrollGap = -1;
+            st.scrollGap = -999;
             st.note = "铺底=没认到#content外框";
             return;
         }
@@ -535,7 +533,7 @@ public final class DewuBaseColor {
             st.shortFrames = 0;
         }
         if (scroll == null) {
-            st.scrollGap = -1;
+            st.scrollGap = -999;
             st.note = "铺底=没认到滚动层";
             return;
         }

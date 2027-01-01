@@ -106,6 +106,28 @@ import java.util.WeakHashMap;
  * 在 Dock 里，改扣导航区内边距。小宇宙导航栏色
  * 压不掉旧版退避 60 帧，栏回来后还停约半秒，
  * 改每帧绘制前试压。
+ *
+ * 直播悬浮第一次偏低/内容不实时+小宇宙悬浮太高
+ * （2027-01-01 山口真机 0.2.221，无新日志，代码审计+
+ * 官方包 9.23.9 布局实测）：旧路用 translationY 抬悬浮，
+ * 和宿主自己的入场/滚动显隐/内容轮换动画抢同一个值——
+ * 宿主动画改过 translationY 就被当新原值重算，抬量叠加
+ * （小宇宙发电波钮 uni_publish_view 底锚 FrameLayout、
+ * marginRight 15dp，动画中被扫到就越抬越高），内容轮换
+ * 动画被写回打断就不实时。直播粉条是数据异步挂上的
+ * 运营层，第一次进直播常在切格复查窗（头 12 帧+60 帧
+ * 判定）之后才出现，守卫悬浮补扫靠 decor preDraw 帧数，
+ * 画面静止不重绘时帧数不走，低位置一直停到切走切回
+ * 才被切格 apply 抬对。改法只陌陌：抬高改写下边距
+ * （底锚层下边距加大多少底就上移多少，宿主
+ * translationY 动画一字不碰、算原生底时先扣掉它，
+ * 动画中扫到也不叠抬；原生底本就在目标上方就降回
+ * 原边距不抬），边距被父层忽略（写了底不动）才退
+ * translationY 并记日志；切格后 250/700/1500/3000ms
+ * 各补扫一次悬浮（有界，不靠 preDraw 帧数），第一次
+ * 进直播晚挂的粉条不用切走切回就抬对。可见底认主导
+ * 子层放宽右内缩容差（发电波钮右 margin 15dp，旧门
+ * 右贴 4px 认不到子层、按容器底多抬内缩量）。
  */
 public final class MomoBaseColor {
 
@@ -154,10 +176,22 @@ public final class MomoBaseColor {
         // 进定高，不在重写边距里打转。
         final Map<View, Integer> marginRewrites =
                 new WeakHashMap<>();
-        // 右下悬浮层 -> [原 translationY, 上次写 translationY]
-        final Map<View, float[]> floatSaved = new WeakHashMap<>();
+        // 右下悬浮层记账：原下边距/上次写下边距/原
+        // translationY/上次写 translationY/走边距还是
+        // translationY/上轮调整后可见底（判边距有没有生效）。
+        final Map<View, FloatRec> floatSaved = new WeakHashMap<>();
         int lastFloatScanFrame;
         String floatNote = "";
+    }
+
+    private static final class FloatRec {
+        int origMargin;
+        int lastMargin;
+        float origTy;
+        float lastTy;
+        boolean marginMode;
+        int prevAdjEff = Integer.MIN_VALUE;
+        boolean marginJustWritten;
     }
 
     private static final Map<View, State> STATES =
@@ -184,6 +218,20 @@ public final class MomoBaseColor {
         // 还没换上，量到的是旧页已铺满，当帧停了新页底色
         // 就没人补。
         verify(bar, decor, selected, state, gen, 0);
+        // 第一次进直播粉条数据异步挂上，常在复查窗之后：
+        // 有界延时补扫悬浮，不靠守卫 preDraw 帧数（画面
+        // 静止不重绘帧数不走，低位置停到切走切回）。
+        final State fstate = state;
+        for (long delay : new long[]{250L, 700L, 1500L, 3000L}) {
+            decor.postDelayed(() -> {
+                synchronized (STATES) {
+                    if (STATES.get(bar) != fstate) return;
+                }
+                if (gen != fstate.generation
+                        || !bar.isAttachedToWindow()) return;
+                raiseFloats(bar, decor, fstate);
+            }, delay);
+        }
     }
 
     public static void onTeardown(View bar) {
@@ -238,10 +286,24 @@ public final class MomoBaseColor {
         state.extendStage.clear();
         state.marginRewrites.clear();
         state.pavedTargets.clear();
-        for (Map.Entry<View, float[]> e
+        for (Map.Entry<View, FloatRec> e
                 : state.floatSaved.entrySet()) {
             try {
-                e.getKey().setTranslationY(e.getValue()[0]);
+                View v = e.getKey();
+                FloatRec rec = e.getValue();
+                if (v.getLayoutParams()
+                        instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp =
+                            (ViewGroup.MarginLayoutParams)
+                                    v.getLayoutParams();
+                    if (mlp.bottomMargin != rec.origMargin) {
+                        mlp.bottomMargin = rec.origMargin;
+                        v.setLayoutParams(mlp);
+                    }
+                }
+                if (!rec.marginMode) {
+                    v.setTranslationY(rec.origTy);
+                }
             } catch (Throwable ignored) {}
         }
         state.floatSaved.clear();
@@ -841,10 +903,10 @@ public final class MomoBaseColor {
             collectFloats(host, wrapper, decor, dloc, density,
                     targetBottom, state, 0, floats);
             // 已记账但本轮没扫到（切格藏起/换层/脱离）：
-            // 还原原 translationY 并销账，下一格出现时按
-            // 原生位置重新认，不带着上一格的抬量。
+            // 还原原下边距/translationY 并销账，下一格出现
+            // 时按原生位置重新认，不带着上一格的抬量。
             List<View> stale = new ArrayList<>();
-            for (Map.Entry<View, float[]> e
+            for (Map.Entry<View, FloatRec> e
                     : state.floatSaved.entrySet()) {
                 View v = e.getKey();
                 if (!floats.contains(v)
@@ -853,11 +915,8 @@ public final class MomoBaseColor {
                 }
             }
             for (View v : stale) {
-                float[] rec = state.floatSaved.remove(v);
-                if (rec != null
-                        && v.getTranslationY() == rec[1]) {
-                    v.setTranslationY(rec[0]);
-                }
+                FloatRec rec = state.floatSaved.remove(v);
+                if (rec != null) restoreFloat(v, rec);
             }
             if (floats.isEmpty()) {
                 state.floatNote = "悬浮=没认到 目标底=" + targetBottom;
@@ -865,44 +924,122 @@ public final class MomoBaseColor {
             }
             StringBuilder note = new StringBuilder("悬浮=");
             for (View v : floats) {
-                float[] rec = state.floatSaved.get(v);
+                ViewGroup.MarginLayoutParams mlp =
+                        v.getLayoutParams()
+                                instanceof ViewGroup.MarginLayoutParams
+                                ? (ViewGroup.MarginLayoutParams)
+                                        v.getLayoutParams() : null;
+                FloatRec rec = state.floatSaved.get(v);
                 if (rec == null) {
-                    rec = new float[]{v.getTranslationY(),
-                            v.getTranslationY()};
+                    rec = new FloatRec();
+                    rec.origMargin = mlp == null ? 0
+                            : mlp.bottomMargin;
+                    rec.lastMargin = rec.origMargin;
+                    rec.origTy = v.getTranslationY();
+                    rec.lastTy = rec.origTy;
+                    // 底锚层优先下边距：宿主入场/滚动显隐/
+                    // 内容轮换动画走 translationY，抢同一个
+                    // 值会叠抬（小宇宙太高）和打断轮换
+                    // （直播内容不实时）。
+                    rec.marginMode = mlp != null;
                     state.floatSaved.put(v, rec);
-                } else if (v.getTranslationY() != rec[1]) {
-                    // 宿主动画/重定位改过：按新原值算，
-                    // 不和宿主抢 translationY。
-                    rec[0] = v.getTranslationY();
-                    rec[1] = v.getTranslationY();
                 }
-                int effBottom = effectiveFloatBottom(v, 0);
-                // 原生可见底 = 当前可见底减掉我们已写的抬量。
-                int nativeBottom = effBottom
-                        - Math.round(rec[1] - rec[0]);
+                if (mlp != null && mlp.bottomMargin != rec.lastMargin) {
+                    // 宿主自己改了下边距：按新原生边距算，
+                    // 不和宿主抢边距。
+                    rec.origMargin = mlp.bottomMargin;
+                    rec.lastMargin = mlp.bottomMargin;
+                    rec.prevAdjEff = Integer.MIN_VALUE;
+                    rec.marginJustWritten = false;
+                }
+                int effBottom = effectiveFloatBottom(v, 0, density);
+                int hostTy = Math.round(v.getTranslationY());
+                // 调整后可见底：扣宿主 translationY 动画量，
+                // 动画中扫到也不把动画量算进抬量叠抬。
+                int adjEff = effBottom - hostTy;
+                if (rec.marginMode && mlp != null
+                        && rec.marginJustWritten
+                        && rec.lastMargin - rec.origMargin > 2
+                        && rec.prevAdjEff != Integer.MIN_VALUE
+                        && adjEff >= rec.prevAdjEff - 2
+                        && adjEff > targetBottom + 2) {
+                    // 下边距写了底纹丝不动：父层不认边距
+                    // （顶锚/绝对定位），退 translationY
+                    // 抬这一层，边距先还原不叠加。
+                    Glass.log("陌陌:右下悬浮下边距没生效退"
+                            + "translationY 格=" + state.selectedCell
+                            + " 层=" + layerName(v)
+                            + " 边距=" + rec.origMargin + "->"
+                            + rec.lastMargin + " 可见底=" + adjEff
+                            + " 目标底=" + targetBottom);
+                    mlp.bottomMargin = rec.origMargin;
+                    v.setLayoutParams(mlp);
+                    rec.lastMargin = rec.origMargin;
+                    rec.marginMode = false;
+                    rec.origTy = v.getTranslationY();
+                    rec.lastTy = rec.origTy;
+                }
+                // 原生布局底：可见底扣宿主动画量、加回我们
+                // 已写的边距抬量（边距模式）或扣我们已写的
+                // translationY 抬量（退路模式），每轮同口径
+                // 重算，不需要抬就降回原位不叠加。
+                int nativeBottom = rec.marginMode
+                        ? adjEff + (rec.lastMargin - rec.origMargin)
+                        : effBottom
+                                - Math.round(v.getTranslationY()
+                                        - rec.origTy);
                 int diff = nativeBottom - targetBottom;
-                float want = diff <= 2 ? rec[0] : rec[0] - diff;
                 if (note.length() > 3) note.append(';');
                 note.append(layerName(v)).append(' ')
                         .append(v.getWidth()).append('x')
                         .append(v.getHeight())
                         .append(" 可见底=").append(nativeBottom)
-                        .append("->").append(targetBottom);
-                if (Math.abs(v.getTranslationY() - want) > 1f) {
-                    openFloatClips(state, v, decor,
-                            want - v.getTranslationY());
-                    v.setTranslationY(want);
-                    Glass.log("陌陌:右下悬浮"
-                            + (diff <= 2 ? "降回原位" : "抬高")
-                            + " 格=" + state.selectedCell
-                            + " 层=" + layerName(v)
-                            + " " + v.getWidth() + "x"
-                            + v.getHeight()
-                            + " 可见底=" + nativeBottom
-                            + "->" + targetBottom
-                            + " translationY=" + want);
+                        .append("->").append(targetBottom)
+                        .append(rec.marginMode ? " 边距" : " 平移");
+                if (rec.marginMode && mlp != null) {
+                    int wantMargin = rec.origMargin
+                            + (diff <= 2 ? 0 : diff);
+                    if (wantMargin != mlp.bottomMargin) {
+                        openFloatClips(state, v, decor,
+                                -(wantMargin - mlp.bottomMargin));
+                        mlp.bottomMargin = wantMargin;
+                        v.setLayoutParams(mlp);
+                        Glass.log("陌陌:右下悬浮"
+                                + (diff <= 2 ? "降回原位" : "抬高")
+                                + " 格=" + state.selectedCell
+                                + " 层=" + layerName(v)
+                                + " " + v.getWidth() + "x"
+                                + v.getHeight()
+                                + " 可见底=" + nativeBottom
+                                + "->" + targetBottom
+                                + " 下边距=" + rec.origMargin
+                                + "->" + wantMargin
+                                + " 宿主translationY=" + hostTy
+                                + "（不碰）");
+                    }
+                    rec.marginJustWritten =
+                            wantMargin != rec.lastMargin;
+                    rec.lastMargin = wantMargin;
+                    rec.prevAdjEff = adjEff;
+                } else {
+                    float want = diff <= 2 ? rec.origTy
+                            : rec.origTy - diff;
+                    if (Math.abs(v.getTranslationY() - want) > 1f) {
+                        openFloatClips(state, v, decor,
+                                want - v.getTranslationY());
+                        v.setTranslationY(want);
+                        Glass.log("陌陌:右下悬浮"
+                                + (diff <= 2 ? "降回原位" : "抬高")
+                                + " 格=" + state.selectedCell
+                                + " 层=" + layerName(v)
+                                + " " + v.getWidth() + "x"
+                                + v.getHeight()
+                                + " 可见底=" + nativeBottom
+                                + "->" + targetBottom
+                                + " translationY=" + want);
+                    }
+                    rec.lastTy = want;
                 }
-                rec[1] = want;
             }
             state.floatNote = note.toString();
         } catch (Throwable t) {
@@ -910,6 +1047,26 @@ public final class MomoBaseColor {
             Glass.warnOnce("momo-float-ex",
                     "陌陌:右下悬浮抬高异常 " + t + "，本轮不抬");
         }
+    }
+
+    /** 悬浮销账还原：下边距和 translationY 都回原值。 */
+    private static void restoreFloat(View v, FloatRec rec) {
+        try {
+            if (v.getLayoutParams()
+                    instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp =
+                        (ViewGroup.MarginLayoutParams)
+                                v.getLayoutParams();
+                if (mlp.bottomMargin != rec.origMargin) {
+                    mlp.bottomMargin = rec.origMargin;
+                    v.setLayoutParams(mlp);
+                }
+            }
+            if (!rec.marginMode
+                    && v.getTranslationY() == rec.lastTy) {
+                v.setTranslationY(rec.origTy);
+            }
+        } catch (Throwable ignored) {}
     }
 
     /** 悬浮目标底：与共用 Dock 几何同口径取可见底。 */
@@ -935,7 +1092,8 @@ public final class MomoBaseColor {
      * 高≥容器五成、右贴容器右）的底才是画面上悬浮的
      * 底，容器底内缩那截是透明的，抬它只会多抬。
      */
-    private static int effectiveFloatBottom(View v, int depth) {
+    private static int effectiveFloatBottom(View v, int depth,
+                                            float density) {
         int[] loc = new int[2];
         v.getLocationInWindow(loc);
         int bottom = loc[1] + v.getHeight();
@@ -948,8 +1106,8 @@ public final class MomoBaseColor {
             if (c == null || c.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            if (c.getWidth() < v.getWidth() * 0.6f
-                    || c.getHeight() < v.getHeight() * 0.5f) {
+            if (c.getWidth() < v.getWidth() * 0.45f
+                    || c.getHeight() < v.getHeight() * 0.4f) {
                 continue;
             }
             int[] cloc = new int[2];
@@ -958,7 +1116,11 @@ public final class MomoBaseColor {
             int cRight = cloc[0] + c.getWidth();
             if (cBottom > bottom + 4
                     || cBottom < bottom - v.getHeight() * 0.6f
-                    || cRight < loc[0] + v.getWidth() - 4) {
+                    // 右内缩容差 20dp：小宇宙发电波钮
+                    // marginRight 15dp，旧门右贴 4px 认不到
+                    // 子层、按容器底多抬内缩量就是太高。
+                    || cRight < loc[0] + v.getWidth()
+                            - Math.round(20f * density)) {
                 continue;
             }
             long area = (long) c.getWidth() * c.getHeight();
@@ -968,7 +1130,7 @@ public final class MomoBaseColor {
             }
         }
         return best == null ? bottom
-                : effectiveFloatBottom(best, depth + 1);
+                : effectiveFloatBottom(best, depth + 1, density);
     }
 
     /** 只打开真会裁到抬后悬浮矩形的祖先 clip。 */

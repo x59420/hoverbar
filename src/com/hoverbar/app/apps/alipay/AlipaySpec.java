@@ -86,6 +86,24 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     // 无渐变），本家只喂两态图标/文字/角标/选中格/图标大小。
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 2; }
+    // 视频收圆总规则（山口 2027-01-01：视频收成圆那一套
+    // 加上来）。旧路只有 collapseOnHide 等宿主藏栏才收，
+    // 下滑/点圆不展开、无 30 秒自动收。改滑动方向机制：
+    // 切到视频格先展开，上滑收圆、下滑/点圆展开、停留
+    // 30 秒自动收；方向信号本家 AlipayVideoSwipe 旁观喂入。
+    // 视频页宿主本身会藏原生栏（collapseOnHide 原口径），
+    // 判定不要求原生栏显示，不然上滑藏栏当帧就被判二级页
+    // 全藏、圆都出不来。代价：视频页点进同窗口二级页可能
+    // 还留圆/展开态，真机看。
+    @Override public boolean swipeDirectionCollapseTab() {
+        return true;
+    }
+    @Override public boolean swipeCollapseNativeBarMayHide() {
+        return true;
+    }
+    @Override public long scrollSurfaceAutoCollapseMs() {
+        return 30_000L;
+    }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         AlipayBaseColor.onSelectedChanged(bar, decor, selected);
@@ -183,7 +201,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 source = "首页合成取不到退tab_icon高亮态";
             }
         } else if (index == 2) {
-            Boolean custom = lifeCustom(cell);
+            Boolean custom = lifeCustomMeasured(cell);
             if (Boolean.TRUE.equals(custom)) {
                 out = lifePublishFill(cell);
                 source = "视频custom开-selected_iv发布图";
@@ -205,6 +223,13 @@ public final class AlipaySpec implements UnifiedDock.Spec {
             source = "tab_icon高亮态";
         }
         if (out != null && index >= 0 && index < LAST_FILL.length) {
+            if (index == 2
+                    && !source.equals(LAST_FILL_SOURCE[index])) {
+                Glass.log("支付宝:视频实心来源=" + source
+                        + " custom=" + lifeCustom(cell)
+                        + " 格选中=" + cell.isSelected()
+                        + "（拖动高亮与选中静止同源）");
+            }
             LAST_FILL[index] = out;
             LAST_FILL_SOURCE[index] = source;
         }
@@ -236,9 +261,33 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 PAIRS.put(iv, pair);
                 return pair;
             }
+            pair.line = rasterState(cs, iv, new int[0]);
             pair.fill = rasterState(cs, iv,
                     new int[]{android.R.attr.state_selected});
-            pair.line = rasterState(cs, iv, new int[0]);
+            // selector 也可能认 activated/checked 不认 selected：
+            // selected 态取出来和普通态同图时逐个试另两态，
+            // 取到不同图才算高亮态，不拿普通图冒充拖动高亮。
+            if (pair.line != null && pair.fill != null
+                    && visuallySame(pair.line, pair.fill)
+                    && index != 0) {
+                int[][] altStates = new int[][]{
+                        new int[]{android.R.attr.state_activated},
+                        new int[]{android.R.attr.state_checked},
+                        new int[]{android.R.attr.state_selected,
+                                android.R.attr.state_activated}};
+                String[] altNames = new String[]{
+                        "activated", "checked", "selected+activated"};
+                for (int i = 0; i < altStates.length; i++) {
+                    Bitmap alt = rasterState(cs, iv, altStates[i]);
+                    if (alt != null && !visuallySame(pair.line, alt)) {
+                        pair.fill = alt;
+                        Glass.log("支付宝:格" + index
+                                + " tab_icon高亮态认" + altNames[i]
+                                + "不认selected，实心取该态图");
+                        break;
+                    }
+                }
+            }
             pair.fillInk = inkBox(pair.fill);
             pair.lineInk = inkBox(pair.line);
             if (pair.line == null || pair.lineInk == null) {
@@ -466,13 +515,45 @@ public final class AlipaySpec implements UnifiedDock.Spec {
      * 时看选中当刻层显隐；都量不到返回 null 不猜发布图。
      */
     private static Boolean lifeCustom(View cell) {
+        Boolean measured = lifeCustomMeasured(cell);
+        if (measured != null) return measured;
+        // 拖动高亮时视频格还没被选中，selected_iv/tab_icon
+        // 显隐是未选中口径，量不到 custom；旧路直接退
+        // tab_icon 高亮图，custom 开时拖过去露的就不是
+        // 原生选中发布图（山口 2027-01-01 视频拖动高亮图
+        // 不对）。此前选中当刻量到的 custom 值记着复用，
+        // 没量到过才返回 null 不猜。
+        if (lastCustom != null) return lastCustom;
+        Glass.warnOnce("alipay-life-custom-unknown",
+                "支付宝:视频custom量不到 widgetGroup="
+                        + groupDesc(cell)
+                        + " selected_iv=" + layerDesc(cell, "selected_iv")
+                        + " tab_icon=" + layerDesc(cell, "tab_icon")
+                        + " 格选中=" + cell.isSelected()
+                        + "，实心暂退tab_icon高亮态，选中当刻量到后记值复用");
+        return null;
+    }
+
+    private static Boolean lifeCustomMeasured(View cell) {
         try {
             Object group = fieldValue(cell, "widgetGroup");
             if (group != null) {
-                Method m = group.getClass()
-                        .getMethod("isTabSelectedIconCustom");
-                Object r = m.invoke(group);
-                if (r instanceof Boolean) return (Boolean) r;
+                // 旧路只 getMethod 公共方法，方法非 public 或在
+                // 父类非 public 时反射不到，custom 永远量不到。
+                // 逐层找声明方法并放开访问，同官方判据本身。
+                Class<?> cls = group.getClass();
+                while (cls != null) {
+                    try {
+                        Method m = cls.getDeclaredMethod(
+                                "isTabSelectedIconCustom");
+                        m.setAccessible(true);
+                        Object r = m.invoke(group);
+                        if (r instanceof Boolean) return (Boolean) r;
+                        break;
+                    } catch (NoSuchMethodException e) {
+                        cls = cls.getSuperclass();
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -488,6 +569,25 @@ public final class AlipaySpec implements UnifiedDock.Spec {
             return Boolean.FALSE;
         }
         return null;
+    }
+
+    private static String groupDesc(View cell) {
+        try {
+            Object group = fieldValue(cell, "widgetGroup");
+            return group == null ? "无此字段/空"
+                    : group.getClass().getName();
+        } catch (Throwable t) {
+            return "反射异常";
+        }
+    }
+
+    private static String layerDesc(View cell, String id) {
+        ImageView iv = findImageById(cell, id, 0);
+        return iv == null ? "无此层"
+                : viewDp(iv) + " vis=" + iv.getVisibility()
+                        + " drawable=" + (iv.getDrawable() == null
+                                ? "无" : iv.getDrawable().getClass()
+                                        .getSimpleName());
     }
 
     // ---------------------------------------------------------- 动态状态跟随
@@ -517,7 +617,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 scheduleRecheck(index, cell, "首页图标切换落定");
             }
         } else if (index == 2) {
-            Boolean custom = lifeCustom(cell);
+            Boolean custom = lifeCustomMeasured(cell);
             if (custom != null && lastCustom == null) {
                 lastCustom = custom;
                 Glass.log("支付宝:视频实心来源首记 custom=" + custom
@@ -589,6 +689,9 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         float anchorY;
         float target;
         int frames;
+        // 消息格逐帧适配框记账：最小缩放比/适配帧数，结束日志坐实。
+        float minFitRatio = 1f;
+        int fitFrames;
     }
 
     private static final AnimState[] ANIM = new AnimState[8];
@@ -683,13 +786,52 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                                 + " 缩放k=" + String.format("%.3f", st.k)
                                 + " 显示墨迹高约"
                                 + dpText(24f * ink.height() * st.k / side)
-                                + (capped ? "（宽顶格）" : ""));
+                                + (capped ? "（宽顶格）" : "")
+                                + (index == 3
+                                        ? "（消息格逐帧适配框：左右扩散出框帧等比收缩放保完整，首尾帧原缩放）"
+                                        : ""));
                     }
                 }
                 if (st != null) {
                     st.frames++;
                     GIF_VISIBLE[index] = true;
-                    return transformFrame(frame, st, cell);
+                    float k = st.k;
+                    if (index == 3) {
+                        // 消息 APNG（官方包 tab_selected_effect_
+                        // message 150 画布实测）：首帧墨迹
+                        // 66x64、末帧 72x62，但中间帧左右扩散
+                        // 并集 110x88。旧路全程同缩放 k（首帧
+                        // 墨迹高对齐落定占比约八成），并集宽
+                        // 约方框 1.38 倍，动的时候左右被裁
+                        // （山口 2027-01-01「框太小了」）。显示
+                        // 框是全家统一 24dp 方框，加宽消息格
+                        // 显示框会把标签顶低与其余格错位；只
+                        // 消息格逐帧量墨迹框，出框帧等比收
+                        // 缩放把整幅扩散收进框内（留 2% 边），
+                        // 首尾帧墨迹本就在框内照原缩放，落定
+                        // 同大小同中心不跳，峰值帧整图略小但
+                        // 左右完整。其它格动画口径一字不动。
+                        Rect ink = inkBox(frame);
+                        if (ink != null) {
+                            float side = canvasSide(cell);
+                            float maxDx = Math.max(st.anchorX - ink.left,
+                                    ink.right - st.anchorX);
+                            float maxDy = Math.max(st.anchorY - ink.top,
+                                    ink.bottom - st.anchorY);
+                            float fit = Math.min(
+                                    maxDx > 0f ? 0.49f * side / maxDx
+                                            : st.k,
+                                    maxDy > 0f ? 0.49f * side / maxDy
+                                            : st.k);
+                            if (fit < k) {
+                                k = fit;
+                                st.fitFrames++;
+                                st.minFitRatio = Math.min(st.minFitRatio,
+                                        st.k > 0f ? k / st.k : 1f);
+                            }
+                        }
+                    }
+                    return transformFrame(frame, st, cell, k);
                 }
             } else {
                 Glass.warnOnce("alipay-gif-blank-" + index,
@@ -703,7 +845,13 @@ public final class AlipaySpec implements UnifiedDock.Spec {
             Glass.log("支付宝:格" + index + "选中动画结束 Gif帧="
                     + (st == null ? 0 : st.frames)
                     + " 落定实心来源=" + LAST_FILL_SOURCE[index]
-                    + "（同框同墨迹高，不跳尺寸）");
+                    + "（同框同墨迹高，不跳尺寸）"
+                    + (index == 3 && st != null
+                            ? " 消息适配框帧=" + st.fitFrames
+                                    + " 最小缩放比="
+                                    + String.format("%.3f", st.minFitRatio)
+                                    + "（左右扩散完整收进框内）"
+                            : ""));
             ANIM[index] = null;
         }
         if (LAST_FILL[index] != null && !LAST_FILL[index].isRecycled()) {
@@ -720,13 +868,13 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     }
 
     private static Bitmap transformFrame(Bitmap frame, AnimState st,
-            View cell) {
+            View cell, float k) {
         int side = Math.round(canvasSide(cell));
         Bitmap out = Bitmap.createBitmap(side, side,
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(out);
         canvas.translate(side / 2f, side / 2f);
-        canvas.scale(st.k, st.k);
+        canvas.scale(k, k);
         canvas.translate(-st.anchorX, -st.anchorY);
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         canvas.drawBitmap(frame, 0f, 0f, paint);

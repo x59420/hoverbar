@@ -58,8 +58,33 @@ public final class TiebaIcons {
     private static Bitmap plusCache;
     private static int plusCacheTint;
     private static String plusCacheSig = "";
-    private static final Map<String, Long> LAST_TRY =
-            Collections.synchronizedMap(new java.util.HashMap<String, Long>());
+
+    // 两态种子图缓存（2027-01-01 山口真机：贴吧又变成要
+    // 点击后才有拖动高亮）。旧路 stateIcon 有 1500ms 节流，
+    // 节流期内返回空：首任 Holder 取过图后若 Dock 重挂
+    // （栏重挂/验真重试/热重载），新 Holder 两态缓存从零，
+    // 本家直取被节流挡住返回空，通用学图只学到线框、实心
+    // 暂用线框，拖过去不变样；直到点一次格触发全量刷新、
+    // 节流已过期才把实心学进来，就是点击后才有高亮。
+    // 改法：成功取到的两态图按格缓存（弱引用键，格子重建
+    // 旧记录自己掉），签名=资源 id+皮肤色，签名不变直接
+    // 复用同一张图喂任何一任 Holder，第一次拖动就有高亮；
+    // 换肤/换资源签名变了重取。失败才节流重试，不拿空图
+    // 占缓存。皮肤色按原生层 drawable 身份缓存，线框每轮
+    // 刷新被问也不反复栅格量色。
+    private static final class StateCache {
+        Bitmap line;
+        Bitmap fill;
+        String lineSig = "";
+        String fillSig = "";
+        long lineFailAtMs;
+        long fillFailAtMs;
+        Object tintDrawable;
+        int tint;
+    }
+
+    private static final Map<View, StateCache> STATE_CACHE =
+            Collections.synchronizedMap(new WeakHashMap<View, StateCache>());
 
     // 平时弱弹跳重播（只贴吧，2026-12-31 审计）：取帧链是通
     // 的，原生 scale/alpha 0.8→1、300ms 弹跳逐帧都进了
@@ -509,11 +534,35 @@ public final class TiebaIcons {
     public static Bitmap animIcon(int index, View cell) {
         if (cell == null || index == 2) return null;
         try {
-            View layer = animLayer(cell);
-            if (layer == null) return null;
+            // 弹跳层 e 优先（2027-01-01 山口真机：图标动画
+            // 还是没有）。官方包 z() 动态图标期把 e 藏掉、
+            // f 动态图层显示，动态期结束只藏 g/f、从不把 e
+            // 恢复可见；p() 平时又只在 e 上跑 0.8→1 弹跳。
+            // 旧路只认可见层：e 藏着时取到 f 静态图帧帧不变
+            // 早停，或一层都认不到退通用静态帧，弹跳推不到
+            // 画面。改法：e 正在弹跳（scale/alpha 没落定）或
+            // 本格重播还没播完时，不管 e 藏没藏、f 显没显，
+            // 都直画 e 当帧带变换（手动 draw 不受宿主显隐
+            // 影响）；WebP 期 p() 不跑 e 弹跳，e 落定不动，
+            // 不抢 WebP/Lottie 真动图层。
+            View eLayer = staticIconLayer(cell);
+            boolean bouncePath = eLayer != null
+                    && (eLayer.getScaleX() < 0.995f
+                            || eLayer.getScaleY() < 0.995f
+                            || eLayer.getAlpha() < 0.995f
+                            || bounceReplayActive(index));
+            View layer = bouncePath ? eLayer : animLayer(cell);
+            if (layer == null) layer = eLayer;
+            if (layer == null) {
+                Glass.warnOnce("tieba-anim-no-layer-" + index,
+                        "百度贴吧:动画帧直取 格" + index
+                                + " 动图层和静态层 e 都没认到"
+                                + " 格内层=" + layerList(cell));
+                return null;
+            }
             // 只有静态层 e 的弱弹跳走记录+延时重播；WebP/
             // Lottie/动态图 f 是真动图，直画当帧一字不动。
-            boolean staticBounce = layer == objectField(cell, "e")
+            boolean staticBounce = layer == eLayer
                     && !layer.getClass().getName().contains("Lottie")
                     && !layer.getClass().getName().contains("WebpIcon");
             float[] replay = staticBounce
@@ -527,9 +576,16 @@ public final class TiebaIcons {
                 return null;
             }
             Glass.logOnce("tieba-anim-" + index + "-"
-                            + layer.getClass().getSimpleName(),
+                            + layer.getClass().getSimpleName()
+                            + "-" + layer.getVisibility(),
                     "百度贴吧:动画帧直取 格" + index
+                            + " 路=" + (staticBounce
+                                    ? "静态层e弹跳(藏着也直画)"
+                                    : "动图层直画")
                             + " 动图层=" + layer.getClass().getName()
+                            + " vis=" + layer.getVisibility()
+                            + " scale=" + layer.getScaleX()
+                            + " alpha=" + layer.getAlpha()
                             + " 层尺寸=" + layer.getWidth() + "x"
                             + layer.getHeight()
                             + " 帧图=" + frame.getWidth() + "x"
@@ -669,6 +725,32 @@ public final class TiebaIcons {
                 Math.max(0f, Math.min(1f, alpha)) };
     }
 
+    /** 本格弱弹跳重播是否还没播完（重播中不许被 f 静态层抢帧）。 */
+    private static boolean bounceReplayActive(int index) {
+        if (bounceIndex != index || bounceMinScale >= 0.97f) {
+            return false;
+        }
+        long elapsed = SystemClock.uptimeMillis() - bounceStartMs;
+        return elapsed >= BOUNCE_REPLAY_DELAY_MS
+                && elapsed < BOUNCE_REPLAY_DELAY_MS + BOUNCE_REPLAY_MS;
+    }
+
+    /**
+     * 静态图标层 e（Opt 套 ImageView）：有 drawable 就算，
+     * 不看显隐——宿主动态图标期把 e 藏掉后从不恢复，弹跳
+     * 照样在 e 上跑，手动 draw 藏着也能取帧。Maintab 套
+     * e 是 Lottie，不走这条（类名排除，照旧认动图层）。
+     */
+    private static View staticIconLayer(View cell) {
+        Object e = objectField(cell, "e");
+        if (e instanceof ImageView
+                && ((ImageView) e).getDrawable() != null
+                && !e.getClass().getName().contains("Lottie")) {
+            return (View) e;
+        }
+        return null;
+    }
+
     /**
      * 动图层：WebP（Opt 套 g / Maintab 套 i）优先，其次
      * Lottie（Maintab 套 e/f），其次动态图 f；都不在（平时）
@@ -695,12 +777,8 @@ public final class TiebaIcons {
                         && ((ImageView) f).getDrawable() == null)) {
             return (View) f;
         }
-        Object e = objectField(cell, "e");
-        if (e instanceof ImageView && visible((View) e)
-                && ((ImageView) e).getDrawable() != null) {
-            return (View) e;
-        }
-        return null;
+        // 静态层 e 藏着也认（宿主藏了不恢复，见 staticIconLayer）。
+        return staticIconLayer(cell);
     }
 
     private static boolean visible(View v) {
@@ -728,6 +806,29 @@ public final class TiebaIcons {
         int px = (int) (48 * d);
         int w = layer.getWidth();
         int h = layer.getHeight();
+        if ((w <= 0 || h <= 0) && layer instanceof ImageView
+                && ((ImageView) layer).getDrawable() != null) {
+            // 藏着的静态层没布局尺寸：按 drawable 本体栅格
+            // 到同画布，弹跳 scale/alpha 照套，不因尺寸为 0
+            // 把动画帧丢掉。
+            Bitmap base = raster(((ImageView) layer).getDrawable(),
+                    cell);
+            if (base == null) return null;
+            Bitmap out = Bitmap.createBitmap(base.getWidth(),
+                    base.getHeight(), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            if (sx != 1f || sy != 1f) {
+                c.scale(sx, sy, out.getWidth() / 2f,
+                        out.getHeight() / 2f);
+            }
+            android.graphics.Paint p = new android.graphics.Paint();
+            p.setAlpha(Math.max(0, Math.min(255,
+                    Math.round(alpha * 255))));
+            c.drawBitmap(base, 0, 0, p);
+            base.recycle();
+            return out;
+        }
+        if (w <= 0 || h <= 0) return null;
         float scale = px / (float) Math.max(w, h);
         int bw = Math.max(1, Math.round(w * scale));
         int bh = Math.max(1, Math.round(h * scale));
@@ -863,44 +964,81 @@ public final class TiebaIcons {
 
     private static Bitmap stateIcon(int index, View cell, boolean selected) {
         if (cell == null) return null;
-        long now = android.os.SystemClock.uptimeMillis();
-        // 节流按格+态分开：同轮刷新两态都要取，共用节流会挡线框。
-        String throttleKey = System.identityHashCode(cell) + ":" + selected;
-        Long last = LAST_TRY.get(throttleKey);
-        if (last != null && now - last.longValue() < 1500L) return null;
-        LAST_TRY.put(throttleKey, now);
+        StateCache cache;
+        synchronized (STATE_CACHE) {
+            cache = STATE_CACHE.get(cell);
+            if (cache == null) {
+                cache = new StateCache();
+                STATE_CACHE.put(cell, cache);
+            }
+        }
         try {
-            int selectedId = intField(cell, selected ? "p" : "o");
+            int resId = intField(cell, selected ? "p" : "o");
             int normalId = intField(cell, "o");
-            if (selectedId == 0) {
-                Glass.logOnce("tieba-fill-" + index,
+            if (resId == 0) {
+                Glass.warnOnce("tieba-fill-none-" + index + "-" + selected,
                         "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
-                                + " 选中资源id=0 未选中资源id=" + normalId
-                                + " 没学到");
+                                + " 资源id=0 未选中资源id=" + normalId
+                                + " 没学到（拖动暂用另一态）");
                 return null;
             }
-            Drawable dr = cell.getResources().getDrawable(selectedId,
+            int tint = skinTint(cell, cache);
+            String sig = resId + "|" + tint;
+            Bitmap cached = selected ? cache.fill : cache.line;
+            String cachedSig = selected ? cache.fillSig : cache.lineSig;
+            if (cached != null && !cached.isRecycled()
+                    && sig.equals(cachedSig)) {
+                // 种子图复用：Dock 重挂/新 Holder 第一轮刷新
+                // 就喂两态，第一次拖动就有高亮，不等点击。
+                return cached;
+            }
+            long now = SystemClock.uptimeMillis();
+            long failAt = selected ? cache.fillFailAtMs
+                    : cache.lineFailAtMs;
+            if (failAt != 0 && now - failAt < 1500L) return null;
+            Drawable dr = cell.getResources().getDrawable(resId,
                     cell.getContext().getTheme());
             Bitmap bmp = raster(dr, cell);
             int before = dominantInk(bmp);
-            int tint = skinTint(cell);
             Bitmap fixed = bmp == null || tint == 0 ? bmp
                     : recolor(bmp, tint);
-            Glass.logOnce("tieba-fill-" + index + "-" + selectedId
+            if (fixed == null || dominantInk(fixed) == 0) {
+                if (selected) cache.fillFailAtMs = now;
+                else cache.lineFailAtMs = now;
+                Glass.warnOnce("tieba-fill-blank-" + index + "-" + resId,
+                        "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
+                                + " 资源id=" + resId + " 取图空墨"
+                                + " 1500ms后重试，不拿空图占缓存");
+                if (fixed != null) fixed.recycle();
+                return null;
+            }
+            if (selected) {
+                cache.fill = fixed;
+                cache.fillSig = sig;
+                cache.fillFailAtMs = 0L;
+            } else {
+                cache.line = fixed;
+                cache.lineSig = sig;
+                cache.lineFailAtMs = 0L;
+            }
+            Glass.logOnce("tieba-fill-" + index + "-" + resId
                             + "-" + tint,
                     "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index
-                            + " 选中资源id=" + selectedId
+                            + " 资源id=" + resId
                             + " 未选中资源id=" + normalId
-                            + " 取图=" + (fixed == null ? "无"
-                                    : fixed.getWidth() + "x"
-                                            + fixed.getHeight())
+                            + " 取图=" + fixed.getWidth() + "x"
+                            + fixed.getHeight()
                             + " 原图主色=" + hex(before)
                             + " 皮肤色=" + hex(tint)
                             + " 重染后主色="
-                            + hex(dominantInk(fixed)));
+                            + hex(dominantInk(fixed))
+                            + " 种子缓存=已存（重挂复用，首拖有高亮）");
             return fixed;
         } catch (Throwable t) {
-            Glass.logOnce("tieba-fill-err-" + index,
+            long now = SystemClock.uptimeMillis();
+            if (selected) cache.fillFailAtMs = now;
+            else cache.lineFailAtMs = now;
+            Glass.warnOnce("tieba-fill-err-" + index + "-" + selected,
                     "百度贴吧:" + (selected ? "实心" : "线框") + "直取 格" + index + " 异常 " + t);
             return null;
         }
@@ -912,14 +1050,28 @@ public final class TiebaIcons {
      * 量不到退 CAM_X0105 资源色（含 night 变体）。
      */
     private static int skinTint(View cell) {
+        return skinTint(cell, null);
+    }
+
+    private static int skinTint(View cell, StateCache cache) {
         try {
             Object e = objectField(cell, "e");
             if (e instanceof ImageView) {
                 Drawable dr = ((ImageView) e).getDrawable();
+                if (dr != null && cache != null
+                        && cache.tintDrawable == dr && cache.tint != 0) {
+                    return cache.tint;
+                }
                 Bitmap bmp = raster(dr, cell);
                 int ink = dominantInk(bmp);
                 if (bmp != null) bmp.recycle();
-                if (ink != 0) return ink;
+                if (ink != 0) {
+                    if (cache != null) {
+                        cache.tintDrawable = dr;
+                        cache.tint = ink;
+                    }
+                    return ink;
+                }
             }
         } catch (Throwable ignored) {}
         try {

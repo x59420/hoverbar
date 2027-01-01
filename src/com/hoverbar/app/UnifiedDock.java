@@ -341,6 +341,21 @@ public final class UnifiedDock {
          * 全藏口径不变。
          */
         default boolean keepDockUnderOverlay() { return false; }
+        /**
+         * Dock 底边按忽略显隐的导航区内边距钉住（联通
+         * 2027-01-01 山口真机：Dock 经常会下沉）。定位
+         * 底边由可见框底与屏底扣导航区内边距取小；宿主
+         * 藏导航栏/内边距动画期间 getInsets 的导航区底
+         * 变小到 0，可见框又伸到屏底，底边就伸到屏底，
+         * Dock 下沉一个导航区高（主屏实测 65px），内边
+         * 距回来又跳回。开了的家改读
+         * getInsetsIgnoringVisibility 的稳定内边距，导航
+         * 栏藏不藏 Dock 都停同一位置；键盘等可见框变小
+         * 照旧跟随。默认关，其它家定位一字不变。
+         */
+        default boolean dockBottomIgnoringNavVisibility() {
+            return false;
+        }
         default String category() { return "工具"; }
         default String shortName() { return "?"; }
         default String desc() { return ""; }
@@ -1255,6 +1270,24 @@ public final class UnifiedDock {
             // 与 Muse 控制器一致：玻璃层明确在挡板之上。只在挂载时
             // 置顶一次，不在显隐/刷新时反复置顶盖住宿主弹层。
             layer.view().bringToFront();
+            if (h.dockParent != h.decor) {
+                // 真层级挂自定义容器（QQ TabFrameLayout 这类
+                // 自绘布局只摆自己认的孩子）：宿主每次布局
+                // 可能把玻璃层摆回 0 尺寸/屏外，布局变化后
+                // 强制对齐父层整屏。普通容器尺寸本就对齐，
+                // 监听只读比对不写。退 decor 的家不进。
+                layer.view().addOnLayoutChangeListener(
+                        (v, l, t, r, b, ol, ot, orr, ob) -> {
+                            if (!h.live || h.dockParent == h.decor) return;
+                            ViewGroup par = h.dockParent;
+                            if (par.getWidth() > 0 && par.getHeight() > 0
+                                    && (v.getLeft() != 0 || v.getTop() != 0
+                                    || v.getWidth() != par.getWidth()
+                                    || v.getHeight() != par.getHeight())) {
+                                v.post(() -> { if (h.live) applyGeometry(h); });
+                            }
+                        });
+            }
             layer.setOnDraggingChanged(dragging -> {
                 boolean nowDragging = Boolean.TRUE.equals(dragging);
                 // 只在手指按下期间冻结宿主数据刷新（胶囊靠已喂好的
@@ -5335,6 +5368,20 @@ public final class UnifiedDock {
             if (overlayH <= 0) {
                 overlayH = h.act.getResources().getDisplayMetrics().heightPixels;
             }
+            if (h.dockParent != null && h.dockParent != h.decor
+                    && h.dockParent.getWidth() > 0
+                    && h.dockParent.getHeight() > 0
+                    && (overlay.getLeft() != 0 || overlay.getTop() != 0
+                    || overlayW != h.dockParent.getWidth()
+                    || overlayH != h.dockParent.getHeight())) {
+                // 自定义父层不认 MATCH_PARENT：强制整屏布局，
+                // 否则玻璃层 0 尺寸验真失败退 decor，侧边/
+                // 聊天真层级就没了（QQ/微信 0.2.221）。
+                overlay.layout(0, 0, h.dockParent.getWidth(),
+                        h.dockParent.getHeight());
+                overlayW = overlay.getWidth();
+                overlayH = overlay.getHeight();
+            }
             float density = h.act.getResources().getDisplayMetrics().density;
             int count = Math.max(2, h.cells.size());
             int edge = (int) (DockPrefs.sideMarginDp(count) * density);
@@ -5350,6 +5397,18 @@ public final class UnifiedDock {
             h.decor.getWindowVisibleDisplayFrame(visible);
             int vb = visible.bottom - overlayLoc[1];
             int nb = navBottom(h);
+            if (spec != null
+                    && spec.dockBottomIgnoringNavVisibility()) {
+                int cur = navBottomCurrent(h);
+                if (cur != nb) {
+                    Glass.logOnce("dock-sink-" + spec.label()
+                            + "-" + cur + "-" + nb,
+                            spec.label() + ":Dock下沉防护 导航区内边距当前="
+                            + cur + " 忽略显隐=" + nb
+                            + " 可见框底=" + vb + " 覆盖层高="
+                            + overlayH + " 定位底边按忽略显隐钉住不下沉");
+                }
+            }
             int hard = nb > 0 ? overlayH - nb : 0;
             if (hard > 0 && (vb <= 0 || vb > hard)) vb = hard;
             if (vb > 0) bottom = vb;
@@ -5374,6 +5433,14 @@ public final class UnifiedDock {
                         (ViewGroup.MarginLayoutParams) h.shield.getLayoutParams();
                 int shTop = Math.max(0, top - gap);
                 int shHeight = Math.min(overlayH - shTop, pill + gap * 2);
+                if (h.dockParent != null && h.dockParent != h.decor
+                        && (h.shield.getWidth() != overlayW
+                        || h.shield.getHeight() != shHeight
+                        || h.shield.getTop() != shTop)) {
+                    // 自定义父层同样不认挡板布局参数：强制
+                    // 落 Dock 带，免挡板 0 尺寸点穿原生格。
+                    h.shield.layout(0, shTop, overlayW, shTop + shHeight);
+                }
                 boolean byTranslation = spec != null
                         && spec.shieldByTranslation();
                 int wantMargin = byTranslation ? 0 : shTop;
@@ -5407,11 +5474,30 @@ public final class UnifiedDock {
             if (Build.VERSION.SDK_INT >= 30) {
                 WindowInsets wi = h.decor.getRootWindowInsets();
                 if (wi != null) {
+                    if (spec != null
+                            && spec.dockBottomIgnoringNavVisibility()) {
+                        return wi.getInsetsIgnoringVisibility(
+                                WindowInsets.Type.navigationBars()).bottom;
+                    }
                     return wi.getInsets(WindowInsets.Type.navigationBars()).bottom;
                 }
             } else {
                 WindowInsets wi = h.decor.getRootWindowInsets();
                 if (wi != null) return wi.getSystemWindowInsetBottom();
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /** 当前显隐口径的导航区底内边距，只供下沉防护日志对照。 */
+    private static int navBottomCurrent(Holder h) {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsets wi = h.decor.getRootWindowInsets();
+                if (wi != null) {
+                    return wi.getInsets(
+                            WindowInsets.Type.navigationBars()).bottom;
+                }
             }
         } catch (Throwable ignored) {}
         return 0;
