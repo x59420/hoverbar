@@ -1258,7 +1258,7 @@ private fun LogPage(
             Icons.Filled.Description, "只记这几家",
             when {
                 state.logApps.value.isEmpty() -> "全不选：不记任何一家的详细日志"
-                state.logApps.value.containsAll(Hosts.all().toList()) ->
+                state.logApps.value.containsAll(listOf(*Hosts.all())) ->
                     "全选：记全部 ${Hosts.count()} 家的详细日志"
                 else -> "已选 ${state.logApps.value.size} 家：只记这几家的详细日志"
             },
@@ -1294,7 +1294,7 @@ private fun LogPage(
         // 全不选存空名单且真不记详细日志，不再是旧「清空=记全部」。
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
             GlassDialogButton(
-                onClick = { state.setLogApps(Hosts.all().toSet()) },
+                onClick = { state.setLogApps(setOf(*Hosts.all())) },
                 modifier = Modifier.weight(1f),
                 role = GlassDialogButtonRole.Primary,
                 insideMargin = PaddingValues(horizontal = 8.dp),
@@ -1306,7 +1306,7 @@ private fun LogPage(
                 insideMargin = PaddingValues(horizontal = 8.dp),
             ) { Text("全不选", fontSize = 15.sp, maxLines = 1, softWrap = false) }
         }
-        Hosts.all().toList().chunked(4).forEach { rowItems ->
+        listOf(*Hosts.all()).chunked(4).forEach { rowItems ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 rowItems.forEach { pkg ->
                     HostCell(

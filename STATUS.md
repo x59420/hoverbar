@@ -1,6 +1,7 @@
 ## 0.2.223（2027-01-01 山口批准发，真机未验）保留层采样/Muse/QQ/微信/拼多多/京东/淘宝/贴吧/陌陌/ChatGPT/GitHub/设置/Instagram/YouTube
 
 - 山口批准（2027-01-01 19:22 发）：版本 0.2.223 / versionCode 423，叠在 0.2.222 之上直推 main。不自测、不碰手机，山口自己检查，不画勾。
+- CI 首推未出 Release 后本地审计 Kotlin 三改动文件：GlassDockMiuix 日志宿主数组改显式展开构造 listOf/setOf(*Hosts.all())，去掉 Java 数组 toList/toSet 扩展推断；IsoOverlay/SettingsModel 审计无语法与引用问题。同版本 0.2.223/423 重推盯 Release。
 - 本批含下方未发版各节：全家保留层采样、Muse 没生效、QQ/微信影子、QQ 右滑上移与拖动触发右滑、拼多多领券首进底色、京东回顶图标与滑动卡、淘宝回顶图标与底色、贴吧消息底色与我的底部、陌陌右下悬浮先跳底部、ChatGPT/GitHub 诊断与官方包拆底栏、设置日志全不选、Instagram Reels/YouTube Shorts 收圆与 YouTube 首页非视频收圆。
 
 ## 未发版（叠在 0.2.222 之上，版本号仍 0.2.222/422，真机未验）Instagram Reels/YouTube Shorts 收圆全套+YouTube 首页非视频收圆
