@@ -80,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -637,7 +638,7 @@ private fun HostsPage(state: SettingsModel, log: LogBridge?, pal: Palette) {
         // 分类同 KernelSU 设置分组：一张卡里多行 Preference，
         // 不再每类一张药丸卡（卡片看着比 KernelSU 大一圈）。
         StyleCard() {
-          cats.forEach { cat ->
+          cats.forEach { cat -> key(cat) {
             val items = Hosts.hostsOf(cat)
             if (items.isNotEmpty()) {
             val open = expandedCats.contains(cat)
@@ -696,14 +697,14 @@ private fun HostsPage(state: SettingsModel, log: LogBridge?, pal: Palette) {
                             Modifier.fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         ) {
-                            rowItems.forEach { pkg ->
+                            rowItems.forEach { pkg -> key(pkg) {
                                 HostCell(
                                     pkg = pkg,
                                     enabled = state.hostsEnabled.value.contains(pkg),
                                     pal = pal,
                                     modifier = Modifier.weight(1f),
                                 ) { state.setHostEnabled(pkg, it) }
-                            }
+                            } }
                             repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
@@ -712,7 +713,7 @@ private fun HostsPage(state: SettingsModel, log: LogBridge?, pal: Palette) {
                 }
             }
             }
-          }
+          } }
         }
     }
 }
@@ -1308,14 +1309,14 @@ private fun LogPage(
         }
         listOf(*Hosts.all()).chunked(4).forEach { rowItems ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                rowItems.forEach { pkg ->
+                rowItems.forEach { pkg -> key(pkg) {
                     HostCell(
                         pkg = pkg,
                         enabled = state.logApps.value.contains(pkg),
                         pal = pal,
                         modifier = Modifier.weight(1f),
                     ) { state.setLogApp(pkg, it) }
-                }
+                } }
                 repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }

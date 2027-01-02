@@ -9,11 +9,14 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import com.hoverbar.app.Glass;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -461,11 +464,15 @@ public final class TiebaIcons {
     }
 
     /**
-     * 中间 + 皮肤色：取 CAM_X0105 资源色。中间格原生层
-     * 本身是白字形，量它只会量到白色；资源色取不到才
-     * 量原生层，量到近白不用（染白等于没染）。
+     * 中间 + 皮肤色：先走 SkinManager.getColor(CAM_X0105)
+     * 同原生图标路（深色皮肤取 _2 白90，旧路资源色恒
+     * #141414 深色下染近黑）。中间格原生层本身是白字形，
+     * 量它只会量到白色；前两路取不到才量原生层，量到
+     * 近白不用（染白等于没染）。
      */
     private static int plusSkinTint(View cell) {
+        int skin = skinManagerColor(cell);
+        if (skin != 0) return skin;
         try {
             int id = cell.getResources().getIdentifier(
                     "CAM_X0105", "color",
@@ -1184,19 +1191,134 @@ public final class TiebaIcons {
     }
 
     /**
-     * 皮肤色：优先量原生图标层（字段 e）当前 drawable 主色
-     * （宿主已用 getPureDrawable 按 CAM_X0105 重染，两态同色）；
-     * 量不到退 CAM_X0105 资源色（含 night 变体）。
+     * 原生文字两态色实测 {选中色, 未选中色}：官方包 23.0.1.0
+     * MainTabBottomOptIndicator 普通模式两态同色（字段 n 指定色
+     * 或 color_text，浅色 #000311、深色皮肤 color_text_2
+     * #ccffffff，只字重 F_X02/F_X01 不同），动态图标模式
+     * x() 选中 CAM_X0622 白、未选中 CAM_X0619 白 65%（或
+     * 服务端动态色）。旧路不喂文字色，Dock 文字跟图标主色
+     * CAM_X0105（#141414/#e6ffffff），和原生文字色对不上。
+     * 直接读选中格/未选中格原生标签 TextView 当前文字色，
+     * 皮肤/动态模式都照原生；读不到返回 null 退旧口径并警告。
+     */
+    public static int[] labelColors(List<View> cells, int selected) {
+        if (cells == null || cells.isEmpty()) return null;
+        int sel = 0;
+        int unsel = 0;
+        for (int i = 0; i < cells.size(); i++) {
+            if (i == 2 && cells.size() >= 5) continue;
+            int c = nativeLabelColor(cells.get(i));
+            if (c == 0) continue;
+            if (i == selected) sel = c;
+            else if (unsel == 0) unsel = c;
+        }
+        if (sel == 0) sel = unsel;
+        if (unsel == 0) unsel = sel;
+        if (sel == 0) {
+            Glass.warnOnce("tieba-label-color-none",
+                    "百度贴吧:原生标签文字色没读到，文字暂跟图标主色");
+            return null;
+        }
+        Glass.logOnce("tieba-label-color-" + sel + "-" + unsel,
+                "百度贴吧:原生文字色 选中=" + hex(sel)
+                        + " 未选中=" + hex(unsel));
+        return new int[] {sel, unsel};
+    }
+
+    private static int nativeLabelColor(View cell) {
+        if (cell == null) return 0;
+        Object h = objectField(cell, "h");
+        if (h instanceof TextView && isLabelText((TextView) h)) {
+            return ((TextView) h).getCurrentTextColor();
+        }
+        TextView tv = findLabelText(cell, 0);
+        return tv == null ? 0 : tv.getCurrentTextColor();
+    }
+
+    private static boolean isLabelText(TextView tv) {
+        CharSequence t = tv.getText();
+        if (t == null) return false;
+        String s = t.toString().trim();
+        if (s.isEmpty() || s.length() > 6) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isDigit(c) || c == '%' || c == '+') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static TextView findLabelText(View v, int depth) {
+        if (v == null || depth > 4) return null;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View c = g.getChildAt(i);
+                if (c instanceof TextView
+                        && isLabelText((TextView) c)) {
+                    return (TextView) c;
+                }
+                TextView f = findLabelText(c, depth + 1);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 皮肤色：原生图标两态都由 WebPManager.getPureDrawable(图,
+     * SkinManager.getColor(R.color.CAM_X0105)) 重染（官方包
+     * 23.0.1.0 p()/q()/B() 实测），就走宿主 SkinManager.getColor
+     * 同一条路——深色皮肤它取 CAM_X0105_2 #e6ffffff，旧路退
+     * Resources.getColor(CAM_X0105) 恒 #141414，深色下图标
+     * 近黑、文字跟图标主色也近黑，就是山口 2027-01-02 报的
+     * 图标文字颜色不对。SkinManager 认不到才量原生静态图标层
+     * 当前 drawable 主色（字段 e 不可靠时按 id/结构认层，
+     * 同 staticIconLayer），再退资源色。
      */
     private static int skinTint(View cell) {
         return skinTint(cell, null);
     }
 
-    private static int skinTint(View cell, StateCache cache) {
+    private static Method skinGetColor;
+    private static int camX0105Id;
+
+    private static int skinManagerColor(View cell) {
         try {
-            Object e = objectField(cell, "e");
-            if (e instanceof ImageView) {
-                Drawable dr = ((ImageView) e).getDrawable();
+            // 资源 id 不随皮肤变，缓存免每轮刷新逐格查名；
+            // 颜色本身每轮照问 SkinManager，换肤当轮跟上。
+            if (camX0105Id == 0) {
+                camX0105Id = cell.getResources().getIdentifier(
+                        "CAM_X0105", "color",
+                        cell.getContext().getPackageName());
+            }
+            int id = camX0105Id;
+            if (id == 0) return 0;
+            if (skinGetColor == null) {
+                Class<?> cls = Class.forName(
+                        "com.baidu.tbadk.core.util.SkinManager",
+                        false, cell.getClass().getClassLoader());
+                skinGetColor = cls.getMethod("getColor", int.class);
+            }
+            Object v = skinGetColor.invoke(null, id);
+            return v instanceof Number
+                    ? ((Number) v).intValue() : 0;
+        } catch (Throwable t) {
+            Glass.warnOnce("tieba-skin-manager-color",
+                    "百度贴吧:SkinManager.getColor 读皮肤色失败 "
+                            + t + "，退量原生图标层主色");
+            return 0;
+        }
+    }
+
+    private static int skinTint(View cell, StateCache cache) {
+        int skin = skinManagerColor(cell);
+        if (skin != 0) return skin;
+        try {
+            View layer = staticIconLayer(cell);
+            if (layer instanceof ImageView) {
+                Drawable dr = ((ImageView) layer).getDrawable();
                 if (dr != null && cache != null
                         && cache.tintDrawable == dr && cache.tint != 0) {
                     return cache.tint;
@@ -1225,7 +1347,12 @@ public final class TiebaIcons {
         return 0;
     }
 
-    /** 纯图重染：墨迹像素换皮肤色，alpha 原样（getPureDrawable 口径）。 */
+    /**
+     * 纯图重染：墨迹像素换皮肤色，alpha 按皮肤色 alpha 相乘
+     * （原生 getPureDrawable 是 drawable.setTintList 皮肤色，
+     * SRC_IN 口径；深色 CAM_X0105_2 是 #e6ffffff 白 90%，
+     * 只换 RGB 不乘 alpha 图标就比原生白一截）。
+     */
     private static Bitmap recolor(Bitmap src, int tint) {
         if (src == null || tint == 0) return src;
         try {
@@ -1234,13 +1361,14 @@ public final class TiebaIcons {
             int h = out.getHeight();
             int[] px = new int[w * h];
             out.getPixels(px, 0, w, 0, 0, w, h);
+            int ta = Color.alpha(tint);
             int tr = Color.red(tint);
             int tg = Color.green(tint);
             int tb = Color.blue(tint);
             for (int i = 0; i < px.length; i++) {
                 int a = Color.alpha(px[i]);
                 if (a == 0) continue;
-                px[i] = Color.argb(a, tr, tg, tb);
+                px[i] = Color.argb(a * ta / 255, tr, tg, tb);
             }
             out.setPixels(px, 0, w, 0, 0, w, h);
             if (out != src) src.recycle();

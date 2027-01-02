@@ -119,16 +119,36 @@ public final class ChatgptEntry {
             Glass.warnOncePublic("ChatGPT-diag-a11y",
                     "ChatGPT:底部诊断无障碍段失败 第" + round + "轮 " + t);
         }
-        // 第三段 Compose 语义树：底栏格子只在语义节点里。
+        // 第三段 Compose 语义树：形状反射转储底部节点/疑似格。
+        // 旧路按名字反射 getRootSemanticsNode，R8 混淆恒报无。
         try {
-            StringBuilder sb = new StringBuilder(head).append(" Compose语义底部节点:");
-            int[] budget = {40};
-            int[] visited = {2000};
-            scanCompose(decor, h, 0, sb, budget, visited);
-            Glass.key(sb.toString());
+            Glass.key(head + " Compose语义探针: "
+                    + ChatgptSpec.diagSemantics(decor));
         } catch (Throwable t) {
             Glass.warnOncePublic("ChatGPT-diag-semantics",
                     "ChatGPT:底部诊断语义段失败 第" + round + "轮 " + t);
+        }
+        // 第四段普查+锚点试认：一轮说清 Valdi 层在不在、底部
+        // ValdiView 候选几个、每个 validate 结果与格标签来源、
+        // 为什么没挂 Dock。
+        try {
+            int[] census = new int[5];
+            StringBuilder anchors = new StringBuilder();
+            census(decor, w, h, 0, census, anchors);
+            Glass.key(head + " 普查 总View=" + census[0]
+                    + " ValdiView=" + census[1]
+                    + " ValdiTextView=" + census[2]
+                    + " ComposeView=" + census[3]
+                    + " 底部整宽组=" + census[4]
+                    + " 锚点试认=[" + anchors + "]"
+                    + " 没挂原因=" + (census[1] == 0
+                            ? "整窗无ValdiView层，锚点类不存在，"
+                                    + "底栏若在整窗Compose语义树里"
+                                    + "不能锚整窗alpha藏栏"
+                            : "看锚点试认validate与标签"));
+        } catch (Throwable t) {
+            Glass.warnOncePublic("ChatGPT-diag-census",
+                    "ChatGPT:底部诊断普查段失败 第" + round + "轮 " + t);
         }
     }
 
@@ -200,6 +220,33 @@ public final class ChatgptEntry {
         }
     }
 
+
+    private static void census(View v, int w, int h, int depth,
+                               int[] census, StringBuilder anchors) {
+        if (v == null || depth > 40) return;
+        census[0]++;
+        String cls = v.getClass().getName();
+        boolean valdi = "com.snap.valdi.views.ValdiView".equals(cls);
+        if (valdi) census[1]++;
+        if (cls.contains("ValdiTextView")) census[2]++;
+        if (cls.contains("ComposeView")) census[3]++;
+        int[] loc = new int[2];
+        boolean bottom = inBottom(v, h, loc);
+        if (bottom && v instanceof ViewGroup && v.getWidth() >= w * 3 / 5) {
+            census[4]++;
+            if (valdi && anchors.length() < 2000) {
+                anchors.append(ChatgptSpec.INSTANCE.validateDiag((ViewGroup) v))
+                        .append(';');
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                census(g.getChildAt(i), w, h, depth + 1, census, anchors);
+            }
+        }
+    }
+
     private static void seal(AccessibilityNodeInfo n) {
         try {
             Method m = AccessibilityNodeInfo.class
@@ -259,87 +306,4 @@ public final class ChatgptEntry {
         }
     }
 
-    private static Object call(Object o, String name) {
-        if (o == null) return null;
-        Class<?> c = o.getClass();
-        while (c != null) {
-            try {
-                Method m = c.getDeclaredMethod(name);
-                m.setAccessible(true);
-                return m.invoke(o);
-            } catch (NoSuchMethodException e) {
-                c = c.getSuperclass();
-            } catch (Throwable t) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    private static float num(Object o, String name) {
-        Object v = call(o, name);
-        return v instanceof Number ? ((Number) v).floatValue() : Float.NaN;
-    }
-
-    private static void scanCompose(View v, int h, int depth,
-                                    StringBuilder sb, int[] budget, int[] visited) {
-        if (v == null || depth > 24) return;
-        if (v.getClass().getName().contains("ComposeView")) {
-            Object owner = call(v, "getSemanticsOwner");
-            Object root = owner != null ? call(owner, "getRootSemanticsNode") : null;
-            if (root == null && owner != null) root = call(owner, "getUnmergedSemanticsNode");
-            int[] loc = new int[2];
-            try { v.getLocationOnScreen(loc); } catch (Throwable ignored) {}
-            sb.append(" [ComposeView=").append(v.getClass().getName())
-                    .append(' ').append(v.getWidth()).append('x').append(v.getHeight())
-                    .append(" @").append(loc[0]).append(',').append(loc[1])
-                    .append(" 语义根=").append(root != null ? "有" : "无").append(']');
-            if (root != null) scanSemantics(root, h, loc, 0, sb, budget, visited);
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                scanCompose(g.getChildAt(i), h, depth + 1, sb, budget, visited);
-            }
-        }
-    }
-
-    private static void scanSemantics(Object node, int h, int[] offset, int depth,
-                                      StringBuilder sb, int[] budget, int[] visited) {
-        if (node == null || depth > 30 || visited[0]-- <= 0) return;
-        Object bounds = call(node, "getBoundsInWindow");
-        boolean inWindow = bounds != null;
-        if (bounds == null) bounds = call(node, "getBoundsInRoot");
-        if (bounds != null && budget[0] > 0) {
-            float left = num(bounds, "getLeft");
-            float top = num(bounds, "getTop");
-            float right = num(bounds, "getRight");
-            float bottom = num(bounds, "getBottom");
-            if (!inWindow) {
-                left += offset[0];
-                right += offset[0];
-                top += offset[1];
-                bottom += offset[1];
-            }
-            if (!Float.isNaN(top) && bottom >= h * 3f / 4f && top >= h / 2f
-                    && bottom - top > 0 && bottom - top <= h / 4f && right > left) {
-                budget[0]--;
-                Object config = call(node, "getConfig");
-                String cfg = config != null ? String.valueOf(config) : "无";
-                if (cfg.length() > 300) cfg = cfg.substring(0, 300);
-                sb.append(" [语义id=").append(call(node, "getId"))
-                        .append(' ').append((int) (right - left)).append('x')
-                        .append((int) (bottom - top))
-                        .append(" @").append((int) left).append(',').append((int) top)
-                        .append(" config=").append(cfg.replace('\n', ' '))
-                        .append(']');
-            }
-        }
-        Object kids = call(node, "getChildren");
-        if (kids instanceof List) {
-            for (Object kid : (List<?>) kids) {
-                scanSemantics(kid, h, offset, depth + 1, sb, budget, visited);
-            }
-        }
-    }
 }

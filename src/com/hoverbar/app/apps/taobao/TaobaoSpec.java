@@ -75,6 +75,20 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public boolean dynamicFillIcon(int index) {
         return true;
     }
+    // 不退通用小图（山口 2027-01-02 03:08 真机 0.2.224
+    // 拖动高亮还是小图标）：上一批失败冷却键+本家兜底
+    // 只保证「下一轮刷新」能换上本家图，但淘宝图标装载
+    // 走字段 mSelectedDrawable/mUnSelectedDrawable+
+    // mIconView.setBackgroundDrawable（官方包 10.70.30
+    // loadImage/loadLocalImage 实证），共用层换图钩子只
+    // 听 setImageDrawable/Resource/Bitmap，装上后没有
+    // 下一轮刷新；冷启动先到的通用裁格小图（44x33.8dp
+    // 框字形只占小半）进两态缓存就占住拖动高亮。开
+    // 默认关门控 noGenericIcon（全仓只有淘宝开）：通用
+    // 学图/裁格/当前图不进缓存不推画面，本家图没到暂
+    // 用上一帧本家图、第一帧只显文字，有界补刷重问，
+    // 装载入口另由 TaobaoEntry 精确钩子通知补刷。
+    @Override public boolean noGenericIcon() { return true; }
     // 点击回顶部变回来（山口 2027-01-01）：原生点当前首页
     // 格走手势 onClickEvent→clickEvent 选中分支，里面是
     // mIconForegroundView.performClick() 触发回顶部/变回；
@@ -114,6 +128,13 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     // 12.5-35.25dp，位置对齐），文字顶 41.5dp。
     // 日志 TaobaoIcons 逐格记显示框/墨迹框/总高验真。
     @Override public float iconDisplayDp() { return 30f; }
+    // Dock 会消失（山口 2027-01-02 0.2.224）：淘宝冷启动
+    // 图标/内容异步装载慢，默认 90 帧验真窗过期就拆除
+    // 恢复原生栏且不重试，Dock 整段不见要强停才回来。
+    // 只淘宝拉长验真窗到 240 帧并开有界重挂（拆除后
+    // 800ms 重挂最多 10 次），其它家默认不变。
+    @Override public int mountVerifyFrames() { return 240; }
+    @Override public boolean retryMountAfterFail() { return true; }
     @Override public boolean collapseOnHide() { return true; }
     @Override public int collapseTab() { return 1; }
     // 视频收圆全套（山口 2027-01-02：淘宝视频收成圆那

@@ -48,7 +48,8 @@ import java.util.WeakHashMap;
 public final class QqBaseColor {
     private QqBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); View blur; float blurOrigAlpha=1f; float blurOrigElev; float blurOrigZ; boolean blurSaved; int blurCount;
-        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="底部色带未认"; String stripNear=""; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); final Map<View,Float> stripAlphaSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount; }
+        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="底部色带未认"; String stripNear=""; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); final Map<View,Float> stripAlphaSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount;
+        boolean covered; long coveredSinceTick; long lastApplyTick=-1000L; android.view.Window window; ViewGroup windowDecor; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
 
@@ -186,12 +187,16 @@ public final class QqBaseColor {
         for(int i=0;i<g.getChildCount();i++){ View c=g.getChildAt(i);
             if(c==null||c==bar||c.getVisibility()!=View.VISIBLE)continue;
             if(c.getClass().getName().startsWith("com.hoverbar."))continue;
+            // 几何先判再查内容：旧路先 hasContent 递归整支
+            // 内容层（整屏页分支）才判高度，守卫每 30 帧
+            // 白走一遍页面子树抢主线程。判据集合不变、
+            // 只是顺序换，认哪些层一字不变。
+            if(g.getWidth()>0 && c.getWidth()<g.getWidth()*0.8f)continue;
+            if(c.getHeight()<bh*0.3f||c.getHeight()>bh*maxBarMul)continue;
             // 带文字/可点/图片子层的不是纯色带，不碰；
             // 纯容器色带（子层全是无字不可点空层）旧路
             // 一律跳过，频道白带挂栏兄弟时就漏在这里。
             if(hasContent(c,0))continue;
-            if(g.getWidth()>0 && c.getWidth()<g.getWidth()*0.8f)continue;
-            if(c.getHeight()<bh*0.3f||c.getHeight()>bh*maxBarMul)continue;
             if(c.getBackground()==null&&c.getForeground()==null
                     &&!namedBand(c))continue;
             press(bar,c,st);
@@ -200,12 +205,31 @@ public final class QqBaseColor {
     }
     // 自绘色带类名（背景清不掉、只能压 alpha）：只认
     // 名字里明说模糊底/底栏/导航底的层，不猜普通层。
+    // 类名判定缓存：守卫整树扫每节点 getName()+contains
+    // 是纯浪费（类不会变），按类缓存结果，认层口径不变。
+    private static final Map<Class<?>,Boolean> NAMED_BAND =
+            Collections.synchronizedMap(new java.util.HashMap<>());
+    private static final Map<Class<?>,Boolean> BLUR_CLASS =
+            Collections.synchronizedMap(new java.util.HashMap<>());
     private static boolean namedBand(View v){
-        String n=v.getClass().getName();
-        return n.contains("QQBlurViewWrapper")
+        Class<?> c=v.getClass();
+        Boolean hit=NAMED_BAND.get(c);
+        if(hit!=null)return hit;
+        String n=c.getName();
+        boolean r=n.contains("QQBlurViewWrapper")
                 || n.contains("BottomBarBackground")
                 || n.contains("TabBarBackground")
                 || n.contains("NavBarBackground");
+        NAMED_BAND.put(c,r);
+        return r;
+    }
+    private static boolean blurClass(View v){
+        Class<?> c=v.getClass();
+        Boolean hit=BLUR_CLASS.get(c);
+        if(hit!=null)return hit;
+        boolean r=c.getName().contains("QQBlurViewWrapper");
+        BLUR_CLASS.put(c,r);
+        return r;
     }
     private static void pressAlpha(View v, State st){
         if(!st.stripAlphaSaved.containsKey(v)){
@@ -286,14 +310,41 @@ public final class QqBaseColor {
     }
     private static void guardTick(View bar, State st) {
         if (!bar.isAttachedToWindow() || st.decor == null) return;
-        // 右滑侧边主支缩放/平移逐帧变：每帧喂 Dock 钉住
-        // 检查，变换变了才重算反变换，静止只读比对。
-        UnifiedDock.pinDockGeometryExternal(bar);
-        // 聊天覆盖期间原生栏藏着、Dock 留在下面：每帧催
-        // 玻璃重录采样，未盖部分跟画面不慢半拍（只 QQ
-        // 开 sampleBelowDockOnly，共用层内门控）。
-        if (bar.getVisibility() != View.VISIBLE) {
+        st.tick++;
+        // 聊天是独立 Activity（官方包 9.5.0 清单
+        // com.tencent.aio.main.activity.ChatActivity）：
+        // 进聊天后主窗口被聊天窗口盖住、原生栏本身可能
+        // 还 VISIBLE。旧守卫只看栏显隐，主窗口盖住期间
+        // 还每 30 帧整树扫+每帧查导航，和聊天界面抢
+        // 同一条主线程。窗口不可见算覆盖：停钉几何/
+        // 导航检查/整树扫，窗口回来当帧恢复对账。
+        boolean windowCovered = st.decor.getWindowVisibility()
+                != View.VISIBLE;
+        if (!windowCovered) {
+            // 右滑侧边主支缩放/平移逐帧变：每帧喂 Dock
+            // 钉住检查，变换变了才重算反变换，静止只读。
+            UnifiedDock.pinDockGeometryExternal(bar);
+        }
+        // 聊天覆盖采样（山口 2027-01-02 0.2.224 真机：
+        // 进聊天轻微顿一下、Dock 会没有采样再进聊天）：
+        // 旧路栏藏着时守卫每帧 invalidate 玻璃催重录，
+        // 玻璃自己已有 16ms 重录节拍（IsoOverlay
+        // frameTick），每帧催等于转场期采样记录翻倍、
+        // 和 ChatActivity 启动/转场动画抢主线程，就是
+        // 那一下顿。改法：只在进入覆盖那一帧催一次，
+        // 之后靠玻璃 16ms 节拍跟画面（约 60fps 不断
+        // 层），栏回来时再催一次对齐返回首帧。
+        boolean covered = windowCovered
+                || bar.getVisibility() != View.VISIBLE;
+        if (covered != st.covered) {
+            st.covered = covered;
+            st.coveredSinceTick = st.tick;
             UnifiedDock.invalidateDockExternal(bar);
+            Glass.logOnce("qq-chat-cover-" + covered + "-" + (st.tick / 1800),
+                    "QQ:聊天覆盖采样 " + (covered
+                            ? "原生栏藏 Dock留在下面，催一帧"
+                                    + "重录后靠玻璃16ms节拍跟画面"
+                            : "原生栏回来，催一帧重录对齐"));
         }
         // 导航栏三项全查（山口 2027-01-02 真机联系人/
         // 动态导航栏底色还在）：旧守卫只看颜色，颜色已
@@ -301,7 +352,11 @@ public final class QqBaseColor {
         // 守卫从不触发、复查还报透明干净。写回拦截钩的
         // 是 Window 抽象方法从来没挂上（既有实证），
         // 真正压色靠本守卫每帧只读比对、差值才压。
-        android.view.Window w = windowOf(st.decor);
+        if (st.window == null || st.windowDecor != st.decor) {
+            st.window = windowOf(st.decor);
+            st.windowDecor = st.decor;
+        }
+        android.view.Window w = st.window;
         int before = w == null ? 0 : w.getNavigationBarColor();
         int divider = 0; boolean contrast = false;
         try {
@@ -312,7 +367,8 @@ public final class QqBaseColor {
                 contrast = w.isNavigationBarContrastEnforced();
             }
         } catch (Throwable ignored) {}
-        if (before != 0 || divider != 0 || contrast) {
+        if (!windowCovered
+                && (before != 0 || divider != 0 || contrast)) {
             int after = UnifiedDock.reapplyTransparentNavExternal(bar);
             if (after == 0) {
                 st.navCorrections++;
@@ -330,7 +386,27 @@ public final class QqBaseColor {
                                 + "（窗口不对或宿主同帧写回，下一帧再压）");
             }
         }
-        if (++st.tick % 30 != 0) return;
+        // 整树补认扫描调度（进聊天顿的另一半）：apply
+        // 里 blurAnywhere+bottomStrip 各整树扫 6000 节点
+        // 预算，旧路每 30 帧无条件跑，转场帧撞上就是
+        // 一下顿，聊天盖住期间还照扫主页面。改法：栏
+        // 显示时照旧每 30 帧补认晚建页；刚进覆盖的
+        // 45 帧（约 0.75 秒，盖住聊天转场）不扫，覆盖
+        // 期间降到每 120 帧补认（滚动藏栏时色带/模糊
+        // 底晚建最迟约 2 秒补上，导航栏三项守卫每帧
+        // 照压不降频）；栏回来当帧补扫一次对账。
+        long sinceApply = st.tick - st.lastApplyTick;
+        boolean due;
+        if (!covered) {
+            due = sinceApply >= 30
+                    || st.tick == st.coveredSinceTick;
+        } else if (st.tick - st.coveredSinceTick < 45) {
+            due = false;
+        } else {
+            due = sinceApply >= 120;
+        }
+        if (!due) return;
+        st.lastApplyTick = st.tick;
         apply(bar, st.decor, st.selected, st, 0);
     }
     // 频道/联系人/动态底部色带（山口 2027-01-02 真机
@@ -506,7 +582,7 @@ public final class QqBaseColor {
         if (v == null || depth > 24 || budget[0]-- <= 0) return 0;
         int found = 0;
         if (v != bar && v.getVisibility() == View.VISIBLE
-                && v.getClass().getName().contains("QQBlurViewWrapper")) {
+                && blurClass(v)) {
             if (st.blur != v) {
                 st.blur = v;
                 st.blurOrigAlpha = v.getAlpha();

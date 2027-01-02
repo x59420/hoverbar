@@ -113,6 +113,7 @@
 - `src/com/hoverbar/app/apps/wechat/WechatBaseColor.java`
 - `src/com/hoverbar/app/apps/wechat/WechatEntry.java`
 - `src/com/hoverbar/app/apps/wechat/WechatIcons.java` — 微信存图标两态（icons-svg/wechat 官方 iOS 矢量，实心不要绿色烘内容色）
+- `src/com/hoverbar/app/apps/wechat/WechatOverlay.java` — 微信首页下拉小程序真层级认层（列表 header TaskBarContainer/cxv，搬支沉层+header抬Z压会话行）
 - `src/com/hoverbar/app/apps/wechat/WechatSpec.java`
 - `src/com/hoverbar/app/apps/xhs/XhsBaseColor.java`
 - `src/com/hoverbar/app/apps/xhs/XhsEntry.java`

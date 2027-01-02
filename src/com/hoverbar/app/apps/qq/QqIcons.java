@@ -112,6 +112,52 @@ public final class QqIcons {
         PROVISIONAL_KEY[index][fill ? 1 : 0] = key;
     }
 
+    /**
+     * 本家正常大小兜底图（山口 2027-01-02 0.2.224 真机
+     * QQ 还是小图标、明确不要小图标不要从小变大）：抓图
+     * 失败/冷却/没图标层/异常时绝不返回 null 让共用层拿
+     * 通用裁格小图暂显进缓存。顺序：同态暂显图（键对上）
+     * →同态落定缓存（键变了也用，字形大小对、深浅/尺寸
+     * 下一轮重抓替换）→同态暂显图（键不对也用）→另一态
+     * 暂显/落定图（同格同字形正常大小，状态一时不对也
+     * 比小图强，下一轮刷新重问本家替换：线框每轮重问、
+     * 实心 dynamicFillIcon 每轮重问）。全都没有（冷启动
+     * 第一帧本家还没抓到任何一张）才返回 null，共用层
+     * QQ 门控路那时也不推通用小图、只显文字等本家图。
+     */
+    private static Bitmap fallbackIcon(int index, boolean fill,
+            String key, String why) {
+        if (index < 0 || index >= SLOTS) return null;
+        Bitmap held = provisional(index, fill, key);
+        String source = "同态暂显图";
+        if (held == null) {
+            held = fill ? FILL_CACHE[index] : LINE_CACHE[index];
+            source = "同态落定缓存";
+        }
+        if (held == null || held.isRecycled()) {
+            held = PROVISIONAL[index][fill ? 1 : 0];
+            source = "同态暂显图(旧键)";
+        }
+        if (held == null || held.isRecycled()) {
+            held = PROVISIONAL[index][fill ? 0 : 1];
+            source = "另一态暂显图";
+        }
+        if (held == null || held.isRecycled()) {
+            held = fill ? LINE_CACHE[index] : FILL_CACHE[index];
+            source = "另一态落定缓存";
+        }
+        if (held == null || held.isRecycled() || !hasInk(held)) {
+            return null;
+        }
+        Glass.logOnce("qq-icon-fallback-" + index
+                        + (fill ? "fill" : "line") + source,
+                "QQ:本家图兜底 格" + index
+                        + (fill ? " 实心" : " 线框")
+                        + " 原因=" + why + " 返回" + source
+                        + "正常大小图不退通用小图");
+        return held;
+    }
+
     /** 未选中线框图：翻 BACK 末帧画图标层。 */
     public static Bitmap lineIcon(int index, View cell) {
         return capture(index, cell, false);
@@ -129,14 +175,21 @@ public final class QqIcons {
      * 不许闪没图标。
      */
     public static Bitmap animIcon(int index, View cell) {
-        if (cell == null) return null;
+        if (cell == null) return fallbackIcon(index, true, null,
+                "动画帧格子为空");
         try {
             View icon = findIconView(cell, 0);
-            if (icon == null) return null;
+            if (icon == null) return fallbackIcon(index, true, null,
+                    "动画帧没找到图标层");
             Bitmap frame = drawLayer(icon);
             if (frame == null || !hasInk(frame)) {
                 if (frame != null) frame.recycle();
-                return null;
+                // 空帧不返回 null：共用层动画轻帧拿不到本家
+                // 图会退通用取图，小图帧推上屏就是小变大。
+                // 返回本家正常大小落定/暂显图保住上一帧大小，
+                // 动画真帧到了逐帧替换，动画照播。
+                return fallbackIcon(index, true, null,
+                        "动画帧空图");
             }
             // 动画起始/中间帧字形比落定小（Lottie 从小长
             // 大），原样推画面就是打开小变大（山口
@@ -145,13 +198,22 @@ public final class QqIcons {
             // 大小不跳；占框已到/超过落定的帧原样推，
             // 不压宿主弹跳过冲。
             int[] frameInk = inkRect(frame);
+            if (frameInk == null) {
+                frame.recycle();
+                return fallbackIcon(index, true, null,
+                        "动画帧墨迹量不到");
+            }
             if (frameInk != null) {
                 int frameLong = Math.max(
                         frameInk[2] - frameInk[0] + 1,
                         frameInk[3] - frameInk[1] + 1);
                 float frameRatio = frameLong
                         / (float) frame.getWidth();
-                if (frameRatio < 0.82f) {
+                if (frameRatio < 0.82f || frameRatio > 0.92f) {
+                    // 小于落定归一放大；大于 92% 是裁框裁到
+                    // 字形边/层尺寸未落定的假大帧，归一回
+                    // 82% 防先大后小跳。宿主弹跳过冲约
+                    // 82%*1.08=89% 在区间内原样推不压。
                     Bitmap shown = normalizeGlyph(frame,
                             frameInk);
                     if (shown != frame) frame.recycle();
@@ -159,7 +221,7 @@ public final class QqIcons {
                     Glass.logOnce("qq-anim-small-" + index,
                             "QQ:动画帧字形占框"
                                     + Math.round(frameRatio * 100)
-                                    + "%小于落定，归一到82%推"
+                                    + "%偏离落定，归一到82%推"
                                     + "画面不小变大 格" + index);
                 }
             }
@@ -191,11 +253,24 @@ public final class QqIcons {
                         + frame.getHeight() + "px 墨迹框="
                         + inkBox(frame));
             }
+            // 动画帧归一后是正常大小图，记进实心暂显：
+            // 冷启动落定图还没抓到时，实心失败/冷却也能
+            // 返回它，不退通用小图。键照 capture 口径拼。
+            int dark = (cell.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration
+                            .UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration
+                            .UI_MODE_NIGHT_YES ? 1 : 0;
+            rememberProvisional(index, true,
+                    stringField(icon, "o") + "|" + dark + "|"
+                            + icon.getWidth() + "x"
+                            + icon.getHeight() + "|fixed485",
+                    frame);
             return frame;
         } catch (Throwable t) {
             Glass.warnOnce("qq-anim-err-" + index,
                     "QQ:动画帧直取 格" + index + " 异常 " + t);
-            return null;
+            return fallbackIcon(index, true, null, "动画帧异常");
         }
     }
 
@@ -210,8 +285,10 @@ public final class QqIcons {
                         "QQ:" + stateName + "直取 格" + index
                                 + " 格内没找到 TabDragAnimationView"
                                 + " 子层=" + childClasses(cell, 0)
-                                + " 没学到");
-                return null;
+                                + " 没学到，返回本家兜底图"
+                                + "不退通用小图");
+                return fallbackIcon(index, fill, null,
+                        "没找到图标层");
             }
             int dark = (cell.getResources().getConfiguration().uiMode
                     & android.content.res.Configuration
@@ -239,9 +316,7 @@ public final class QqIcons {
                 }
             }
             if (now - FAIL_AT[index][fill ? 1 : 0] < 400L) {
-                Bitmap held = provisional(index, fill, key);
-                if (held != null) return held;
-                return null;
+                return fallbackIcon(index, fill, key, "失败冷却中");
             }
 
             float density = cell.getResources()
@@ -356,7 +431,24 @@ public final class QqIcons {
             if (shot == null || !hasInk(shot)
                     || sameAsBaseline) {
                 FAIL_AT[index][fill ? 1 : 0] = now;
-                Bitmap held = provisional(index, fill, key);
+                // 基线图（翻状态前的当帧字形）有墨就归一到
+                // 82% 暂显：状态一时不对也大小对。旧路把
+                // 基线回收、返回 null/暂显图，冷启动第一帧
+                // 暂显图还没有时共用层就拿通用裁格小图进
+                // 缓存，落定图替换时小变大。
+                Bitmap held = null;
+                int[] baseInk = baseline == null ? null
+                        : inkRect(baseline);
+                if (baseInk != null && hasInk(baseline)) {
+                    held = normalizeGlyph(baseline, baseInk);
+                    if (held != baseline) baseline.recycle();
+                    baseline = null;
+                    rememberProvisional(index, fill, key, held);
+                } else {
+                    held = fallbackIcon(index, fill, key,
+                            shot == null || !hasInk(shot)
+                                    ? "抓图空图" : "翻反态与基线同图");
+                }
                 Glass.warnOnce("qq-icon-fail-" + index + stateName
                                 + json + dark,
                         diag + " 结果=没学到（"
@@ -368,7 +460,7 @@ public final class QqIcons {
                                         ? "，返回本家正常大小暂显图"
                                                 + "不退通用小图"
                                         : "，本家暂显图也没有"
-                                                + "退通用取图"));
+                                                + "共用层QQ门控不推通用小图"));
                 if (shot != null) shot.recycle();
                 if (baseline != null) baseline.recycle();
                 return held;
@@ -444,8 +536,9 @@ public final class QqIcons {
                     android.os.SystemClock.uptimeMillis();
             Glass.warnOnce("qq-icon-err-" + index + stateName,
                     "QQ:" + stateName + "直取 格" + index + " 异常 "
-                            + t + " 没学到");
-            return null;
+                            + t + " 没学到，返回本家兜底图"
+                            + "不退通用小图");
+            return fallbackIcon(index, fill, null, "抓图异常");
         }
     }
 

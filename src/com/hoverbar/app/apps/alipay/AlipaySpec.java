@@ -104,8 +104,21 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     @Override public long scrollSurfaceAutoCollapseMs() {
         return 30_000L;
     }
+    // 首页滑动卡（山口 2027-01-02 真机 0.2.224）：玻璃采样
+    // 默认 16ms 无条件重录保留层+模糊，首页列表滚动抢同一帧。
+    // 只首页格采样降 33ms（已有默认关钩子，微信首页/拼多多
+    // 领券同口径），保留层直画不变、不冻结，玻璃后仍跟滚动
+    // 只是半帧率；其它格恢复 16ms。退旧路与否看日志
+    // 「保留层采样 格=0 退旧路=」坐实，不盲开 retainedOnly。
+    @Override public boolean stripSamplingOnTab(int selected) {
+        return selected == 0;
+    }
+    // 当前格记账给视频滑动旁观：非视频格不武装方向判定，
+    // 首页上下滑不再每手势付判定+一行未采用日志。
+    static volatile int currentSelected = -1;
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
+        currentSelected = selected;
         AlipayBaseColor.onSelectedChanged(bar, decor, selected);
     }
     @Override public void onTeardown(View bar) {

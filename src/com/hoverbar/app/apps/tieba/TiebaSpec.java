@@ -6,6 +6,8 @@ import android.view.ViewGroup;
 
 import com.hoverbar.app.UnifiedDock;
 
+import java.util.List;
+
 /**
  * 百度贴吧规格（干净重写）：锚点+本家数据喂统一 Dock。
  * 只留原生图标进统一悬浮Dock：藏原生栏去底色，图标/文字/角标/选中实时取原生格子，点击转发原生，显隐跟原生。本家图标/底色/角标代码都在本分类，Dock 行为共用层唯一口径。
@@ -53,6 +55,12 @@ public final class TiebaSpec implements UnifiedDock.Spec {
     }
     @Override public Bitmap lineIconOverride(int index, int count, View cell) {
         return index == 2 ? null : TiebaIcons.normalIcon(index, cell);
+    }
+    // 文字色照原生标签实测（普通模式两态同 color_text、
+    // 动态模式选中白/未选中白65%），不跟图标皮肤色。
+    @Override public int[] labelColors(View bar, List<View> cells,
+                                       int selected) {
+        return TiebaIcons.labelColors(cells, selected);
     }
     // 角标本家读法：MessageRedDotView 被藏+0尺寸，通用读法
     // 读不到，读宿主 getTip().view.getRedNum() 真值。

@@ -44,7 +44,7 @@ public final class GithubSpec implements UnifiedDock.Spec {
     /** 底栏格文字白名单（官方包 dex 实证英文名 + 中文系统译名）。 */
     private static final String[] TAB_LABELS = {
             "Home", "Notifications", "Explore", "Profile",
-            "Pull Requests", "首页", "通知", "探索", "我的", "个人资料",
+            "Pull Requests", "主页", "首页", "通知", "探索", "我的", "个人资料",
             "拉取请求"
     };
 
@@ -105,6 +105,7 @@ public final class GithubSpec implements UnifiedDock.Spec {
 
     private static final class Tab {
         String label;
+        String enumKey;
         float left, top, right, bottom;
         boolean selected;
         int badge;
@@ -333,29 +334,108 @@ public final class GithubSpec implements UnifiedDock.Spec {
         return best;
     }
 
+    // 2027-01-02 03:25 真机探针（0.2.224）：navigation_bar 已认到、
+    // owner=h400 root=e400，但语义格只有 1 格「探索 @-78,-78
+    // 156x156」、栏 1280x260、重试 1-5 次全失败。拆官方包
+    // 1.289.1 实证：e400=SemanticsNode、h400=SemanticsOwnerImpl，
+    // 形状反射选的方法没错（i(boolean,boolean)=getChildren、
+    // k()=getConfig 返回 Iterable 的 y300）；错在只靠文字白名单
+    // 认格——中文首页译名是「主页」不在白名单，其余格文字可能
+    // 只在合并 config/描述里或根本没合成，合成文字节点几何是
+    // -78..78 的假框。dex 另有 BottomNavigationItem_ testTag 前缀
+    // 与 HOME/NOTIFICATION/EXPLORE/PROFILE_BOTTOM_NAVIGATION
+    // 枚举。改结构认格：config 带 TestTag 含 BottomNavigationItem
+    // 或枚举名、或带 Selected 键、或 Role=Tab 的节点就是整格，
+    // 文字取 Text/ContentDescription 原文、没有按枚举映射中文名；
+    // 结构格认全（>=2）就不用文字格，认不到才退文字白名单。
+    // 认不到时探针转储语义树每层 config/几何，下一轮日志直接
+    // 说清卡在哪一层，不再只报格数。
+    private static final String[][] ENUM_LABELS = {
+            {"HOME", "主页"}, {"NOTIFICATION", "通知"},
+            {"EXPLORE", "探索"}, {"PROFILE", "个人资料"},
+            {"PULL", "拉取请求"}
+    };
+
+    private static String enumKeyOf(Map<String, String> config) {
+        String tag = config.get("TestTag");
+        if (tag == null) return null;
+        for (String[] e : ENUM_LABELS) {
+            if (tag.contains(e[0])) return e[0];
+        }
+        return tag.contains("BottomNavigationItem") ? "ITEM" : null;
+    }
+
+    private static String rawLabelOf(Map<String, String> config) {
+        for (String field : new String[]{"Text", "ContentDescription"}) {
+            String raw = config.get(field);
+            if (raw == null) continue;
+            String cleaned = raw.replace("[", " ").replace("]", " ").trim();
+            for (String part : cleaned.split("[,，]")) {
+                String t = part.trim();
+                if (!t.isEmpty() && t.length() <= 24) return t;
+            }
+        }
+        return null;
+    }
+
+    private static String lastDump = "";
+
     private static void scanSemantics(Object node, View bar, boolean merged,
-                                      List<Tab> out, int[] visited,
-                                      int depth) {
+                                      List<Tab> structural,
+                                      List<Tab> byLabel,
+                                      StringBuilder dump,
+                                      int[] visited, int depth) {
         if (node == null || depth > 30 || visited[0]-- <= 0) return;
         Map<String, String> config = configMap(node);
+        float[] rect = nodeRect(node, bar);
+        if (dump != null && dump.length() < 6000 && !config.isEmpty()) {
+            dump.append("[深").append(depth);
+            if (rect != null) {
+                dump.append(" @").append((int) rect[0]).append(',')
+                        .append((int) rect[1]).append(' ')
+                        .append((int) (rect[2] - rect[0])).append('x')
+                        .append((int) (rect[3] - rect[1]));
+            }
+            for (Map.Entry<String, String> e : config.entrySet()) {
+                String v = e.getValue();
+                if (v.length() > 60) v = v.substring(0, 60);
+                dump.append(' ').append(e.getKey()).append('=').append(v);
+            }
+            dump.append(']');
+        }
+        String enumKey = enumKeyOf(config);
+        boolean structuralNode = enumKey != null
+                || config.containsKey("Selected")
+                || "Tab".equals(config.get("Role"));
         String label = tabLabelOf(config);
-        if (label != null) {
-            float[] rect = nodeRect(node, bar);
+        if (structuralNode || label != null) {
             Tab tab = new Tab();
-            tab.label = label;
+            tab.enumKey = enumKey;
+            tab.label = label != null ? label : rawLabelOf(config);
+            if (tab.label == null && enumKey != null) {
+                for (String[] e : ENUM_LABELS) {
+                    if (e[0].equals(enumKey)) tab.label = e[1];
+                }
+            }
+            if (tab.label == null) tab.label = "";
             if (rect != null) {
                 tab.left = rect[0]; tab.top = rect[1];
                 tab.right = rect[2]; tab.bottom = rect[3];
             } else {
-                tab.left = out.size();
+                tab.left = structural.size() + byLabel.size();
                 tab.right = tab.left + 1;
                 tab.bottom = 1;
             }
             tab.selected = "true".equals(config.get("Selected"));
-            tab.badge = badgeOf(config, label);
-            // 同标签重复（合并格+子文字节点）留宽的那份=整格。
+            tab.badge = tab.label.isEmpty() ? 0
+                    : badgeOf(config, tab.label);
+            List<Tab> out = structuralNode ? structural : byLabel;
             Tab dup = null;
-            for (Tab t : out) if (t.label.equals(label)) dup = t;
+            for (Tab t : out) {
+                if (enumKey != null && enumKey.equals(t.enumKey)) dup = t;
+                else if (!tab.label.isEmpty()
+                        && tab.label.equals(t.label)) dup = t;
+            }
             if (dup == null) {
                 out.add(tab);
             } else if (tab.right - tab.left > dup.right - dup.left) {
@@ -366,8 +446,8 @@ public final class GithubSpec implements UnifiedDock.Spec {
             Object kids = childrenMethod.invoke(node, merged, true);
             if (kids instanceof List) {
                 for (Object kid : (List<?>) kids) {
-                    scanSemantics(kid, bar, merged, out, visited,
-                            depth + 1);
+                    scanSemantics(kid, bar, merged, structural, byLabel,
+                            dump, visited, depth + 1);
                 }
             }
         } catch (Throwable ignored) {}
@@ -389,14 +469,21 @@ public final class GithubSpec implements UnifiedDock.Spec {
                     lastFail = "owner=" + owner.getClass().getName()
                             + " root节点形状没认到 " + lastFail;
                 } else {
-                    scanSemantics(root, bar, true, out,
-                            new int[]{3000}, 0);
-                    if (out.size() < 2) {
-                        List<Tab> unmerged = new ArrayList<>();
-                        scanSemantics(root, bar, false, unmerged,
-                                new int[]{3000}, 0);
-                        if (unmerged.size() > out.size()) out = unmerged;
+                    StringBuilder dump = new StringBuilder();
+                    List<Tab> structural = new ArrayList<>();
+                    List<Tab> byLabel = new ArrayList<>();
+                    scanSemantics(root, bar, true, structural, byLabel,
+                            dump, new int[]{3000}, 0);
+                    if (structural.size() < 2 && byLabel.size() < 2) {
+                        List<Tab> s2 = new ArrayList<>();
+                        List<Tab> l2 = new ArrayList<>();
+                        scanSemantics(root, bar, false, s2, l2,
+                                dump, new int[]{3000}, 0);
+                        if (s2.size() > structural.size()) structural = s2;
+                        if (l2.size() > byLabel.size()) byLabel = l2;
                     }
+                    out = structural.size() >= 2 ? structural : byLabel;
+                    lastDump = dump.toString();
                 }
             }
             out.sort(Comparator.comparingDouble(t -> t.left));
@@ -407,7 +494,9 @@ public final class GithubSpec implements UnifiedDock.Spec {
                     && out.size() >= 2) {
                 boolean degenerate = false;
                 for (Tab t : out) {
-                    if (t.right - t.left <= 1f
+                    if (t.right - t.left <= 1f || t.left < -4f
+                            || t.top < -4f
+                            || t.right > bar.getWidth() + 4f
                             || t.bottom > bar.getHeight() + 4f) {
                         degenerate = true;
                     }
@@ -446,7 +535,8 @@ public final class GithubSpec implements UnifiedDock.Spec {
             if (out.size() < 2) {
                 Glass.warnOncePublic("GitHub-tabs-" + out.size()
                                 + "-" + lastFail.hashCode(),
-                        text + "（认不到格不挂假Dock）");
+                        text + "（认不到格不挂假Dock）语义树转储="
+                                + lastDump);
             } else {
                 Glass.logPublic(text);
             }
@@ -475,7 +565,15 @@ public final class GithubSpec implements UnifiedDock.Spec {
                     .append(" 格=").append(tabs.size());
             for (Tab t : tabs) {
                 sb.append('[').append(t.label)
-                        .append(t.selected ? " 选中" : "").append(']');
+                        .append(t.enumKey != null ? "/" + t.enumKey : "")
+                        .append(t.selected ? " 选中" : "")
+                        .append(" @").append((int) t.left).append(',')
+                        .append((int) t.top).append(' ')
+                        .append((int) (t.right - t.left)).append('x')
+                        .append((int) (t.bottom - t.top)).append(']');
+            }
+            if (tabs.size() < 2) {
+                sb.append(" 语义树转储=").append(lastDump);
             }
             return sb.toString();
         } catch (Throwable t) {

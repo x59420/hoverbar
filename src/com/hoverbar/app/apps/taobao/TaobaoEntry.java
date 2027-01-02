@@ -54,7 +54,20 @@ public final class TaobaoEntry {
                 // 就在首页+签名去重，传 -1 不改选中，点
                 // 其它 tab 五格逐个 setSelect 不会把选中
                 // 推回首页（旧跳首页 bug 不复活）。
-                if (!name.equals("updateForegroundView")
+                // 图标装载入口 updateStyleInternal/loadImage
+                // 一并钩（山口 2027-01-02 03:08 拖动高亮还
+                // 是小图标）：官方包实证五格两态图装载走
+                // updateStyleInternal->updateIconStyle->
+                // loadImage/loadLocalImage，写字段+
+                // mIconView.setBackgroundDrawable，不走
+                // setImage*，共用层换图钩子听不见，冷启动
+                // 通用小图占缓存后没人触发刷新换本家图。
+                // 这两入口五格都通知（合并 120ms 一次补
+                // 刷，不改选中），其余入口仍只首页跟随。
+                boolean iconLoad = name.equals("updateStyleInternal")
+                        || name.equals("loadImage");
+                if (!iconLoad
+                        && !name.equals("updateForegroundView")
                         && !name.equals("resetGuardianForegroundView")
                         && !name.equals("setForegroundView")
                         && !name.equals("updateIconView")
@@ -70,8 +83,13 @@ public final class TaobaoEntry {
                         try {
                             Object self = chain.getThisObject();
                             if (self instanceof View) {
-                                TaobaoIcons.onHomeIconChanged(
-                                        (View) self, name);
+                                if (iconLoad) {
+                                    TaobaoIcons.onIconLoaded(
+                                            (View) self, name);
+                                } else {
+                                    TaobaoIcons.onHomeIconChanged(
+                                            (View) self, name);
+                                }
                             }
                         } catch (Throwable t) {
                             Glass.warnOnce(

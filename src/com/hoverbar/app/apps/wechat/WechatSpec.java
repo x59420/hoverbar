@@ -110,15 +110,36 @@ public final class WechatSpec implements UnifiedDock.Spec {
     // 原生栏藏时不全藏 Dock、不还原导航栏色，Dock 一直
     // 展开留在下面被聊天/后位层盖，返回不用重新出现。
     @Override public boolean keepDockUnderOverlay() { return true; }
-    // 首页下拉小程序真层级（山口 2027-01-02）：下拉桌面层
-    // AppBrandDesktopDragView 在首页 MainUIView 内（官方包
-    // 8.0.81 布局 bvn 实证，match_parent、默认 GONE、排在
-    // ConversationListView 后），Dock 挂栏支末尾恒压它。
-    // 该层显示时 Dock 沉到下一层被它盖住、没盖住的部分
-    // 照常在，藏起恢复，不隐藏又出现。
-    @Override public String dockUnderVisibleViewClass() {
-        return "com.tencent.mm.plugin.appbrand.widget.desktop"
-                + ".AppBrandDesktopDragView";
+    // 首页下拉小程序真层级（山口 2027-01-02 真机 0.2.224
+    // 还是 Dock 在上层）：上一批认错层——AppBrandDesktop
+    // DragView 是 MainUIView 里默认 GONE 的拖拽排序层，
+    // 下拉时不显示，旧守卫从没触发。真下拉页是会话列表
+    // header 里的 TaskBarContainer（布局 cxv，内含
+    // AppBrandDesktopContainerView），认层/沉层/恢复全在
+    // WechatOverlay；这里只开已有默认关钩子：搬支真层级
+    // （京东同机制）+几何钉住 decor（QQ 同机制，Dock 搬
+    // 进随列表滚动的 header 后反变换钉回窗口原位）。
+    @Override public boolean dockUnderOverlayExternal() {
+        return true;
+    }
+    @Override public boolean pinDockToDecorGeometry() {
+        return true;
+    }
+    // 首页上滑好卡（山口 2027-01-02 真机 0.2.224，33ms
+    // 降帧后仍卡）：全局钩子快速路只微信开（共用层默认
+    // 关，grep 实证只有微信填 true），绑行时认栏走身份
+    // 比对不查同步表、不做类名小写。
+    @Override public boolean fastGlobalHookPath() {
+        return true;
+    }
+    // 首页格禁软件重放采样（同京东逛已有默认关钩子）：
+    // 保留层认不到节点的子树旧路退 v.draw 整棵重放，
+    // 首页列表那棵就是上滑抢主线程的大头；禁重放后只
+    // 直画已提交节点、认不到下钻/跳过，33ms 跟滚动不
+    // 冻结。其它格恢复全家口径。
+    @Override public boolean retainedOnlySamplingOnTab(
+            int selected) {
+        return selected == 0;
     }
     // 首页滑动卡（山口 2027-01-02 真机 0.2.223）：玻璃采样
     // 默认 16ms 重录一遍保留层+模糊，首页会话列表本身重，
@@ -132,8 +153,10 @@ public final class WechatSpec implements UnifiedDock.Spec {
     // 底色本家复查（2026-12-27 对比旧扫描恢复，只动微信）。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         WechatBaseColor.onSelectedChanged(bar, decor, selected);
+        WechatOverlay.onSelectedChanged(bar, decor, selected);
     }
     @Override public void onTeardown(View bar) {
+        WechatOverlay.onTeardown(bar);
         WechatBaseColor.onTeardown(bar);
     }
     // 原生栏 alpha 写回拦截（旧版每帧复压的钩子版，只动微信）。

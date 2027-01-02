@@ -125,10 +125,13 @@ public final class MuseEntry {
                                     ? "含Muse" : "不含Muse(I级流水被过滤)"));
             // 钩子没挂上先重试再铺 Dock（2027-01-01/02 山口真机
             // 0.2.222/0.2.223 Muse 没生效）：装载期探不到锚点/
-            // 签名变了不锁死，resume 后每 3 秒有界重试（最多
-            // 30 次），不等用户切后台再回来；锚点重认在后台扫
-            // dex，扫到新类后重试当场用新锚点。成功当场铺 Dock；
-            // 一直失败明说次数和宿主版本，不许静默没生效。
+            // 签名变了不锁死，resume 后立刻有界重试，不等用户
+            // 切后台再回来；锚点重认在后台扫 dex，扫到新类后
+            // 下一轮重试当场用新锚点。成功当场铺 Dock；一直
+            // 失败明说次数和宿主版本，不许静默没生效。0.2.224
+            // 山口真机认 Dock 晚了一会：旧路首轮先等 3 秒、锚点
+            // 重认完还要再等下一轮 3 秒，改首轮 250ms、之后
+            // 每 500ms，最多 60 次（约 30 秒）仍有界。
             if (!MuseBarHook.installed()) {
                 scheduleInstallRetry(a);
             }
@@ -159,15 +162,15 @@ public final class MuseEntry {
                         MuseDockController.attach(a);
                         return;
                     }
-                    if (MuseBarHook.installAttempts() >= 30) {
+                    if (MuseBarHook.installAttempts() >= 60) {
                         retryChainRunning = false;
-                        Glass.warn("Muse:底栏钩子重试30次仍没挂上"
+                        Glass.warn("Muse:底栏钩子重试60次仍没挂上"
                                 + "（锚点重认也没救回，把日志发回，"
                                 + "按宿主新版结构重新对锚点）");
                         return;
                     }
                     long now = android.os.SystemClock.uptimeMillis();
-                    if (now - lastInstallRetryMs >= 3000L) {
+                    if (now - lastInstallRetryMs >= 500L) {
                         lastInstallRetryMs = now;
                         int n = MuseBarHook.install(a.getClassLoader());
                         Glass.warn("Muse:底栏钩子重试结果 挂上=" + n
@@ -180,13 +183,13 @@ public final class MuseEntry {
                         MuseDockController.attach(a);
                         return;
                     }
-                    h.postDelayed(this, 3000L);
+                    h.postDelayed(this, 500L);
                 } catch (Throwable t) {
                     retryChainRunning = false;
                     Glass.warn("Muse:底栏钩子重试异常 " + t);
                 }
             }
-        }, 3000L);
+        }, 250L);
     }
 
     /** 热重载后重新挂回 Dock。 */

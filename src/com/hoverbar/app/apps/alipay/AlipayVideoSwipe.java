@@ -61,6 +61,16 @@ public final class AlipayVideoSwipe {
 
     private static void onTouch(Activity act, MotionEvent e) {
         if (!AlipaySpec.PKG.equals(act.getPackageName())) return;
+        // 只视频格（格2）武装：首页上下滑旧路每手势越过
+        // 28dp 就报方向、共用层记一行未采用日志才解除，
+        // 首页根本不收圆，这笔判定+日志是白付的滑动税
+        // （山口 2027-01-02 首页上下滑动卡审计）。点圆展开
+        // 只在视频格收圆后发生，非视频格整路不跑。
+        if (AlipaySpec.currentSelected != 2) {
+            swipeArmed = false;
+            downOnCircle = false;
+            return;
+        }
         float density = act.getResources().getDisplayMetrics().density;
         float threshold = Math.max(28f * density,
                 2f * ViewConfiguration.get(act).getScaledTouchSlop());

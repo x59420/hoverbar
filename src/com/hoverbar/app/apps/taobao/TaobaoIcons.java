@@ -79,6 +79,11 @@ public final class TaobaoIcons {
     private static final String[] LINE_KEY = new String[SLOTS];
     private static final String[] FILL_KEY = new String[SLOTS];
     private static final long[][] FAIL_AT = new long[SLOTS][2];
+    private static final String[][] FAIL_KEY =
+            new String[SLOTS][2];
+    // 每格每态最近一张正常大小本家图：暂态失败/冷却/小图时
+    // 返回它，不退 null 让通用裁格小图进共用两态缓存。
+    private static final Bitmap[][] LAST_GOOD = new Bitmap[SLOTS][2];
 
     /** 未选中线框图：直画 mUnSelectedDrawable 字形带。 */
     public static Bitmap lineIcon(int index, View cell) {
@@ -100,7 +105,11 @@ public final class TaobaoIcons {
                 // 图标层可见就把前景叠到落定实心图副本上，
                 // 缓存原图不许画脏。
                 View icon = fieldView(cell, "mIconView");
-                if (icon != null
+                View fgView = fieldView(cell, "mIconForegroundView");
+                boolean crossfade = fgView == null
+                        || fgView.getAlpha() < 0.98f
+                        || (icon != null && icon.getAlpha() < 0.98f);
+                if (crossfade && icon != null
                         && icon.getVisibility() == View.VISIBLE
                         && icon.getAlpha() > 0.02f) {
                     Bitmap base = capture(index, cell, true);
@@ -132,7 +141,12 @@ public final class TaobaoIcons {
         Bitmap fg = foregroundFrame(cell);
         if (fg != null) {
             View icon0 = fieldView(cell, "mIconView");
-            if (icon0 == null
+            View fgView0 = fieldView(cell, "mIconForegroundView");
+            boolean crossfade0 = fgView0 == null
+                    || fgView0.getAlpha() < 0.98f
+                    || icon0 == null
+                    || icon0.getAlpha() < 0.98f;
+            if (!crossfade0 || icon0 == null
                     || icon0.getVisibility() != View.VISIBLE
                     || icon0.getAlpha() <= 0.02f
                     || icon0.getWidth() <= 0) {
@@ -164,8 +178,16 @@ public final class TaobaoIcons {
             }
             float density = cell.getResources().getDisplayMetrics().density;
             Bitmap shot = drawGlyphBand(iconView, null, true, density, null);
-            return shot != null && hasInk(shot) ? shot
-                    : capture(index, cell, true);
+            // 动画帧墨迹高不到画布 55%（图标层缩放/淡出
+            // 中间帧）不推画面，退落定实心图，免动画跟随
+            // 把小帧推上屏、拖动开始前还停在小图标。
+            int[] shotInk = shot == null ? null : inkBounds(shot);
+            boolean shotOk = shot != null && hasInk(shot)
+                    && shotInk != null
+                    && shotInk[3] - shotInk[1] + 1
+                            >= shot.getHeight() * 0.55f;
+            if (!shotOk && shot != null) shot.recycle();
+            return shotOk ? shot : capture(index, cell, true);
         } catch (Throwable t) {
             return capture(index, cell, true);
         }
@@ -185,10 +207,22 @@ public final class TaobaoIcons {
             Bitmap bmp = Bitmap.createBitmap(side, side,
                     Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bmp);
-            float scale = Math.min((float) side / fg.getWidth(),
-                    (float) side / fg.getHeight());
-            canvas.translate((side - fg.getWidth() * scale) / 2f,
-                    (side - fg.getHeight() * scale) / 2f);
+            // 前景层和 mIconView 同是 52dp 画布（2027-01-01
+            // 日志前景=169x169px），字形只占中间一条带。旧路
+            // 把整层 52dp 缩进 30dp 画布，字形跟着缩到约
+            // 六成，就是首页图标不像原生、拖动高亮小图标。
+            // 改和两态直取同一字形带几何：画布中心对字形
+            // 中心，只取 30/52 那条带放大进画布，前景图和
+            // 落定图同尺寸同对齐，变过去变回来不跳大小。
+            float bandSide = Math.min(fg.getWidth(),
+                    fg.getHeight()) * CANVAS_DP
+                    / NATIVE_CANVAS_DP;
+            float scale = bandSide > 0 ? side / bandSide : 1f;
+            float centerX = fg.getWidth() / 2f;
+            float centerY = fg.getHeight()
+                    * GLYPH_CENTER_Y_DP / NATIVE_CANVAS_DP;
+            canvas.translate(side / 2f - centerX * scale,
+                    side / 2f - centerY * scale);
             canvas.scale(scale, scale);
             // 过渡动画常是前景层自己的 alpha/scale/rotation/
             // translation，View.draw 不带自身变换（父层才带），
@@ -202,8 +236,12 @@ public final class TaobaoIcons {
             // 下一轮刷新重问前景，图长大自动换上，不许
             // 小图占住选中缓存不变大。
             int[] ink = inkBounds(bmp);
+            // 阈值 50%（旧 35% 放行原生约一半大小的前景
+            // 图进选中缓存，拖动高亮就是小图标；原生字形
+            // 墨迹高约画布 76%，动态图长边不到一半判还
+            // 没长大，退落定图下一轮重问）。
             if (ink != null && Math.max(ink[2] - ink[0] + 1,
-                    ink[3] - ink[1] + 1) < side * 0.35f) {
+                    ink[3] - ink[1] + 1) < side * 0.50f) {
                 Glass.warnOnce("taobao-home-foreground-small",
                         "淘宝:首页前景图太小不喂Dock 墨迹="
                                 + (ink[2] - ink[0] + 1) + "x"
@@ -406,6 +444,31 @@ public final class TaobaoIcons {
      * 身份，alpha 只分桶（变回只淡 alpha 不藏层时旧签名
      * 不变、Dock 停变后图；分桶跨桶才触发不逐帧重启）。
      */
+
+    private static void appendDescendantSig(StringBuilder sb,
+            ViewGroup g, int depth, int[] budget) {
+        for (int i = 0; i < g.getChildCount() && budget[0] > 0; i++) {
+            View c = g.getChildAt(i);
+            budget[0]--;
+            sb.append(',').append(c.getClass().getSimpleName())
+                    .append(c.getVisibility())
+                    .append('a').append(alphaBucket(c.getAlpha()))
+                    .append(transformBucket(c))
+                    .append('/').append(c.getWidth())
+                    .append('x').append(c.getHeight());
+            if (c instanceof ImageView) {
+                sb.append(':').append(drawableIdentity(
+                        ((ImageView) c).getDrawable(), 0));
+            }
+            sb.append("/bg").append(drawableIdentity(
+                    c.getBackground(), 0));
+            if (depth < 2 && c instanceof ViewGroup) {
+                appendDescendantSig(sb, (ViewGroup) c,
+                        depth + 1, budget);
+            }
+        }
+    }
+
     public static String homeForegroundSignature(View cell) {
         try {
             View fg = fieldView(cell, "mIconForegroundView");
@@ -425,19 +488,12 @@ public final class TaobaoIcons {
             sb.append("/bg=").append(drawableIdentity(
                     fg == null ? null : fg.getBackground(), 0));
             if (fg instanceof ViewGroup) {
-                ViewGroup g = (ViewGroup) fg;
-                sb.append("/子层=").append(g.getChildCount());
-                for (int i = 0; i < g.getChildCount() && i < 4; i++) {
-                    View c = g.getChildAt(i);
-                    sb.append(',').append(c.getVisibility())
-                            .append('a')
-                            .append(alphaBucket(c.getAlpha()));
-                    sb.append(transformBucket(c));
-                    if (c instanceof ImageView) {
-                        sb.append(':').append(drawableIdentity(
-                                ((ImageView) c).getDrawable(), 0));
-                    }
-                }
+                // 下钻三层：首页前景是容器，换图的子层可能在
+                // 孙层，只看直属子层时容器内换图签名不变、
+                // 守卫不通知，Dock 停在旧图不像原生。
+                sb.append("/子层=");
+                appendDescendantSig(sb, (ViewGroup) fg, 0,
+                        new int[] {24});
             }
             sb.append(" icon=").append(icon == null ? "无"
                     : icon.getVisibility() + "a"
@@ -544,6 +600,56 @@ public final class TaobaoIcons {
         }
     }
 
+    // 图标装载通知合并：五格 attach/updateStyle 各响一
+    // 次，120ms 内只补刷一次，等五格都装完再重问本家
+    // 直取；拖动中补刷只记 pending 不打断胶囊。
+    private static long lastIconLoadNotifyMs;
+    private static boolean iconLoadNotifyPending;
+
+    /** 五格图标装载入口通知（TaobaoEntry 钩
+     * updateStyleInternal/loadImage）：装完合并补刷一
+     * 次 Dock，本家两态图当轮换上，不等切格/角标变化
+     * 顺带刷新。找不到栏如实警告，不假装已通知。 */
+    public static synchronized void onIconLoaded(View cell,
+                                                 String why) {
+        if (cell == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (iconLoadNotifyPending
+                && now - lastIconLoadNotifyMs < 120L) {
+            return;
+        }
+        iconLoadNotifyPending = true;
+        lastIconLoadNotifyMs = now;
+        cell.postDelayed(() -> {
+            synchronized (TaobaoIcons.class) {
+                iconLoadNotifyPending = false;
+            }
+            View bar = null;
+            View cur = cell;
+            for (int i = 0; i < 8 && cur != null; i++) {
+                if (cur.getClass().getName().endsWith(
+                        ".TBFragmentTabHost")) {
+                    bar = cur;
+                    break;
+                }
+                Object parent = cur.getParent();
+                cur = parent instanceof View ? (View) parent : null;
+            }
+            if (bar == null) {
+                Glass.warnOnce("taobao-icon-load-no-bar",
+                        "淘宝:图标装载入口=" + why
+                                + " 没认到TBFragmentTabHost祖先，"
+                                + "补刷没通知，靠有界补刷重问本家图");
+                return;
+            }
+            Glass.logOnce("taobao-icon-load-notify",
+                    "淘宝:图标装载入口=" + why
+                            + " 五格合并补刷重问本家两态图，"
+                            + "通用小图不进拖动高亮");
+            com.hoverbar.app.UnifiedDock.refreshExternal(bar);
+        }, 120L);
+    }
+
     private static Bitmap capture(int index, View cell,
                                   boolean fill) {
         if (cell == null || index < 0 || index >= SLOTS) return null;
@@ -575,8 +681,12 @@ public final class TaobaoIcons {
                                 + " 没认到mIconView或尺寸为0"
                                 + " 格=" + cell.getWidth() + "x"
                                 + cell.getHeight()
-                                + " 没学到，退通用取图");
-                return null;
+                                + " 没学到，返回本家兜底图不退通用小图");
+                // 图标层没认到/尺寸为 0（重布局瞬间）旧路
+                // 直接退 null，共用层通用裁格小图就进两态
+                // 缓存，拖动高亮露出小图标；同失败/冷却/
+                // 小图口径返回本家兜底图。
+                return LAST_GOOD[index][fill ? 1 : 0];
             }
             Drawable selected = fieldDrawable(cell,
                     "mSelectedDrawable");
@@ -607,8 +717,17 @@ public final class TaobaoIcons {
                 }
             }
             long now = android.os.SystemClock.uptimeMillis();
-            if (now - FAIL_AT[index][fill ? 1 : 0] < 1500L) {
-                return null;
+            // 失败冷却只认同一份图：冷启动 drawable 还没
+            // 装载时取空图记失败，图几百毫秒后装上键就变了，
+            // 旧路不分键冷却 1.5 秒，期间共用层通用裁格
+            // 小图进缓存，拖动高亮就是小图标。键变了立刻
+            // 重取本家图替换小图。
+            if ((key.equals(FAIL_KEY[index][fill ? 1 : 0])
+                    || "异常".equals(
+                            FAIL_KEY[index][fill ? 1 : 0]))
+                    && now - FAIL_AT[index][fill ? 1 : 0]
+                            < 1500L) {
+                return LAST_GOOD[index][fill ? 1 : 0];
             }
 
             float density = cell.getResources()
@@ -647,31 +766,36 @@ public final class TaobaoIcons {
                     + " 显示框=30dp总高47dp文字顶41.5dp";
             if (shot == null || !hasInk(shot)) {
                 FAIL_AT[index][fill ? 1 : 0] = now;
+                FAIL_KEY[index][fill ? 1 : 0] = key;
                 Glass.warnOnce("taobao-icon-fail-" + index
                                 + stateName + key,
                         diag + " 结果=没学到（空图），退通用取图");
                 if (shot != null) shot.recycle();
-                return null;
+                return LAST_GOOD[index][fill ? 1 : 0];
             }
             // 小图不进缓存（山口 2027-01-02）：字形墨迹高
-            // 不到画布 38%（原生约 76%）是异步占位/小图
-            // 还没长大，进缓存就占住不变大。不缓存不冷却，
-            // 返回 null 下一轮刷新重问（五格 dynamicFill
-            // 每轮重问实心、线框每轮重问），图长大自动换。
+            // 不到画布 55%（原生约 76%，55% 约原生七成，
+            // 同 QQ 小帧口径）是异步占位/动画起始小帧/
+            // 小图还没长大，进缓存就占住不变大、拖动高
+            // 亮就是小图标。旧阈值 38% 放行原生一半大小
+            // 的图进缓存。不缓存不冷却，返回本家兜底图，
+            // 下一轮刷新重问（五格 dynamicFill 每轮重问
+            // 实心、线框每轮重问），图长大自动换。
             int[] ink = inkBounds(shot);
             int inkH = ink == null ? 0 : ink[3] - ink[1] + 1;
-            if (inkH < shot.getHeight() * 0.38f) {
+            if (inkH < shot.getHeight() * 0.55f) {
                 Glass.warnOnce("taobao-icon-small-" + index
                                 + stateName + key,
                         diag + " 结果=小图不进缓存 墨迹高=" + inkH
                                 + "/" + shot.getHeight()
                                 + "px，下一轮重问");
                 shot.recycle();
-                return null;
+                return LAST_GOOD[index][fill ? 1 : 0];
             }
             synchronized (TaobaoIcons.class) {
                 cacheBmp[index] = shot;
                 cacheKey[index] = key;
+                LAST_GOOD[index][fill ? 1 : 0] = shot;
             }
             Glass.logOnce("taobao-icon-ok-" + index + stateName
                             + key,
@@ -680,10 +804,11 @@ public final class TaobaoIcons {
         } catch (Throwable t) {
             FAIL_AT[index][fill ? 1 : 0] =
                     android.os.SystemClock.uptimeMillis();
+            FAIL_KEY[index][fill ? 1 : 0] = "异常";
             Glass.warnOnce("taobao-icon-err-" + index + stateName,
                     "淘宝:" + stateName + "直取 格" + index
                             + " 异常 " + t + " 没学到，退通用取图");
-            return null;
+            return LAST_GOOD[index][fill ? 1 : 0];
         }
     }
 

@@ -25,7 +25,7 @@ public final class WechatBaseColor {
         // 每帧全走原生栏子树（逐层类名小写+资源名查询）+
         // 祖先/兄弟扫描+导航栏重压，切回首页立刻滑动时和列表
         // 抢主线程。节点/压透明目标弱引用缓存，全量扫描只在
-        // 首帧/每 15 帧/末帧，中间帧只对缓存层差值重压。
+        // 首帧/末帧，中间帧只对缓存层差值重压。
         final java.util.List<java.lang.ref.WeakReference<View>> nativeNodes=new java.util.ArrayList<>();
         final java.util.List<Boolean> nativeBadge=new java.util.ArrayList<>();
         final java.util.List<java.lang.ref.WeakReference<View>> pressTargets=new java.util.ArrayList<>(); }
@@ -231,12 +231,17 @@ public final class WechatBaseColor {
         return n;
     }
     private static void apply(View bar, ViewGroup decor, int selected, State st, int left) {
-        // 全量扫描首帧/每 15 帧/末帧（60 帧窗共 5 次，旧路
-        // 60 次）：晚建/写回的层最迟 15 帧内被全量扫到，
+        // 全量扫描首帧/末帧（60 帧窗共 2 次，旧路 60 次）：
+        // 晚建/写回的层最迟末帧被全量扫到，
         // 已认到的层中间帧差值重压不放松；导航栏色写回有
         // 写入钩子当帧拦截，全量帧再重压对账即可。底色口径
         // （压哪些层、压到什么）一字不变，只删重复扫描。
-        boolean full = left >= 60 || left % 15 == 0 || left <= 1
+        // 全量扫描首帧+末帧 2 次（旧路 5 次）：中间帧缓存层
+        // 差值重压+背景写入钩子当帧拦截兜底，晚建层最迟
+        // 末帧扫到；切回首页立刻上滑时少三次逐节点类名
+        // 小写+资源名查询和祖先/兄弟扫描抢滚动帧
+        // （山口 2027-01-02 微信首页上滑好卡审计）。
+        boolean full = left >= 60 || left <= 1
                 || st.nativeNodes.isEmpty();
         hideNativeIcons(bar, st, full);
         if (full) {
@@ -248,7 +253,13 @@ public final class WechatBaseColor {
             for (java.lang.ref.WeakReference<View> r
                     : st.pressTargets) {
                 View v = r.get();
-                if (v != null) press(bar, v, st);
+                // bg/fg/tint 全空跳过 press 调用（同步表查询+
+                // clearBg 全套），写回的层当帧仍压。
+                if (v != null && (v.getBackground() != null
+                        || v.getForeground() != null
+                        || v.getBackgroundTintList() != null)) {
+                    press(bar, v, st);
+                }
             }
         }
     }

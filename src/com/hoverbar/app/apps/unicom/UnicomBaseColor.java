@@ -57,11 +57,14 @@ public final class UnicomBaseColor {
         int selected; View cityView; float cityOrigTy; float cityWantTy; boolean cityLogged; String cityNote=""; int citySearchCooldown; int cityIntensive;
         ViewTreeObserver.OnPreDrawListener cityGuard; ViewGroup cityGuardDecor;
         final Map<View,float[]> arrowSaved=new WeakHashMap<>();
-        int arrowSearchCooldown; boolean arrowLogged; String arrowNote="";
+        int arrowSearchCooldown; String arrowNote="";
         final Map<View,int[]> scrollSaved=new WeakHashMap<>();
         final Map<View,Integer> marginSaved=new WeakHashMap<>();
         String scrollNote=""; int guardFrames;
         java.lang.ref.WeakReference<View> h5Web;
+        java.lang.ref.WeakReference<View> homeOuter;
+        java.lang.ref.WeakReference<View> homeRoot;
+        String bottomCensusNote = "";
         long h5JsAt; String h5JsNote=""; boolean h5Applied;
         int stableNavInset; }
     private static final Map<View,State> STATES =
@@ -240,20 +243,37 @@ public final class UnicomBaseColor {
             for (View v : st.arrowSaved.keySet()) {
                 if (v.isAttachedToWindow()) arrows.add(v);
             }
-            if (arrows.isEmpty()) {
-                if (st.arrowSearchCooldown > 0) {
-                    st.arrowSearchCooldown--;
-                    return;
+            // 晚出现的底部层不能被已缓存层挡住搜索：官方
+            // 首页有两颗回顶箭头，home_scroll_top 初始
+            // GONE 宽高 0、上滑才显示，首扫认不到；旧路
+            // 缓存里有拖拽箭头就永不再搜，它显示后沉在
+            // Dock 带右端露出（山口 2027-01-02 上滑底
+            // 部多了个东西）。有显示中的缓存层时 90 帧
+            // 复搜一次、没有时 15 帧，合并新层进缓存。
+            if (st.arrowSearchCooldown > 0) {
+                st.arrowSearchCooldown--;
+            } else {
+                boolean anyShown = false;
+                for (View v : arrows) {
+                    if (v.isShown()) { anyShown = true; break; }
                 }
-                st.arrowSearchCooldown = 15;
-                findArrows(decor, arrows, new int[] {6000});
+                st.arrowSearchCooldown = anyShown ? 90 : 15;
+                java.util.List<View> found =
+                        new java.util.ArrayList<>();
+                findArrows(decor, found, st.selected,
+                        new int[] {6000});
+                for (View v : found) {
+                    if (!arrows.contains(v)) arrows.add(v);
+                }
                 if (arrows.isEmpty()) {
                     st.arrowNote = "箭头没认到(未滚动出现)";
                     return;
                 }
             }
             for (View v : arrows) {
-                if (v.getVisibility() != View.VISIBLE) continue;
+                // isShown 连祖先一起判：藏着的其它格箭头
+                // 本身 VISIBLE 也不能被平移/记日志。
+                if (!v.isShown()) continue;
                 float[] saved = st.arrowSaved.get(v);
                 if (saved == null) {
                     saved = new float[] {v.getTranslationY(),
@@ -278,13 +298,17 @@ public final class UnicomBaseColor {
                         + "原生底" + nativeBottom
                         + "→" + targetBottom
                         + "相对抬" + Math.max(0, lift) + "px";
-                if (!st.arrowLogged) {
-                    st.arrowLogged = true;
-                    Glass.log("中国联通:向上箭头相对抬高 "
-                            + st.arrowNote + " dockTop="
-                            + dockTop + " navInset="
-                            + navInset);
-                }
+                String logKey = "unicom-arrow-" + idName(v)
+                        + "-" + nativeBottom;
+                Glass.logOnce(logKey,
+                        "中国联通:"
+                        + ("main_bottom_toast_layout"
+                                .equals(idName(v))
+                                ? "首页底部提示条相对抬高 "
+                                : "向上箭头相对抬高 ")
+                        + st.arrowNote + " dockTop="
+                        + dockTop + " navInset="
+                        + navInset);
             }
         } catch (Throwable t) {
             st.arrowNote = "箭头抬高异常=" + t;
@@ -292,10 +316,28 @@ public final class UnicomBaseColor {
     }
 
     private static void findArrows(View root,
-            java.util.List<View> out, int[] budget) {
-        if (root == null || budget[0]-- <= 0) return;
+            java.util.List<View> out, int selected,
+            int[] budget) {
+        // GONE 子树剪掉：藏着的其它格不扫，晚出现的
+        // 箭头显示后下一轮复搜自然认到。
+        if (root == null || budget[0]-- <= 0
+                || root.getVisibility() == View.GONE) return;
         String id = idName(root);
+        // 官方包 13.3 首页布局实证底部锚底层：拖拽回
+        // 顶箭头 home_drag_view_back_to_top（margin
+        // Bottom 50dp）、第二颗同图回顶箭头
+        // home_scroll_top（40dp、marginBottom 20dp、
+        // 贴右、初始 GONE 上滑才显示）、底部提示条
+        // main_bottom_toast_layout（整宽、marginBottom
+        // 5dp，与定位条同容器）。内容铺屏底后后两层
+        // 沉进 Dock 带、两端露出，就是上滑底部多出
+        // 的东西嫌疑；同口径抬到 Dock 上沿上方 4dp。
+        // 商城 bottom_to_top 口径不变。定位条单独认
+        // （子层校验），悬浮窗 marginBottom 110dp 本
+        // 就在 Dock 上方不抬、只进底部层普查日志。
         if (("home_drag_view_back_to_top".equals(id)
+                || "home_scroll_top".equals(id)
+                || "main_bottom_toast_layout".equals(id)
                 || "bottom_to_top".equals(id))
                 && root.getWidth() > 0
                 && root.getHeight() > 0) {
@@ -303,9 +345,23 @@ public final class UnicomBaseColor {
             return;
         }
         if (root instanceof ViewGroup) {
+            // 首页底部层都在 SmartRefreshLayout 之外的
+            // 根子层里，剪掉滚动容器子树免得复搜扫进
+            // 列表/WebView 抢帧；商城结构未实证不剪。
+            if (selected == 0) {
+                String cn = root.getClass().getName();
+                if (cn.contains("SmartRefreshLayout")
+                        || cn.contains("RecyclerView")
+                        || cn.contains("WebView")
+                        || cn.contains("ConsecutiveViewPager")
+                        || cn.contains("ConsecutiveScroller")) {
+                    return;
+                }
+            }
             ViewGroup g = (ViewGroup) root;
             for (int i = 0; i < g.getChildCount(); i++) {
-                findArrows(g.getChildAt(i), out, budget);
+                findArrows(g.getChildAt(i), out, selected,
+                        budget);
             }
         }
     }
@@ -321,7 +377,6 @@ public final class UnicomBaseColor {
             } catch (Throwable ignored) {}
         }
         st.arrowSaved.clear();
-        st.arrowLogged = false;
     }
 
     /**
@@ -439,10 +494,13 @@ public final class UnicomBaseColor {
             st.stableNavInset = v;
             return v;
         }
-        if (v <= 0 && st.stableNavInset > 0) {
+        // 超过导航区量级的值不是导航区（键盘/异常
+        // insets），不许拿它算留白/抬高目标把下内边
+        // 距垫成几百 dp；用记账值，没有就按 0。
+        if (v != 0 && st.stableNavInset > 0) {
             return st.stableNavInset;
         }
-        return Math.max(0, v);
+        return v > 64 * density ? 0 : Math.max(0, v);
     }
 
     /** 按实测 id+子层认定位条，认不到返回 null 不猜。 */
@@ -539,6 +597,9 @@ public final class UnicomBaseColor {
                     // 守卫每 30 帧补认滚动层底部留白。
                     if (++st.guardFrames % 30 == 0) {
                         scrollClearance(bar, decor, st);
+                        if (st.selected == 0) {
+                            bottomCensus(bar, decor, st);
+                        }
                     }
                 }
                 return true;
@@ -604,18 +665,46 @@ public final class UnicomBaseColor {
                 // 末项停 Dock 上方），内层一字不动、旧版
                 // 写进内层的下内边距先按记账还原。认不到
                 // 外层如实警告，不退内层乱垫。
-                View outer = findHomeOuterScroller(content,
-                        decor, new int[] {6000});
+                View outer = st.homeOuter == null ? null
+                        : st.homeOuter.get();
+                if (outer == null
+                        || !outer.isAttachedToWindow()
+                        || !outer.isShown()
+                        || !isDescendant(outer, content)) {
+                    outer = findHomeOuterScroller(content,
+                            decor, new int[] {6000});
+                    st.homeOuter = outer == null ? null
+                            : new java.lang.ref
+                                    .WeakReference<>(outer);
+                }
                 if (outer == null) {
                     note.append("首页外层连续滚动器没认到"
                             + "(ConsecutiveScrollerLayout2"
                             + "#scrollerLayout)");
                 } else {
-                    restoreHomeInnerPadding(content, outer, st);
+                    restoreHomeInnerPadding(outer, st);
                     int[] saved = st.scrollSaved.get(outer);
                     if (saved == null) {
+                        int curPad = outer.getPaddingBottom();
+                        int origPad = curPad;
+                        // 官方布局 scrollerLayout 无下内边
+                        // 距。当前值已达到一整份留白量级，
+                        // 是上一代（热重载/拆除没还原）已
+                        // 经垫过的残留，不能把垫后值记成
+                        // 原值再垫一份越垫越厚；按已垫一
+                        // 份折回原值并记日志坐实。
+                        if (curPad >= wantPad) {
+                            origPad = Math.max(0,
+                                    curPad - wantPad);
+                            Glass.warn("中国联通:首页外层"
+                                    + "下内边距已垫残留 当前="
+                                    + curPad + "px 留白量="
+                                    + wantPad + "px 折回原值="
+                                    + origPad
+                                    + "px不叠加");
+                        }
                         saved = new int[] {
-                                outer.getPaddingBottom(),
+                                origPad,
                                 outer instanceof ViewGroup
                                         && ((ViewGroup) outer)
                                                 .getClipToPadding()
@@ -629,7 +718,12 @@ public final class UnicomBaseColor {
                                 outer.getPaddingTop(),
                                 outer.getPaddingRight(), want);
                     }
-                    if (outer instanceof ViewGroup) {
+                    // clipToPadding 只关这一层：内容照旧
+                    // 从 Dock 后滚过；顶/侧 clip 不动，
+                    // 不放开本该裁掉的其它边。差值才写。
+                    if (outer instanceof ViewGroup
+                            && ((ViewGroup) outer)
+                                    .getClipToPadding()) {
                         try { ((ViewGroup) outer)
                                 .setClipToPadding(false); }
                         catch (Throwable ignored) {}
@@ -640,7 +734,10 @@ public final class UnicomBaseColor {
                             .append('x').append(outer.getHeight())
                             .append("下内边距").append(saved[0])
                             .append("→").append(want)
-                            .append("px");
+                            .append("px clipToPadding原=")
+                            .append(saved[1] == 1)
+                            .append("→关 scrollY=")
+                            .append(outer.getScrollY());
                 }
             } else {
                 findScrolls(content, decor, dockTop,
@@ -722,6 +819,220 @@ public final class UnicomBaseColor {
         }
     }
 
+    /**
+     * 首页底部层普查（山口 2027-01-02 上滑底部多了
+     * 个东西、无截图无日志）：守卫每 30 帧只扫首页
+     * 根 SmartRefreshLayout 之外的子层（底部锚底层
+     * 都在那里，滚动内容从 Dock 后过不算），把显示
+     * 中且压进 Dock 带的层、加上已知底部 id 层不管
+     * 在哪，都记类名/id/窗口几何/alpha/背景/父链/
+     * translationY；外层滚动器 scrollY/下内边距/
+     * clipToPadding/子层底和原生栏几何一并记。签
+     * 名变了才记一行，静止不刷屏。下一轮日志能直
+     * 接判多出来的是哪一层，不靠猜层名。
+     */
+    private static void bottomCensus(View bar,
+            ViewGroup decor, State st) {
+        try {
+            View content = findTabContent(bar);
+            if (content == null) return;
+            View root = st.homeRoot == null ? null
+                    : st.homeRoot.get();
+            if (root == null || !root.isAttachedToWindow()
+                    || !isDescendant(root, content)) {
+                root = findByIdName(content,
+                        "unicom_home_root_view",
+                        new int[] {6000});
+                st.homeRoot = root == null ? null
+                        : new java.lang.ref
+                                .WeakReference<>(root);
+            }
+            if (root == null) {
+                if (!"noroot".equals(st.bottomCensusNote)) {
+                    st.bottomCensusNote = "noroot";
+                    Glass.warn("中国联通:首页底部层普查"
+                            + " 没认到#unicom_home_root_view");
+                }
+                return;
+            }
+            float density = bar.getResources()
+                    .getDisplayMetrics().density;
+            int navInset = navBottomInset(decor, st);
+            int[] dloc = new int[2];
+            decor.getLocationInWindow(dloc);
+            int screenBottom = dloc[1] + decor.getHeight();
+            int dockTop = screenBottom - navInset
+                    - (int) ((DockPrefs.HEIGHT_DP
+                    + DockPrefs.BOTTOM_GAP_DP) * density);
+            java.util.List<View> hits =
+                    new java.util.ArrayList<>();
+            if (root instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) root;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View child = g.getChildAt(i);
+                    if ("unicome_main_home_smartrefreshlayout"
+                            .equals(idName(child))) {
+                        continue;
+                    }
+                    collectBottomLayers(child, dockTop,
+                            screenBottom, density, hits,
+                            new int[] {2000});
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("dockTop=").append(dockTop)
+                    .append(" 屏底=").append(screenBottom)
+                    .append(" navInset=").append(navInset);
+            View outer = st.homeOuter == null ? null
+                    : st.homeOuter.get();
+            if (outer != null && outer.isAttachedToWindow()) {
+                sb.append(" 外层scrollY=")
+                        .append(outer.getScrollY())
+                        .append(" 下内边距=")
+                        .append(outer.getPaddingBottom())
+                        .append(" clipToPadding=")
+                        .append(outer instanceof ViewGroup
+                                && ((ViewGroup) outer)
+                                        .getClipToPadding())
+                        .append(" 子层底=[");
+                if (outer instanceof ViewGroup) {
+                    ViewGroup og = (ViewGroup) outer;
+                    for (int i = 0;
+                            i < og.getChildCount(); i++) {
+                        View c = og.getChildAt(i);
+                        int[] loc = new int[2];
+                        c.getLocationInWindow(loc);
+                        if (i > 0) sb.append(',');
+                        sb.append(simple(c)).append('#')
+                                .append(idName(c))
+                                .append("底")
+                                .append(loc[1]
+                                        + c.getHeight())
+                                .append("vis")
+                                .append(c.getVisibility());
+                    }
+                }
+                sb.append(']');
+            }
+            int[] bloc = new int[2];
+            bar.getLocationInWindow(bloc);
+            sb.append(" 原生栏=").append(bloc[0]).append(',')
+                    .append(bloc[1]).append('-')
+                    .append(bloc[0] + bar.getWidth())
+                    .append(',').append(bloc[1]
+                            + bar.getHeight())
+                    .append(" alpha=").append(bar.getAlpha())
+                    .append(" 背景=").append(bar
+                            .getBackground() == null
+                            ? "无" : simpleBg(bar));
+            sb.append(" 底部层=[");
+            for (int i = 0; i < hits.size(); i++) {
+                View v = hits.get(i);
+                int[] loc = new int[2];
+                v.getLocationInWindow(loc);
+                if (i > 0) sb.append(';');
+                sb.append(simple(v)).append('#')
+                        .append(idName(v)).append(' ')
+                        .append(loc[0]).append(',')
+                        .append(loc[1]).append('-')
+                        .append(loc[0] + v.getWidth())
+                        .append(',').append(loc[1]
+                                + v.getHeight())
+                        .append(" alpha=").append(v.getAlpha())
+                        .append(" 背景=").append(v
+                                .getBackground() == null
+                                ? "无" : simpleBg(v))
+                        .append(" ty=").append((int) v
+                                .getTranslationY())
+                        .append(" 父链=").append(parentChain(v));
+            }
+            sb.append(']');
+            String note = sb.toString();
+            // 签名只看层身份+粗几何，滚动中子层底逐帧
+            // 变不刷屏；底部层出现/消失/换位才记。
+            StringBuilder sig = new StringBuilder();
+            for (View v : hits) {
+                int[] loc = new int[2];
+                v.getLocationInWindow(loc);
+                sig.append(idName(v)).append('@')
+                        .append(loc[1] / 16).append(',')
+                        .append((loc[1] + v.getHeight()) / 16)
+                        .append(';');
+            }
+            if (!sig.toString().equals(st.bottomCensusNote)) {
+                st.bottomCensusNote = sig.toString();
+                Glass.log("中国联通:首页底部层普查 " + note);
+            }
+        } catch (Throwable t) {
+            Glass.warnOnce("unicom-bottom-census",
+                    "中国联通:首页底部层普查异常 " + t);
+        }
+    }
+
+    private static String simpleBg(View v) {
+        String n = v.getBackground().getClass().getName();
+        int i = n.lastIndexOf('.');
+        return i < 0 ? n : n.substring(i + 1);
+    }
+
+    private static String parentChain(View v) {
+        StringBuilder sb = new StringBuilder();
+        View cur = v;
+        for (int i = 0; i < 5 && cur != null; i++) {
+            if (i > 0) sb.append('<');
+            sb.append(simple(cur));
+            String id = idName(cur);
+            if (id != null) sb.append('#').append(id);
+            Object parent = cur.getParent();
+            cur = parent instanceof View
+                    ? (View) parent : null;
+        }
+        return sb.toString();
+    }
+
+    /** 已知底部 id 显示中就收；其它层显示中且压进
+     *  Dock 带、宽高够大才收，父层收了不重复收子层。 */
+    private static void collectBottomLayers(View v,
+            int dockTop, int screenBottom, float density,
+            java.util.List<View> out, int[] budget) {
+        if (v == null || budget[0]-- <= 0
+                || out.size() >= 12 || !v.isShown()) {
+            return;
+        }
+        String id = idName(v);
+        boolean known = "main_bottom_city_view".equals(id)
+                || "main_bottom_toast_layout".equals(id)
+                || "home_drag_view_back_to_top".equals(id)
+                || "home_scroll_top".equals(id)
+                || "home_drag_view_float_window".equals(id);
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int bottom = loc[1] + v.getHeight();
+        boolean inBand = bottom > dockTop
+                && loc[1] < screenBottom
+                && v.getWidth() >= 24 * density
+                && v.getHeight() >= 12 * density
+                && v.getAlpha() > 0.01f
+                // 无背景的整高/整宽容器（拖拽层/底部
+                // 容器）是包装层，收它会挡住子层真层；
+                // 只收真会画的层，包装层继续下钻。
+                && (v.getBackground() != null
+                        || v instanceof android.widget.TextView
+                        || v instanceof android.widget.ImageView
+                        || !(v instanceof ViewGroup));
+        if (known || inBand) {
+            out.add(v);
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectBottomLayers(g.getChildAt(i), dockTop,
+                        screenBottom, density, out, budget);
+            }
+        }
+    }
+
     /** 首页最外层连续滚动器：类名
      *  ConsecutiveScrollerLayout2 + id scrollerLayout +
      *  整宽高过七成屏，认不到返回 null 不猜。 */
@@ -752,15 +1063,18 @@ public final class UnicomBaseColor {
 
     /** 旧版写进首页内层 WebView/列表的下内边距按记账
      *  还原（外层留白接管后内层不许再垫，防双垫/截
-     *  滚动交接）；只动首页内容子树内的记账层。 */
-    private static void restoreHomeInnerPadding(View content,
-            View outer, State st) {
+     *  滚动交接）；只动外层滚动器子树内的记账层。
+     *  旧口径按 realtabcontent 判，服务/商城/我的
+     *  的滚动层也都在它下面，会被误还原销账、切过去
+     *  留白没了再靠守卫补，收窄到外层子树。 */
+    private static void restoreHomeInnerPadding(View outer,
+            State st) {
         java.util.Iterator<Map.Entry<View,int[]>> it =
                 st.scrollSaved.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<View,int[]> e = it.next();
             View v = e.getKey();
-            if (v == outer || !isDescendant(v, content)) {
+            if (v == outer || !isDescendant(v, outer)) {
                 continue;
             }
             try {
