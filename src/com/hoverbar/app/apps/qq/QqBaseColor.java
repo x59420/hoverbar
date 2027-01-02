@@ -48,7 +48,7 @@ import java.util.WeakHashMap;
 public final class QqBaseColor {
     private QqBaseColor() {}
     private static final class State { int generation; int cleared; String note=""; final java.util.Set<View> seen=Collections.newSetFromMap(new WeakHashMap<View,Boolean>()); final StringBuilder names=new StringBuilder(); View blur; float blurOrigAlpha=1f; float blurOrigElev; float blurOrigZ; boolean blurSaved; int blurCount;
-        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="底部色带未认"; String stripNear=""; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); final Map<View,Float> stripAlphaSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount;
+        ViewGroup decor; int selected; Choreographer.FrameCallback frameGuard; boolean guardRunning; long tick; int navCorrections; int stripCleared; String stripNote="底部色带未认"; String stripNear=""; int stripNearCount; final Map<View,float[]> nativeSaved=new WeakHashMap<>(); final Map<View,Float> stripAlphaSaved=new WeakHashMap<>(); boolean nativeHiddenLogged; int nativeHiddenCount;
         boolean covered; long coveredSinceTick; long lastApplyTick=-1000L; android.view.Window window; ViewGroup windowDecor; }
     private static final Map<View,State> STATES =
             Collections.synchronizedMap(new WeakHashMap<View,State>());
@@ -216,7 +216,15 @@ public final class QqBaseColor {
         Boolean hit=NAMED_BAND.get(c);
         if(hit!=null)return hit;
         String n=c.getName();
-        boolean r=n.contains("QQBlurViewWrapper")
+        // QQNativeBlurViewWrapper（2027-01-02 09:45 日志
+        // 联系人近失实证：贴底整宽 1280x238 alpha=1.0
+        // 无背景无前景自绘模糊底）名字里插了 Native，
+        // 旧判据只认 QQBlurViewWrapper 把它挡在门外，
+        // 联系人/动态导航栏底色、频道底色漏在这里。
+        // 只在几何门控的兄弟/底部色带路用本判据，
+        // 整树 blurAnywhere 口径不变，不误压顶栏模糊。
+        boolean r=n.contains("BlurViewWrapper")
+                || n.contains("NativeBlurView")
                 || n.contains("BottomBarBackground")
                 || n.contains("TabBarBackground")
                 || n.contains("NavBarBackground");
@@ -430,7 +438,7 @@ public final class QqBaseColor {
         if (dw <= 0 || dh <= 0) return;
         int bh = barH(bar);
         int[] budget = {6000};
-        st.stripNear = "";
+        st.stripNear = ""; st.stripNearCount = 0;
         int found = stripWalk(bar, decor, decor, dw, dh, bh, 0, budget, st);
         String tab = selected == 1 ? "频道" : selected == 2 ? "联系人" : "动态";
         st.stripNote = tab + "底部色带认到压透明=" + found + "层"
@@ -487,30 +495,42 @@ public final class QqBaseColor {
         // 容差放宽到一栏半，顶须在下四成屏。
         if (bottom < dh - bh * 1.5f || loc[1] < dh * 0.6f) return false;
         // 几何已接近：后面被挡的原因记近失，日志判真层。
-        String near = simple(v) + " @" + loc[0] + "," + loc[1]
+        String near = simple(v)
+                + (idName(v) != null ? "#" + idName(v) : "")
+                + " @" + loc[0] + "," + loc[1]
                 + " " + w + "x" + h
                 + " 背景=" + (v.getBackground() == null ? "无"
                         : v.getBackground().getClass().getSimpleName())
                 + " 前景=" + (v.getForeground() == null ? "无"
                         : v.getForeground().getClass().getSimpleName())
-                + " alpha=" + v.getAlpha();
+                + " alpha=" + v.getAlpha()
+                + " 父层=" + (v.getParent() instanceof View
+                        ? simple((View) v.getParent()) : "无");
         if (cls.contains("RecyclerView") || cls.contains("ListView")
                 || cls.contains("ScrollView") || cls.contains("WebView")
                 || cls.contains("ViewPager")) {
-            if (st.stripNear.isEmpty()) st.stripNear = near + " 内容层不碰";
+            addNear(st, near + " 内容层不碰");
             return false;
         }
         if (hasContent(v, 0)) {
-            if (st.stripNear.isEmpty()) st.stripNear = near + " 带文字/可点/图片不碰";
+            addNear(st, near + " 带文字/可点/图片不碰");
             return false;
         }
         if (drawablePaints(v.getBackground())
                 || drawablePaints(v.getForeground())) return true;
         if (namedBand(v)) return true;
-        if (st.stripNear.isEmpty()) {
-            st.stripNear = near + " 背景前景都不画且类名非自绘带";
-        }
+        addNear(st, near + " 背景前景都不画且类名非自绘带");
         return false;
+    }
+    // 近失收集至多三层：旧路只记第一层，频道第一层
+    // 是无背景普通 View、动态第一层是带文字行，真层
+    // （NativeBlur 模糊底）排在后面被第一层遮住，
+    // 日志判不出真层。收集三层带父层，下一轮能判。
+    private static void addNear(State st, String near) {
+        if (st.stripNearCount >= 3) return;
+        if (st.stripNearCount > 0) st.stripNear += " | ";
+        st.stripNear += near;
+        st.stripNearCount++;
     }
     // 原生图标文字影子（山口 2027-01-01 18:16 真机 0.2.222：
     // QQ/微信 Dock 有图标文字影子）：原生栏只压 alpha=0，栏和

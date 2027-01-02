@@ -183,6 +183,10 @@ public final class MomoBaseColor {
         // 或被重置立刻发现，不靠页根签名。
         final List<WeakReference<View>> pavedTargets =
                 new ArrayList<>();
+        // 全屏分页页（直播精选/推荐 MoliveRecyclerView）：
+        // 不铺底，守卫每帧廉价查残留当帧自愈。
+        final List<WeakReference<View>> fullscreenTargets =
+                new ArrayList<>();
         // 边距被宿主重置后重写的次数：满 2 次底还不动
         // 进定高，不在重写边距里打转。
         final Map<View, Integer> marginRewrites =
@@ -203,6 +207,11 @@ public final class MomoBaseColor {
         boolean marginMode;
         int prevAdjEff = Integer.MIN_VALUE;
         boolean marginJustWritten;
+        // 整组同抬量冻结：宿主内容轮换/入场动画期间不
+        // 重算抬量抵消动画，内容动画按原生走；同格组
+        // 原生底大变（换一条悬浮）才重算。
+        int frozenGroupDiff = Integer.MIN_VALUE;
+        int frozenGroupCell = -1;
     }
 
     private static final Map<View, State> STATES =
@@ -297,6 +306,7 @@ public final class MomoBaseColor {
         state.extendStage.clear();
         state.marginRewrites.clear();
         state.pavedTargets.clear();
+        state.fullscreenTargets.clear();
         for (Map.Entry<View, FloatRec> e
                 : state.floatSaved.entrySet()) {
             try {
@@ -443,6 +453,10 @@ public final class MomoBaseColor {
                 // （异步挂上/布局落定都在这窗）、之后每 30
                 // 帧、页签名变（子层挂上）当帧扫，绘制前
                 // 纠正低位不上屏。栏藏着二级页不扫不抬。
+                // 全屏分页页残留自愈：偶发下沉的残留
+                // （旧边距/内边距/定高/clip）绘制前当帧
+                // 还原，不等 apply 排到下一帧上屏。
+                healFullscreenTargets(state, decorNow);
                 boolean floatEarly = state.guardFrames
                         - state.selectFrame <= 240;
                 boolean floatDue = barNow.getVisibility()
@@ -733,6 +747,17 @@ public final class MomoBaseColor {
             View container = extendContainer(tabcontent, decor,
                     dloc, barH);
             String containerNote = "";
+            // 容器里装着全屏分页页（直播列表还没布局
+            // 完没认到滚动层）时不伸容器：伸页容器
+            // 同样把全屏页整体推下沉，偶发下沉的
+            // 另一条触发路。等列表认到走不铺底路。
+            if (container != null
+                    && containsFullscreenPaging(container, decor,
+                            0)) {
+                containerNote = " 伸页容器跳过=内含全屏分页页"
+                        + layerName(container);
+                container = null;
+            }
             if (container != null) {
                 int[] cloc = new int[2];
                 container.getLocationInWindow(cloc);
@@ -755,13 +780,43 @@ public final class MomoBaseColor {
             return false;
         }
         state.pavedTargets.clear();
-        for (View t : deepest) {
-            state.pavedTargets.add(new WeakReference<>(t));
-        }
         boolean allAtBottom = true;
         boolean extendFailed = false;
         StringBuilder names = new StringBuilder();
         for (View target : deepest) {
+            // 全屏分页页（直播精选/推荐）不铺底：原生
+            // 列表底已到屏底（日志 MoliveRecyclerView
+            // @2773），页内底锚名称/简介按原生位在
+            // 原生栏上方。铺底三件套对它全是误伤——
+            // 切格/子页切换时机偶发量到 gap>2 就负
+            // 边距伸壳、定高升级，列表变高而页高
+            // 固定时当前页被居中下沉，顶部露上一页、
+            // 底部显示不全、名称简介沉到 Dock 后；
+            // gap<=2 时又写 312 内边距+关 clipToPadding
+            // +开祖先 clip，同样推页。是不是偶发取决
+            // 于复查帧量到布局落定前还是后，所以不是
+            // 所有直播页都下沉。改法：全屏分页页只
+            // 还原残留记账、位置高度一律原生，底色靠
+            // 包装层/分隔线/导航栏已压透明，列表本身
+            // 已填到屏底没有露出条。
+            if (isFullscreenPaging(target, decor)) {
+                rememberFullscreen(state, target);
+                String healed = healFullscreen(state, target,
+                        tabcontent, decor, "铺底复查");
+                int[] floc = new int[2];
+                target.getLocationInWindow(floc);
+                int fbottom = floc[1] + target.getHeight();
+                if (names.length() > 0) names.append(';');
+                names.append(layerName(target)).append('@')
+                        .append(fbottom)
+                        .append(" 全屏分页不铺底原生位")
+                        .append(healed);
+                if (decorBottom - fbottom > 2) {
+                    allAtBottom = false;
+                }
+                continue;
+            }
+            state.pavedTargets.add(new WeakReference<>(target));
             int[] loc = new int[2];
             target.getLocationInWindow(loc);
             int bottom = loc[1] + target.getHeight();
@@ -947,6 +1002,146 @@ public final class MomoBaseColor {
                 state.floatNote = "悬浮=没认到 目标底=" + targetBottom;
                 return;
             }
+            // 整条外框抬（内容不重置）：同组悬浮的共同父层
+            // 若本身就是悬浮条外框（高不超 160dp、宽盖住
+            // 成员、底贴成员底），只平移父层一层，框和
+            // 内容层内部布局/滚动/排布一律不碰，原生格式
+            // 原样。父层太高（页容器）不抬父层，退整组
+            // 同量平移。成员旧记账先还原销账防双抬。
+            for (int i = 0; i < floats.size(); i++) {
+                View a = floats.get(i);
+                List<View> group = new ArrayList<>();
+                group.add(a);
+                for (int j = i + 1; j < floats.size(); j++) {
+                    View b = floats.get(j);
+                    if (sameFloatGroup(a, b, decor)) group.add(b);
+                }
+                if (group.size() < 2) continue;
+                View parent = a.getParent() instanceof View
+                        ? (View) a.getParent() : null;
+                if (parent == null || parent == wrapper
+                        || parent == host || parent == decor
+                        || parent.getHeight() > 160f * density
+                        || parent.getHeight() <= 0) continue;
+                int maxW = 0;
+                int maxBottom = Integer.MIN_VALUE;
+                int[] ploc = new int[2];
+                parent.getLocationInWindow(ploc);
+                for (View m : group) {
+                    maxW = Math.max(maxW, m.getWidth());
+                    int[] ml = new int[2];
+                    m.getLocationInWindow(ml);
+                    maxBottom = Math.max(maxBottom,
+                            ml[1] + m.getHeight());
+                }
+                if (parent.getWidth() < maxW
+                        || Math.abs(ploc[1] + parent.getHeight()
+                                - maxBottom)
+                                > Math.round(110f * density)) {
+                    continue;
+                }
+                for (View m : group) {
+                    FloatRec old = state.floatSaved.remove(m);
+                    if (old != null) restoreFloat(m, old);
+                    floats.remove(m);
+                }
+                floats.add(i, parent);
+                Glass.log("陌陌:右下悬浮整条外框抬 格="
+                        + state.selectedCell + " 外框="
+                        + layerName(parent) + " "
+                        + parent.getWidth() + "x"
+                        + parent.getHeight()
+                        + " 成员=" + group.size()
+                        + " 内容层不碰");
+                break;
+            }
+            // 整组同抬（2027-01-02 山口直播截图：悬浮内容
+            // 不在框里面、框位置也不对）：直播粉条的框
+            // （svga_guide_bg）和内容（msg_scroll_view）是
+            // 同一父层下两层，旧路各自按自己可见底算抬量，
+            // 内容轮换/展开动画中可见底一直变、抬量跟着变
+            // （日志 -143→-123→-105→…→-34），框固定 -62，
+            // 内容就脱框错位。按原生整体：同父层、纵向
+            // 重叠、横向相邻/重叠的悬浮认成一组，组抬量
+            // 只按各层自身布局底（不用轮换中的主导子层
+            // 可见底）的最大值算一次，组内每层同抬量，
+            // 框和内容相对位置保持原生不变。
+            Map<View, Integer> groupDiff = new WeakHashMap<>();
+            for (View v : floats) ensureFloatRec(state, v);
+            for (int i = 0; i < floats.size(); i++) {
+                View a = floats.get(i);
+                if (groupDiff.containsKey(a)) continue;
+                List<View> group = new ArrayList<>();
+                group.add(a);
+                for (int j = i + 1; j < floats.size(); j++) {
+                    View b = floats.get(j);
+                    if (!groupDiff.containsKey(b)
+                            && sameFloatGroup(a, b, decor)) {
+                        group.add(b);
+                    }
+                }
+                if (group.size() < 2) continue;
+                // 内容按原生（2027-01-02 山口补：内容也
+                // 没有按原生）：整组只平移不写下边距——
+                // 边距写进内容滚动层会改它布局尺寸、每轮
+                // setLayoutParams 触发重排，打断宿主内容
+                // 轮换/展开动画，内容排布就不是原生样。
+                // 平移整组同量，内容尺寸/排布/动画全原生，
+                // 只整体位置抬到 Dock 上方。
+                for (View m : group) {
+                    FloatRec r = ensureFloatRec(state, m);
+                    if (r.marginMode) {
+                        if (m.getLayoutParams()
+                                instanceof ViewGroup
+                                        .MarginLayoutParams) {
+                            ViewGroup.MarginLayoutParams mlp =
+                                    (ViewGroup.MarginLayoutParams)
+                                            m.getLayoutParams();
+                            if (mlp.bottomMargin
+                                    != r.origMargin) {
+                                mlp.bottomMargin = r.origMargin;
+                                m.setLayoutParams(mlp);
+                            }
+                            r.lastMargin = r.origMargin;
+                        }
+                        r.marginMode = false;
+                        r.marginJustWritten = false;
+                        r.origTy = m.getTranslationY();
+                        r.lastTy = r.origTy;
+                    }
+                }
+                int groupNative = Integer.MIN_VALUE;
+                for (View m : group) {
+                    groupNative = Math.max(groupNative,
+                            nativeOwnBottom(state, m));
+                }
+                int diff = groupNative - targetBottom;
+                FloatRec first = ensureFloatRec(state, group.get(0));
+                if (first.frozenGroupDiff != Integer.MIN_VALUE
+                        && first.frozenGroupCell
+                                == state.selectedCell
+                        && Math.abs(diff - first.frozenGroupDiff)
+                                <= Math.round(40f * density)) {
+                    diff = first.frozenGroupDiff;
+                } else {
+                    for (View m : group) {
+                        FloatRec r = ensureFloatRec(state, m);
+                        r.frozenGroupDiff = diff;
+                        r.frozenGroupCell = state.selectedCell;
+                    }
+                }
+                for (View m : group) groupDiff.put(m, diff);
+                StringBuilder gn = new StringBuilder();
+                for (View m : group) {
+                    if (gn.length() > 0) gn.append('+');
+                    gn.append(layerName(m));
+                }
+                Glass.log("陌陌:右下悬浮整组同抬 格="
+                        + state.selectedCell + " 组=" + gn
+                        + " 组原生底=" + groupNative
+                        + " 目标底=" + targetBottom
+                        + " 同抬量=" + Math.max(0, diff));
+            }
             StringBuilder note = new StringBuilder("悬浮=");
             for (View v : floats) {
                 ViewGroup.MarginLayoutParams mlp =
@@ -966,7 +1161,12 @@ public final class MomoBaseColor {
                     // 内容轮换动画走 translationY，抢同一个
                     // 值会叠抬（小宇宙太高）和打断轮换
                     // （直播内容不实时）。
-                    rec.marginMode = mlp != null;
+                    // 内容不重置（2027-01-02 山口：内容像被
+                    // 重置/格式化）：悬浮一律只平移，永不写
+                    // 下边距/布局参数——写边距触发内容层重排，
+                    // 滚动位置和原生排布被重置。宿主平移动画
+                    // 由平移分支跟随原值，不抢。
+                    rec.marginMode = false;
                     state.floatSaved.put(v, rec);
                 }
                 if (mlp != null && mlp.bottomMargin != rec.lastMargin) {
@@ -1014,6 +1214,13 @@ public final class MomoBaseColor {
                                 - Math.round(v.getTranslationY()
                                         - rec.origTy);
                 int diff = nativeBottom - targetBottom;
+                Integer gd = groupDiff.get(v);
+                if (gd != null) {
+                    // 整组同抬：用组抬量，不用本层轮换中
+                    // 的可见底重算，框和内容不脱节。
+                    diff = gd;
+                    nativeBottom = targetBottom + diff;
+                }
                 if (note.length() > 3) note.append(';');
                 note.append(layerName(v)).append(' ')
                         .append(v.getWidth()).append('x')
@@ -1047,6 +1254,13 @@ public final class MomoBaseColor {
                     rec.lastMargin = wantMargin;
                     rec.prevAdjEff = adjEff;
                 } else {
+                    // 宿主自己改了 translationY（入场/轮换
+                    // 动画）：原值跟随宿主量，抬量叠在宿主
+                    // 动画上，不抢不冻，内容动画按原生走。
+                    float curTy = v.getTranslationY();
+                    if (Math.abs(curTy - rec.lastTy) > 1f) {
+                        rec.origTy += curTy - rec.lastTy;
+                    }
                     float want = diff <= 2 ? rec.origTy
                             : rec.origTy - diff;
                     if (Math.abs(v.getTranslationY() - want) > 1f) {
@@ -1072,6 +1286,66 @@ public final class MomoBaseColor {
             Glass.warnOnce("momo-float-ex",
                     "陌陌:右下悬浮抬高异常 " + t + "，本轮不抬");
         }
+    }
+
+    /** 悬浮记账（整组同抬预建，口径同 raiseFloats 主循环）。 */
+    private static FloatRec ensureFloatRec(State state, View v) {
+        FloatRec rec = state.floatSaved.get(v);
+        if (rec != null) return rec;
+        ViewGroup.MarginLayoutParams mlp =
+                v.getLayoutParams()
+                        instanceof ViewGroup.MarginLayoutParams
+                        ? (ViewGroup.MarginLayoutParams)
+                                v.getLayoutParams() : null;
+        rec = new FloatRec();
+        rec.origMargin = mlp == null ? 0 : mlp.bottomMargin;
+        rec.lastMargin = rec.origMargin;
+        rec.origTy = v.getTranslationY();
+        rec.lastTy = rec.origTy;
+        rec.marginMode = false; // 只平移不写布局，内容不重置
+        state.floatSaved.put(v, rec);
+        return rec;
+    }
+
+    /**
+     * 悬浮自身布局底（原生口径）：只看本层底边，不看
+     * 轮换/滚动中的主导子层可见底；扣我们已写的抬量、
+     * 宿主动画量，组抬量因此不随内容轮换漂移。
+     */
+    private static int nativeOwnBottom(State state, View v) {
+        FloatRec rec = ensureFloatRec(state, v);
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int own = loc[1] + v.getHeight();
+        if (rec.marginMode) {
+            return own - Math.round(v.getTranslationY())
+                    + (rec.lastMargin - rec.origMargin);
+        }
+        return own - Math.round(v.getTranslationY() - rec.origTy);
+    }
+
+    /**
+     * 同组悬浮：同父层、纵向重叠过半小层高、横向重叠
+     * 或相邻（间隙不超屏宽四分之一）。直播粉条框与内容
+     * 同父层叠放；无关的两个悬浮不硬凑一组。
+     */
+    private static boolean sameFloatGroup(View a, View b,
+                                          ViewGroup decor) {
+        if (a.getParent() == null
+                || a.getParent() != b.getParent()) return false;
+        int[] la = new int[2];
+        int[] lb = new int[2];
+        a.getLocationInWindow(la);
+        b.getLocationInWindow(lb);
+        int vOverlap = Math.min(la[1] + a.getHeight(),
+                lb[1] + b.getHeight())
+                - Math.max(la[1], lb[1]);
+        if (vOverlap < Math.min(a.getHeight(), b.getHeight())
+                * 0.4f) return false;
+        int hGap = Math.max(la[0], lb[0])
+                - Math.min(la[0] + a.getWidth(),
+                        lb[0] + b.getWidth());
+        return hGap <= decor.getWidth() * 0.25f;
     }
 
     /** 悬浮销账还原：下边距和 translationY 都回原值。 */
@@ -1298,6 +1572,191 @@ public final class MomoBaseColor {
      * 恢复上次写的值；没写过的补到至少 minPad（栏高或
      * 更多 Dock 让开量）保末项原生位，原值记账拆除还原。
      */
+    /**
+     * 全屏分页页判据：直播 Molive 列表按类名/id 精确认
+     * （切格时机子页还没布局、页高量不到时也认得出，
+     * 偶发下沉就发生在量不到的那几帧）；其它全屏竖向
+     * 分页按结构认（整宽够高、子页本身整页高），普通
+     * 列表卡片行高不到整页不误伤。
+     */
+    private static boolean isFullscreenPaging(View v,
+                                              ViewGroup decor) {
+        String cn = v.getClass().getName();
+        String id = idName(v);
+        if (cn.contains("Molive")
+                || (id != null && id.contains("molive"))) {
+            return true;
+        }
+        if (v.getWidth() < decor.getWidth() * 0.85f
+                || v.getHeight() < decor.getHeight() * 0.6f
+                || !(v instanceof ViewGroup)) {
+            return false;
+        }
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount() && i < 8; i++) {
+            View c = g.getChildAt(i);
+            if (c != null && c.getVisibility() == View.VISIBLE
+                    && c.getHeight() >= v.getHeight() * 0.85f
+                    && c.getWidth() >= v.getWidth() * 0.85f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsFullscreenPaging(View v,
+            ViewGroup decor, int depth) {
+        if (v == null || depth > 8
+                || v.getVisibility() != View.VISIBLE) return false;
+        if (depth > 0 && isFullscreenPaging(v, decor)) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (containsFullscreenPaging(g.getChildAt(i),
+                        decor, depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void rememberFullscreen(State state, View t) {
+        for (WeakReference<View> ref : state.fullscreenTargets) {
+            if (ref.get() == t) return;
+        }
+        state.fullscreenTargets.add(new WeakReference<>(t));
+    }
+
+    /** 守卫每帧廉价查全屏分页残留，绘制前当帧自愈。 */
+    private static void healFullscreenTargets(State state,
+                                              ViewGroup decor) {
+        if (state.fullscreenTargets.isEmpty()) return;
+        View tc = state.tabcontentRef == null ? null
+                : state.tabcontentRef.get();
+        java.util.Iterator<WeakReference<View>> it =
+                state.fullscreenTargets.iterator();
+        while (it.hasNext()) {
+            View t = it.next().get();
+            if (t == null) {
+                it.remove();
+                continue;
+            }
+            if (!t.isAttachedToWindow() || !t.isShown()) continue;
+            healFullscreen(state, t, tc, decor, "守卫当帧");
+        }
+    }
+
+    /**
+     * 还原全屏分页页上铺底写过的残留：列表/下拉壳的
+     * 下边距、下内边距、定高、祖先 clip（只到 tabcontent
+     * 以下，共享祖先不动）。有记账按原值还原；没记账
+     * （热重载换代/旧版残留）只认确定性是我们写的值：
+     * 下内边距达到 Dock 让开量量级（原生日志 pad=16）、
+     * clipToPadding 被关（原生默认开）。负边距不碰，
+     * 原生列表靠它伸到屏底。返回日志后缀，没残留为空。
+     */
+    private static String healFullscreen(State state, View target,
+            View tabcontent, ViewGroup decor, String why) {
+        StringBuilder note = new StringBuilder();
+        View shell = null;
+        Object parent = target.getParent();
+        if (parent instanceof View) {
+            String pn = parent.getClass().getName();
+            if (pn.contains("PullRefresh")
+                    || pn.contains("SwipeRefresh")) {
+                shell = (View) parent;
+            }
+        }
+        View[] layers = shell == null
+                ? new View[]{target} : new View[]{target, shell};
+        int dockClear = Math.round(76f * target.getResources()
+                .getDisplayMetrics().density) + navInset(decor);
+        for (View layer : layers) {
+            int[] rec = state.saved.get(layer);
+            if (rec != null) {
+                if (layer.getLayoutParams()
+                        instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp =
+                            (ViewGroup.MarginLayoutParams)
+                                    layer.getLayoutParams();
+                    if (mlp.bottomMargin != rec[0]) {
+                        note.append(" 还原下边距")
+                                .append(mlp.bottomMargin)
+                                .append("->").append(rec[0]);
+                        mlp.bottomMargin = rec[0];
+                        layer.setLayoutParams(mlp);
+                    }
+                }
+                if (layer == target
+                        && layer.getPaddingBottom() != rec[2]) {
+                    note.append(" 还原下内边距")
+                            .append(layer.getPaddingBottom())
+                            .append("->").append(rec[2]);
+                    layer.setPadding(layer.getPaddingLeft(),
+                            layer.getPaddingTop(),
+                            layer.getPaddingRight(), rec[2]);
+                }
+                state.saved.remove(layer);
+            } else if (layer == target
+                    && layer.getPaddingBottom() >= dockClear - 2
+                    && dockClear > 0) {
+                note.append(" 无记账残留内边距")
+                        .append(layer.getPaddingBottom())
+                        .append("->0(推测旧版铺底写)");
+                layer.setPadding(layer.getPaddingLeft(),
+                        layer.getPaddingTop(),
+                        layer.getPaddingRight(), 0);
+            }
+            Integer origH = state.heightSaved.get(layer);
+            if (origH != null) {
+                ViewGroup.LayoutParams lp =
+                        layer.getLayoutParams();
+                if (lp != null && lp.height != origH) {
+                    note.append(" 还原定高").append(lp.height)
+                            .append("->").append(origH);
+                    lp.height = origH;
+                    layer.setLayoutParams(lp);
+                }
+                state.heightSaved.remove(layer);
+            }
+            state.extendStage.remove(layer);
+            state.marginRewrites.remove(layer);
+        }
+        if (target instanceof ViewGroup
+                && !((ViewGroup) target).getClipToPadding()) {
+            ((ViewGroup) target).setClipToPadding(true);
+            note.append(" 还原clipToPadding开");
+        }
+        Object p = target.getParent();
+        for (int i = 0; i < 12 && p instanceof ViewGroup; i++) {
+            ViewGroup g = (ViewGroup) p;
+            if (g == tabcontent || g == decor) break;
+            int[] clip = state.clipSaved.get(g);
+            if (clip != null) {
+                if (g.getClipChildren() != (clip[0] == 1)) {
+                    g.setClipChildren(clip[0] == 1);
+                    note.append(" 还原祖先clip=")
+                            .append(layerName(g));
+                }
+                if (g.getClipToPadding() != (clip[1] == 1)) {
+                    g.setClipToPadding(clip[1] == 1);
+                }
+                state.clipSaved.remove(g);
+            }
+            p = g.getParent();
+        }
+        if (note.length() > 0) {
+            int[] loc = new int[2];
+            target.getLocationInWindow(loc);
+            Glass.log("陌陌:全屏分页页下沉自愈 触发=" + why
+                    + " 层=" + layerName(target)
+                    + " 顶=" + loc[1] + " 底="
+                    + (loc[1] + target.getHeight())
+                    + note);
+            return " 自愈" + note;
+        }
+        return "";
+    }
+
     private static void ensurePadding(State state, View v,
                                       int minPad) {
         if (!(v.getLayoutParams()

@@ -37,16 +37,23 @@ import java.util.Map;
  * 两态图逐一对上，density=480）：每格一套四图，未选中
  * 深色白线框 webp / 未选中浅色矢量线框 / 选中深色白
  * 实心 webp / 选中浅色黑实心 webp，126x96 左右。资源名
- * 被 AndResGuard 混淆成 "_"，只能按 id 取，id 随宿主
- * 版本会漂，所以取图前必须验真：把可见层当前图和四格
- * 本地四图逐像素比对，对上哪一格哪一态才认本地套在用，
- * 返回同主题的选中图；对不上（活动动态图/宿主更新 id
- * 漂移/动态图还没加载完）如实返回 null 并记警告，绝不
- * 拿另一主题同态图或错格图冒充实心占缓存。可见层已经
- * 是实心（墨迹>=28%，官方选中 33-41%、未选中 13-18%）
- * 但本地四图对不上时，可见层本身就是原生选中图，直接
- * 取它。日志每格记实心来源/可见层/隐藏层/墨迹框/比对
- * 差异，下一轮能判学没学到、卡在哪。
+ * 被 AndResGuard 混淆成 "_"，只能按 id 取。
+ *
+ * <p>2027-01-02 山口真机 0.2.225「拖动高亮图没有，
+ * 图标大小不一，错乱，都按原生来」+10:14 日志：旧路
+ * 取本地图前先拿可见层动态图和本地四图比对验真，可见
+ * 层是活动动态图时购买/探索/我三格墨迹形状差异
+ * 72-77% 过不了 45% 阈值，实心学不到、拖过去不变样；
+ * 得物格过了阈值用本地图，其余格线框用可见动态图、
+ * 实心退通用 156 方裁图，三种来源三种画布混在一条
+ * Dock 里就是大小不一和错乱。活动动态图的选中态在
+ * 选中前宿主根本没装载，无从捕获。改按原生标准整套：
+ * 格身份认图层 id、主题认可见层浅/深后缀，两态恒取
+ * 官方包本地原生两态图（同画布 252x192、同主题），
+ * 拖动高亮每格都有原生实心图，四格同源同尺寸不串格。
+ * 代价明说：活动期动态图字形不进 Dock，显示官方原生
+ * 标准字形。本地图取不到（宿主更新 id 漂移）才退可见
+ * 层当前图（墨迹态对上才取），取不到记警告不冒充。
  */
 public final class DewuIcons {
     private DewuIcons() {}
@@ -91,44 +98,12 @@ public final class DewuIcons {
 
     private static final int MATCH_W = 126;
     private static final int MATCH_H = 96;
-    // 比对差异率上限：同图不同栅格/压缩的噪声远低于此，
-    // 错格/错态两图差异在两成以上。
-    private static final float MATCH_MAX_DIFF = 0.08f;
-    // 墨迹形状差异上限（对称差/墨迹并集）：同字形换栅格/
-    // 平移 2px/缩放 95% 离线模拟 0.39-0.43，同格另一态
-    // 0.55-0.72、错格线框 0.66-0.80。浅色可见层是
-    // RootDrawable 动态图，栅格和本地矢量/位图差一截，
-    // 全画布差异超 8% 时靠形状认态，不靠颜色硬卡。
-    private static final float MATCH_MAX_MASK_DIFF = 0.45f;
-    // 实心墨迹下限：官方选中 33-41%、未选中 13-18%。
+    // 实心墨迹下限：官方选中 33-41%、未选中 13-18%，
+    // 只用于本地图取不到时判可见层当前图是不是所要态。
     private static final float SOLID_MIN_INK = 0.28f;
 
-    private static final class Entry {
-        Bitmap fill;
-        int drawableId;
-        // 快路认层：缓存命中只查这一层还显不显、图换没换，
-        // 不再每轮刷新收集格内图层+拼诊断串+查资源名
-        // （getResourceEntryName 每图层一次），滑动/切格时
-        // refresh 被角标显隐反复触发，这串白活就是卡的一截。
-        java.lang.ref.WeakReference<ImageView> visible;
-    }
-
-    // 每槽多条记忆（按 drawable 身份）：切格时新旧选中两格
-    // 可见图互换，单槽缓存每次切格必 miss、16 图比对重跑
-    // （约 20 万次 getPixel 压在切页第一帧），就是切 tab 卡
-    // 的大头。每槽留最近 4 条，交替命中，验真只跑第一次。
-    private static final Map<Integer, java.util.List<Entry>> CACHE =
-            new HashMap<>();
     private static final Map<Integer, String> FAIL_SIG = new HashMap<>();
-    private static final Map<Integer, Integer> FAIL_DRAWABLE =
-            new HashMap<>();
     private static final Map<Integer, Long> FAIL_AT = new HashMap<>();
-    // 线框/实心两槽共享同一可见图的比对结果，不比两遍。
-    private static java.lang.ref.WeakReference<Drawable> lastMatchDr;
-    private static Match lastMatch;
-    /** 本地四图比对栅格缓存（126x96），按资源 id。 */
-    private static final Map<Integer, Bitmap> LOCAL_MATCH =
-            new HashMap<>();
 
     public static Bitmap selectedIcon(int index, View cell) {
         return stateIcon(index, cell, true);
@@ -143,24 +118,6 @@ public final class DewuIcons {
         int slot = index * 2 + (wantSelected ? 1 : 0);
         String stateName = wantSelected ? "实心" : "线框";
         if (cell == null) return null;
-        // 快路：上次认到的可见层还在显、图还是同一张，
-        // 直接回缓存图。主题翻转时旧层被藏、选中换图时
-        // drawable 身份变，都会落回下面全量认层，不 stale。
-        synchronized (CACHE) {
-            java.util.List<Entry> list = CACHE.get(slot);
-            if (list != null) {
-                for (Entry e : list) {
-                    if (e.fill == null || e.visible == null) continue;
-                    ImageView v = e.visible.get();
-                    if (v != null && v.getVisibility() == View.VISIBLE
-                            && v.getAlpha() > 0.05f
-                            && System.identityHashCode(v.getDrawable())
-                                    == e.drawableId) {
-                        return e.fill;
-                    }
-                }
-            }
-        }
         List<ImageView> images = new ArrayList<>();
         collect(cell, images, 0);
         ImageView visible = null;
@@ -195,161 +152,88 @@ public final class DewuIcons {
             return fail(slot, "没认到可见的 dynamic 图标层",
                     layers.toString(), null, null);
         }
-        boolean dark = idName(visible) != null
-                && idName(visible).endsWith("_dynamic_dark");
-        int drawableId = System.identityHashCode(visible.getDrawable());
-        // 快路在栅格前：可见层 drawable 没换直接回缓存/失败
-        // 冷却，两态每轮刷新不重复栅格+16 图比对拖慢认栏。
-        synchronized (CACHE) {
-            java.util.List<Entry> list = CACHE.get(slot);
-            if (list != null) {
-                for (Entry e : list) {
-                    if (e.fill != null && e.drawableId == drawableId) {
-                        e.visible =
-                                new java.lang.ref.WeakReference<>(visible);
-                        return e.fill;
-                    }
-                }
-            }
-        }
-        synchronized (FAIL_SIG) {
-            Integer failed = FAIL_DRAWABLE.get(slot);
-            Long at = FAIL_AT.get(slot);
-            if (failed != null && failed.intValue() == drawableId
-                    && at != null
-                    && SystemClock.uptimeMillis() - at.longValue()
-                            < 3000L) {
-                return null;
-            }
-        }
-        Bitmap visibleBmp = layerBitmap(visible);
-        if (visibleBmp == null || !hasInk(visibleBmp)) {
+        // 格身份认图层 id 不认格序：宿主调序/异步装载把图
+        // 写进错格时，图层 id 是这格真身份，缓存按槽存但
+        // 每轮按图层 id 重认套，不串格。
+        TabSet tab = tabForLayer(idName(visible));
+        if (tab == null) {
             return fail(slot,
                     "可见层=" + layerName(visible)
-                            + " 当前图为空（动态图未加载完）",
+                            + " 图层 id 认不出是哪一格套",
                     layers.toString(), visible, hidden);
         }
-        float visibleInk = inkRatio(visibleBmp);
-        TabSet expected = tabForLayer(idName(visible));
-        Match match;
-        synchronized (CACHE) {
-            match = lastMatchDr != null
-                    && lastMatchDr.get() == visible.getDrawable()
-                    && (expected == null || lastMatch == null
-                            || lastMatch.tab == expected)
-                    ? lastMatch : null;
+        if (index >= 0 && index < TAB_SETS.length
+                && TAB_SETS[index] != tab) {
+            Glass.warnOnce("dewu-tab-mismatch-" + index + "-"
+                            + tab.name,
+                    "得物:格" + index + "图层 id 认出是「"
+                            + tab.name + "」套，与格序对不上，"
+                            + "按图层 id 取图不串格 可见层="
+                            + layerName(visible));
         }
-        if (match == null) {
-            match = matchLocal(cell, visibleBmp, expected);
-            synchronized (CACHE) {
-                lastMatchDr = new java.lang.ref.WeakReference<>(
-                        visible.getDrawable());
-                lastMatch = match;
-            }
-        }
-        if (match != null && (match.diff <= MATCH_MAX_DIFF
-                || match.maskDiff <= MATCH_MAX_MASK_DIFF)) {
-            int selId = wantSelected
-                    ? (dark ? match.tab.selDark : match.tab.selLight)
-                    : (dark ? match.tab.unselDark
-                            : match.tab.unselLight);
-            // 两态同 252x192 原生画布直接喂，不再按墨迹框
-            // 逐态归一：0.2.222 归一后每态独立缩放居中，
-            // 原生相对大小/中心被抹掉，切格拖动字形跳。
-            Bitmap fill = localFill(cell, selId);
-            if (fill == null || !hasInk(fill)) {
-                return fail(slot,
-                        "可见层=" + layerName(visible) + " 对上本地"
-                                + match.tab.name + match.state
-                                + "（差异=" + pct(match.diff)
-                                + "）但" + stateName + "图资源 id=0x"
-                                + Integer.toHexString(selId)
-                                + " 取不到（宿主更新 id 漂移）",
-                        layers.toString(), visible, hidden);
-            }
-            synchronized (CACHE) {
-                Entry e = new Entry();
-                e.fill = fill;
-                e.drawableId = drawableId;
-                e.visible = new java.lang.ref.WeakReference<>(visible);
-                java.util.List<Entry> list = CACHE.get(slot);
-                if (list == null) {
-                    list = new ArrayList<>();
-                    CACHE.put(slot, list);
-                }
-                list.add(0, e);
-                while (list.size() > 4) list.remove(list.size() - 1);
-            }
-            Glass.logOnce("dewu-state-" + slot + "-" + selId,
+        boolean dark = idName(visible) != null
+                && idName(visible).endsWith("_dynamic_dark");
+        int resId = wantSelected
+                ? (dark ? tab.selDark : tab.selLight)
+                : (dark ? tab.unselDark : tab.unselLight);
+        Bitmap fill = localFill(cell, resId);
+        if (fill != null && hasInk(fill)) {
+            Glass.logOnce("dewu-state-" + slot + "-" + resId,
                     "得物:" + stateName + "直取 格" + index
-                            + " 来源=官方包本地" + stateName + "图（"
-                            + match.tab.name
+                            + " 来源=官方包本地原生" + stateName
+                            + "图（" + tab.name
                             + (dark ? stateName + "深色"
                                     : stateName + "浅色")
-                            + " id=0x" + Integer.toHexString(selId)
+                            + " id=0x" + Integer.toHexString(resId)
                             + "） 可见层=" + layerName(visible)
-                            + " 当前态对上本地" + match.state
-                            + " 差异=" + pct(match.diff)
-                            + " 墨迹形状差异=" + pct(match.maskDiff)
-                            + " 可见墨迹框=" + inkBox(visibleBmp)
-                            + " 墨迹=" + pct(visibleInk)
-                            + " " + stateName + "墨迹框=" + inkBox(fill)
+                            + " " + stateName + "墨迹框="
+                            + inkBox(fill)
                             + " 取图=" + fill.getWidth() + "x"
                             + fill.getHeight()
                             + " 格内图层=[" + layers + "]");
             return fill;
         }
-        if (wantSelected ? visibleInk >= SOLID_MIN_INK
-                : visibleInk < SOLID_MIN_INK) {
-            // 本地四图对不上但可见层已是所要状态：活动动态图，
-            // 可见层本身就是原生该态图，直接取它。
-            Bitmap fill = scaleTo(visibleBmp,
-                    MATCH_W * 2, MATCH_H * 2);
-            if (fill != null && hasInk(fill)) {
-                synchronized (CACHE) {
-                    Entry e = new Entry();
-                    e.fill = fill;
-                    e.drawableId = drawableId;
-                    e.visible = new java.lang.ref.WeakReference<>(visible);
-                    java.util.List<Entry> list = CACHE.get(slot);
-                    if (list == null) {
-                        list = new ArrayList<>();
-                        CACHE.put(slot, list);
-                    }
-                    list.add(0, e);
-                    while (list.size() > 4) list.remove(list.size() - 1);
+        // 本地图取不到（宿主更新 id 漂移）：退可见层当前图，
+        // 墨迹态对上所要态才取，不拿错态冒充。
+        Bitmap visibleBmp = layerBitmap(visible);
+        if (visibleBmp != null && hasInk(visibleBmp)) {
+            float visibleInk = inkRatio(visibleBmp);
+            if (wantSelected ? visibleInk >= SOLID_MIN_INK
+                    : visibleInk < SOLID_MIN_INK) {
+                Bitmap scaled = scaleTo(visibleBmp,
+                        MATCH_W * 2, MATCH_H * 2);
+                if (scaled != null && hasInk(scaled)) {
+                    Glass.logOnce("dewu-state-visible-" + slot + "-"
+                                    + System.identityHashCode(
+                                            visible.getDrawable()),
+                            "得物:" + stateName + "直取 格" + index
+                                    + " 来源=可见层" + stateName
+                                    + "直取（本地原生图 id=0x"
+                                    + Integer.toHexString(resId)
+                                    + " 取不到，宿主更新 id 漂移）"
+                                    + " 可见层=" + layerName(visible)
+                                    + " 可见墨迹框="
+                                    + inkBox(visibleBmp)
+                                    + " 墨迹=" + pct(visibleInk)
+                                    + " 格内图层=[" + layers + "]");
+                    return scaled;
                 }
-                Glass.logOnce("dewu-state-visible-" + slot + "-"
-                                + System.identityHashCode(
-                                        visible.getDrawable()),
-                        "得物:" + stateName + "直取 格" + index
-                                + " 来源=可见层" + stateName
-                                + "直取（本地四图没对上，"
-                                + "活动动态图） 可见层="
-                                + layerName(visible)
-                                + " 可见墨迹框=" + inkBox(visibleBmp)
-                                + " 墨迹=" + pct(visibleInk)
-                                + " 本地最佳比对=" + matchDiag(match)
-                                + " 格内图层=[" + layers + "]");
-                return fill;
             }
+            return fail(slot,
+                    "本地原生" + stateName + "图 id=0x"
+                            + Integer.toHexString(resId)
+                            + " 取不到，可见层=" + layerName(visible)
+                            + " 当前图不是所要" + stateName
+                            + "（墨迹=" + pct(visibleInk)
+                            + "），学不到不冒充",
+                    layers.toString(), visible, hidden);
         }
         return fail(slot,
-                "可见层=" + layerName(visible)
-                        + " 不是所要" + stateName + "（墨迹="
-                        + pct(visibleInk)
-                        + "）且本地四图没对上（最佳比对="
-                        + matchDiag(match)
-                        + "），活动动态未选中图或宿主更新 id 漂移，"
-                        + stateName + "学不到不冒充",
+                "本地原生" + stateName + "图 id=0x"
+                        + Integer.toHexString(resId)
+                        + " 取不到，可见层=" + layerName(visible)
+                        + " 当前图为空（动态图未加载完）",
                 layers.toString(), visible, hidden);
-    }
-
-    private static final class Match {
-        TabSet tab;
-        String state;
-        float diff = 1f;
-        float maskDiff = 1f;
     }
 
     /** 图层 id 认本格套：trend=得物 mall=购买 service=探索
@@ -361,53 +245,6 @@ public final class DewuIcons {
         if (id.contains("tab_service")) return TAB_SETS[2];
         if (id.contains("tab_user")) return TAB_SETS[3];
         return null;
-    }
-
-    /** 可见层当前图和本格本地四图比对（认不出本格才四套
-     *  全试）。先挑过阈值的（全画布差异或墨迹形状差异），
-     *  过阈值里取全画布差异最小的定主题；都不过取形状
-     *  差异最小的只作诊断，不冒充。 */
-    private static Match matchLocal(View cell, Bitmap visibleBmp,
-                                    TabSet expected) {
-        Bitmap probe = scaleTo(visibleBmp, MATCH_W, MATCH_H);
-        if (probe == null) return null;
-        Match best = null;
-        for (TabSet tab : TAB_SETS) {
-            if (expected != null && tab != expected) continue;
-            int[] ids = {tab.unselDark, tab.unselLight,
-                    tab.selDark, tab.selLight};
-            String[] states = {"未选中深色", "未选中浅色",
-                    "选中深色", "选中浅色"};
-            for (int i = 0; i < ids.length; i++) {
-                Bitmap local = localMatchBitmap(cell, ids[i]);
-                if (local == null) continue;
-                Match cand = new Match();
-                cand.tab = tab;
-                cand.state = states[i];
-                cand.diff = diffRatio(probe, local);
-                cand.maskDiff = maskDiffRatio(probe, local);
-                if (best == null || better(cand, best)) best = cand;
-            }
-        }
-        if (probe != visibleBmp) probe.recycle();
-        return best;
-    }
-
-    private static boolean better(Match cand, Match best) {
-        boolean candOk = cand.diff <= MATCH_MAX_DIFF
-                || cand.maskDiff <= MATCH_MAX_MASK_DIFF;
-        boolean bestOk = best.diff <= MATCH_MAX_DIFF
-                || best.maskDiff <= MATCH_MAX_MASK_DIFF;
-        if (candOk != bestOk) return candOk;
-        return candOk ? cand.diff < best.diff
-                : cand.maskDiff < best.maskDiff;
-    }
-
-    private static String matchDiag(Match match) {
-        return match == null ? "无（本地图全取不到）"
-                : match.tab.name + match.state
-                        + " 差异=" + pct(match.diff)
-                        + " 墨迹形状差异=" + pct(match.maskDiff);
     }
 
     private static Bitmap fail(int index, String why,
@@ -432,10 +269,6 @@ public final class DewuIcons {
             }
             FAIL_SIG.put(index, sig);
             FAIL_AT.put(index, now);
-            if (visible != null) {
-                FAIL_DRAWABLE.put(index, System.identityHashCode(
-                        visible.getDrawable()));
-            }
         }
         Glass.warnOnce("dewu-fill-none-" + sig.hashCode(),
                 "得物:两态直取 槽" + index + " 没学到：" + why
@@ -591,25 +424,6 @@ public final class DewuIcons {
         }
     }
 
-    private static Bitmap localMatchBitmap(View cell, int resId) {
-        synchronized (LOCAL_MATCH) {
-            Bitmap cached = LOCAL_MATCH.get(resId);
-            if (cached != null) return cached;
-        }
-        Bitmap bmp = null;
-        try {
-            Drawable dr = cell.getResources().getDrawable(resId,
-                    cell.getContext().getTheme());
-            if (dr != null) bmp = raster(dr, MATCH_W, MATCH_H);
-        } catch (Throwable ignored) {}
-        if (bmp != null) {
-            synchronized (LOCAL_MATCH) {
-                LOCAL_MATCH.put(resId, bmp);
-            }
-        }
-        return bmp;
-    }
-
     private static Bitmap raster(Drawable dr, int w, int h) {
         if (dr == null || w <= 0 || h <= 0) return null;
         try {
@@ -651,56 +465,6 @@ public final class DewuIcons {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    /** 两图差异率：隔点采样，任一通道差 >32 算差异像素。 */
-    private static float diffRatio(Bitmap a, Bitmap b) {
-        if (a == null || b == null) return 1f;
-        int w = Math.min(a.getWidth(), b.getWidth());
-        int h = Math.min(a.getHeight(), b.getHeight());
-        int total = 0;
-        int diff = 0;
-        int fullTotal = ((w + 1) / 2) * ((h + 1) / 2);
-        int budget = (int) (fullTotal * MATCH_MAX_DIFF);
-        for (int y = 0; y < h; y += 2) {
-            for (int x = 0; x < w; x += 2) {
-                total++;
-                int pa = a.getPixel(x, y);
-                int pb = b.getPixel(x, y);
-                if (Math.abs((pa >>> 24) - (pb >>> 24)) > 32
-                        || Math.abs(((pa >> 16) & 0xff)
-                                - ((pb >> 16) & 0xff)) > 32
-                        || Math.abs(((pa >> 8) & 0xff)
-                                - ((pb >> 8) & 0xff)) > 32
-                        || Math.abs((pa & 0xff) - (pb & 0xff)) > 32) {
-                    if (++diff > budget) {
-                        // 早退只证明超阈值，返回已测差异占
-                        // 全画布的下限，不写假的 100%。
-                        return diff / (float) Math.max(1, fullTotal);
-                    }
-                }
-            }
-        }
-        return total == 0 ? 1f : diff / (float) total;
-    }
-
-    /** 墨迹形状差异：alpha 墨迹对称差/并集，隔点采样。
-     *  颜色/主题不参与，只认字形。 */
-    private static float maskDiffRatio(Bitmap a, Bitmap b) {
-        if (a == null || b == null) return 1f;
-        int w = Math.min(a.getWidth(), b.getWidth());
-        int h = Math.min(a.getHeight(), b.getHeight());
-        int sym = 0;
-        int union = 0;
-        for (int y = 0; y < h; y += 2) {
-            for (int x = 0; x < w; x += 2) {
-                boolean ia = (a.getPixel(x, y) >>> 24) > 40;
-                boolean ib = (b.getPixel(x, y) >>> 24) > 40;
-                if (ia || ib) union++;
-                if (ia != ib) sym++;
-            }
-        }
-        return union == 0 ? 1f : sym / (float) union;
     }
 
     private static boolean hasInk(Bitmap bmp) {

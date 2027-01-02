@@ -70,8 +70,20 @@ public final class DewuSpec implements UnifiedDock.Spec {
             java.util.List<View> cells, int selected) {
         return DewuIcons.labelColors(cells, selected);
     }
-    // 原生图标层 137x104px 约 42x32dp，24dp 框太小照原生调大。
-    @Override public float iconDisplayDp() { return 30f; }
+    // 图标框按原生量测（2027-01-02 山口「都按原生来」）：
+    // 官方布局图标层 42x32dp，官方两态图画布 126x96
+    // @xxhdpi 正好 42x32dp，墨迹高 62-70px 约 21-23dp。
+    // 显示框是方框等比 Fit，框宽=42dp 时位图正好画成
+    // 42x32dp、字形与原生同大；旧 30dp 框位图只画
+    // 30x22.9dp，字形高只剩约 15.5dp，比原生小一圈，
+    // 通用裁图满框时又大一圈，就是大小不一。图标 42+
+    // 间隔 3+文字行 14=59dp，64dp 栏内放得下。
+    @Override public float iconDisplayDp() { return 42f; }
+    // 两态只认本家官方原生图，不退通用裁图：通用 156
+    // 方裁图墨迹满框，和本家 252x192 原生画布混进两态
+    // 缓存就是大小不一、拖动高亮错乱（10:14 日志格0
+    // 实心=选中捕获 156x156、格1-3 实心未学到）。
+    @Override public boolean noGenericIcon() { return true; }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         DewuBaseColor.onSelectedChanged(bar, decor, selected);

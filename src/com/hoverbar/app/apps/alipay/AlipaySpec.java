@@ -42,12 +42,15 @@ import java.util.WeakHashMap;
  * 通用学到的首页实心是普通图，所以对不上；箭头状态变化
  * 只改 alpha/文字，实心缓存被「本家实心图」保护不重问，
  * 回顶后还显示回顶部。</li>
- * <li>视频格选中分两种（LifeTabWidgetItemView）：
- * widgetGroup.isTabSelectedIconCustom()=true 才藏
- * tab_icon+标签、显 selected_iv 宽发布图；false 时选中是
- * tab_icon 高亮图 tab_selected_life。旧版无条件直取
- * selected_iv，custom 关时拖动高亮就是发布图（认错层），
- * 宽图喂 24dp 方框等比缩小又比其它格矮一截。</li>
+ * <li>视频格 tab_icon selector 高亮态取出来是宽幅蓝色
+ * 加号发布图（真机日志 170x138 满墨迹，其它四格高亮态
+ * 都是 170x170 墨迹内缩），静止选中画面却是蓝色视频
+ * 字形（官方包 assets/tab_selected_effect_life.png 末帧
+ * 同款；life_blue 末帧才是加号发布图）。旧路把 selector
+ * 高亮态/selected_iv 发布图当视频实心喂拖动高亮，拖过去
+ * 露的就是加号（山口 2027-01-02 截图）。视频实心绝不
+ * 用发布图：宽幅满墨迹图判发布形拒绝，改用选中落定捕获
+ * 或官方 life 动画末帧真图，都没有才暂显本家线框。</li>
  * <li>选中动画是 TabIconGifView 播 assets/tab_selected_
  * effect_*.png APNG（150x150、首页 180x180，字形墨迹约
  * 64px 只占画布 43%/36%，总长 0.47~1.17 秒）。旧版动画帧
@@ -57,7 +60,7 @@ import java.util.WeakHashMap;
  * </ul>
  * 改法只支付宝分类：五格两态直取 tab_icon selector 两态；
  * 首页实心直取 selected_fl 合成图（含回顶部/推荐当前层）；
- * 视频实心按 custom 开关选发布图或高亮图；首页/视频实心
+ * 视频实心拒绝发布图取真视频字形；首页/视频实心
  * 与全部动画帧按其它格落定墨迹高归一（同方画布、墨迹高
  * 同占比、墨迹居中），动画帧用首帧字形定固定缩放、后续帧
  * 同变换保原生动效；跟随帧数加大到盖住最长 APNG。日志逐格
@@ -214,22 +217,13 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 source = "首页合成取不到退tab_icon高亮态";
             }
         } else if (index == 2) {
-            Boolean custom = lifeCustomMeasured(cell);
-            if (Boolean.TRUE.equals(custom)) {
-                out = lifePublishFill(cell);
-                source = "视频custom开-selected_iv发布图";
-                if (out == null) {
-                    Pair pair = pairFor(index, cell);
-                    out = pair == null ? null : pair.fill;
-                    source = "视频custom开但发布图取不到退tab_icon高亮态";
-                }
-            } else {
-                Pair pair = pairFor(index, cell);
-                out = pair == null ? null : pair.fill;
-                source = Boolean.FALSE.equals(custom)
-                        ? "视频custom关-tab_icon高亮态(tab_selected_life)"
-                        : "视频custom量不到-tab_icon高亮态(不猜发布图)";
-            }
+            // 视频实心绝不用加号发布图（山口 2027-01-02：
+            // 静止选中是蓝色视频字形，拖动高亮露加号不对）。
+            // tab_icon selector 高亮态实测就是宽幅加号图，
+            // custom 量到什么都不拿它/selected_iv 当实心。
+            String[] src = new String[1];
+            out = videoFill(cell, src);
+            source = src[0];
         } else {
             Pair pair = pairFor(index, cell);
             out = pair == null ? null : pair.fill;
@@ -472,53 +466,275 @@ public final class AlipaySpec implements UnifiedDock.Spec {
 
     // ---------------------------------------------------------- 视频实心
 
-    private static Drawable publishSrc;
-    private static Bitmap publishCache;
-    private static float publishTarget = -1f;
+    // 视频选中落定捕获（选中当刻 tab_icon 真字形）与官方
+    // life 动画末帧缓存：拖动高亮与静止选中同图。
+    private static Bitmap videoSettledFill;
+    private static Bitmap lifeApngRaw;
+    private static Bitmap lifeApngFill;
+    private static float lifeApngTarget = -1f;
+    private static boolean lifeApngTried;
 
-    private static Bitmap lifePublishFill(View cell) {
-        ImageView iv = findImageById(cell, "selected_iv", 0);
-        if (iv == null || iv.getDrawable() == null) {
-            Glass.warnOnce("alipay-life-fill-miss",
-                    "支付宝:视频custom开但 selected_iv="
-                            + (iv == null ? "格内无此层"
-                                    : viewDp(iv) + " vis=" + iv.getVisibility()
-                                            + " drawable=无")
-                            + "，实心退 tab_icon 高亮态");
-            return null;
+    /** 宽幅满墨迹=加号发布图形态（170x138 满框），真字形是方图墨迹内缩。 */
+    private static boolean isPublishShape(Bitmap bmp, Rect ink) {
+        if (bmp == null || ink == null) return false;
+        return bmp.getWidth() > bmp.getHeight() * 1.12f
+                && ink.width() >= bmp.getWidth() * 0.92f
+                && ink.height() >= bmp.getHeight() * 0.92f;
+    }
+
+    /**
+     * 视频实心真字形，优先级：tab_icon 高亮态本身是字形
+     * （选中后宿主换图）> 选中落定捕获 > 官方 life 动画
+     * 末帧 > 本家线框暂显。加号发布图任何一路都不进。
+     */
+    private static Bitmap videoFill(View cell, String[] srcOut) {
+        Pair pair = pairFor(2, cell);
+        if (pair != null && pair.fill != null
+                && !isPublishShape(pair.fill, pair.fillInk)) {
+            srcOut[0] = "视频tab_icon高亮态真字形";
+            return pair.fill;
         }
+        if (pair != null && pair.fill != null) {
+            Glass.warnOnce("alipay-video-publish-reject",
+                    "支付宝:视频tab_icon高亮态取图=" + size(pair.fill)
+                            + " 墨迹框=" + inkText(pair.fillInk)
+                            + " 是宽幅加号发布图，拒绝当实心"
+                            + "（拖动高亮不许露加号）");
+        }
+        if (videoSettledFill != null && !videoSettledFill.isRecycled()) {
+            srcOut[0] = "视频选中落定捕获真字形";
+            return videoSettledFill;
+        }
+        Bitmap apng = lifeApngFinalFill(cell);
+        if (apng != null) {
+            srcOut[0] = "视频官方life动画末帧真字形";
+            return apng;
+        }
+        if (pair != null && pair.line != null) {
+            Glass.warnOnce("alipay-video-fill-line-fallback",
+                    "支付宝:视频真字形还没学到，实心暂显本家线框"
+                            + "（不显加号、不显小图，选中一次后换真字形）");
+            srcOut[0] = "视频真字形未学到暂显本家线框";
+            return pair.line;
+        }
+        srcOut[0] = "视频真字形取不到";
+        return null;
+    }
+
+    /**
+     * 官方包 assets/tab_selected_effect_life.png（APNG）末帧
+     * 合成图归一：末帧就是静止选中蓝色视频字形。只合成
+     * 一次缓存，取不到记警告退线框暂显，不猜发布图。
+     */
+    private static Bitmap lifeApngFinalFill(View cell) {
         float target = targetFrac(cell);
-        if (publishSrc == iv.getDrawable() && publishCache != null
-                && !publishCache.isRecycled()
-                && Math.abs(publishTarget - target) < 0.001f) {
-            return publishCache;
+        if (lifeApngFill != null && !lifeApngFill.isRecycled()
+                && Math.abs(lifeApngTarget - target) < 0.001f) {
+            return lifeApngFill;
         }
-        Bitmap shot = raster(iv.getDrawable(), iv, null);
-        Rect ink = inkBox(shot);
-        if (shot == null || ink == null) {
-            Glass.warnOnce("alipay-life-publish-blank",
-                    "支付宝:视频发布图取图=" + size(shot)
-                            + " 无墨迹，实心退 tab_icon 高亮态");
+        if (!lifeApngTried) {
+            lifeApngTried = true;
+            lifeApngRaw = compositeApngLastFrame(cell,
+                    "tab_selected_effect_life.png");
+            if (lifeApngRaw == null) {
+                Glass.warnOnce("alipay-life-apng-miss",
+                        "支付宝:官方life动画末帧取不到"
+                                + "（assets/tab_selected_effect_life.png"
+                                + " 读不到或合成失败），视频实心退线框暂显");
+            } else {
+                Glass.log("支付宝:视频官方life动画末帧合成="
+                        + size(lifeApngRaw) + " 墨迹框="
+                        + inkText(inkBox(lifeApngRaw))
+                        + "（静止选中同款真字形，拖动高亮用它）");
+            }
+        }
+        if (lifeApngRaw == null) return null;
+        Rect ink = inkBox(lifeApngRaw);
+        if (ink == null) return null;
+        boolean[] capped = new boolean[1];
+        lifeApngFill = normalize(lifeApngRaw, ink, target, cell, capped);
+        lifeApngTarget = target;
+        return lifeApngFill;
+    }
+
+    /**
+     * APNG 逐帧合成到末帧：每帧拼回独立 PNG 解码，按
+     * fcTL 的位置/blend/dispose 合成。只支付宝视频格用，
+     * 帧数有界（官方 18 帧），失败返回 null 不抛。
+     */
+    private static Bitmap compositeApngLastFrame(View cell, String asset) {
+        try {
+            java.io.InputStream in = cell.getResources().getAssets()
+                    .open(asset);
+            java.io.ByteArrayOutputStream all =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) all.write(buf, 0, n);
+            in.close();
+            byte[] data = all.toByteArray();
+            if (data.length < 8) return null;
+            int canvasW = 0;
+            int canvasH = 0;
+            byte[] ihdrTail = null;
+            java.util.List<byte[]> aux = new java.util.ArrayList<byte[]>();
+            Bitmap canvas = null;
+            Canvas cv = null;
+            Bitmap prevSnapshot = null;
+            int[] pending = null;
+            java.io.ByteArrayOutputStream frameData = null;
+            // 上一已合成帧的 dispose/区域：下一帧画之前才执行。
+            int lastDispose = 0;
+            int[] lastRect = null;
+            int pos = 8;
+            while (pos + 8 <= data.length) {
+                int len = readIntBE(data, pos);
+                if (len < 0 || pos + 12 + len > data.length) break;
+                String type = new String(data, pos + 4, 4, "US-ASCII");
+                int body = pos + 8;
+                if ("IHDR".equals(type)) {
+                    canvasW = readIntBE(data, body);
+                    canvasH = readIntBE(data, body + 4);
+                    ihdrTail = new byte[5];
+                    System.arraycopy(data, body + 8, ihdrTail, 0, 5);
+                    canvas = Bitmap.createBitmap(canvasW, canvasH,
+                            Bitmap.Config.ARGB_8888);
+                    cv = new Canvas(canvas);
+                } else if ("PLTE".equals(type) || "tRNS".equals(type)) {
+                    byte[] chunk = new byte[12 + len];
+                    System.arraycopy(data, pos, chunk, 0, chunk.length);
+                    aux.add(chunk);
+                } else if ("fcTL".equals(type)) {
+                    if (pending != null && frameData != null
+                            && frameData.size() > 0) {
+                        Bitmap done = compositeApngFrame(canvas, cv,
+                                pending, frameData.toByteArray(),
+                                ihdrTail, aux, lastDispose, lastRect,
+                                prevSnapshot);
+                        if (done == null) return null;
+                        prevSnapshot = done;
+                        lastDispose = pending[4];
+                        lastRect = new int[]{pending[2], pending[3],
+                                pending[0], pending[1]};
+                    }
+                    pending = new int[]{
+                            readIntBE(data, body + 4),
+                            readIntBE(data, body + 8),
+                            readIntBE(data, body + 12),
+                            readIntBE(data, body + 16),
+                            data[body + 24] & 0xff,
+                            data[body + 25] & 0xff};
+                    frameData = new java.io.ByteArrayOutputStream();
+                } else if ("IDAT".equals(type)) {
+                    if (pending != null && frameData != null) {
+                        frameData.write(data, body, len);
+                    }
+                } else if ("fdAT".equals(type)) {
+                    if (frameData != null && len > 4) {
+                        frameData.write(data, body + 4, len - 4);
+                    }
+                } else if ("IEND".equals(type)) {
+                    break;
+                }
+                pos += 12 + len;
+            }
+            if (pending != null && frameData != null
+                    && frameData.size() > 0 && canvas != null) {
+                Bitmap done = compositeApngFrame(canvas, cv, pending,
+                        frameData.toByteArray(), ihdrTail, aux,
+                        lastDispose, lastRect, prevSnapshot);
+                if (done == null) return null;
+            }
+            return canvas;
+        } catch (Throwable t) {
+            Glass.warnOnce("alipay-life-apng-err",
+                    "支付宝:官方life动画末帧合成失败 " + t);
             return null;
         }
-        boolean[] capped = new boolean[1];
-        Bitmap out = normalize(shot, ink, target, cell, capped);
-        publishSrc = iv.getDrawable();
-        publishCache = out;
-        publishTarget = target;
-        Glass.log("支付宝:视频实心来源=custom开 selected_iv发布图 层="
-                + viewDp(iv) + " vis=" + iv.getVisibility()
-                + " drawable=" + iv.getDrawable().getClass().getSimpleName()
-                + " 本征=" + iv.getDrawable().getIntrinsicWidth() + "x"
-                + iv.getDrawable().getIntrinsicHeight()
-                + " 取图=" + size(shot) + " 墨迹框=" + inkText(ink)
-                + " 原墨迹高占比=" + fracText(inkFrac(shot, ink))
-                + " 归一目标占比=" + fracText(target)
-                + " 显示墨迹高约" + dpText(24f * inkFrac(out, inkBox(out)))
-                + (capped[0]
-                        ? "（发布图太宽顶格，墨迹高没顶满目标；要原生宽高需共用层每格图标宽开关）"
-                        : ""));
-        return out;
+    }
+
+    /**
+     * 合成一帧到画布，返回 dispose=previous 时要恢复的
+     * 画布快照（其余返回入参快照原样带回）。
+     */
+    private static Bitmap compositeApngFrame(Bitmap canvas, Canvas cv,
+            int[] fctl, byte[] idat, byte[] ihdrTail,
+            java.util.List<byte[]> aux, int prevDispose, int[] prevRect,
+            Bitmap prevSnapshot) {
+        try {
+            if (prevDispose == 1 && prevRect != null) {
+                Paint clear = new Paint();
+                clear.setXfermode(new android.graphics.PorterDuffXfermode(
+                        android.graphics.PorterDuff.Mode.CLEAR));
+                cv.drawRect(prevRect[0], prevRect[1],
+                        prevRect[0] + prevRect[2],
+                        prevRect[1] + prevRect[3], clear);
+            } else if (prevDispose == 2 && prevSnapshot != null) {
+                Paint src = new Paint();
+                src.setXfermode(new android.graphics.PorterDuffXfermode(
+                        android.graphics.PorterDuff.Mode.SRC));
+                cv.drawBitmap(prevSnapshot, 0f, 0f, src);
+            }
+            Bitmap snapshot = fctl[4] == 2
+                    ? canvas.copy(Bitmap.Config.ARGB_8888, false) : null;
+            byte[] png = buildFramePng(fctl[0], fctl[1], ihdrTail, aux,
+                    idat);
+            Bitmap frame = android.graphics.BitmapFactory.decodeByteArray(
+                    png, 0, png.length);
+            if (frame == null) return null;
+            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            if (fctl[5] == 0) {
+                paint.setXfermode(new android.graphics.PorterDuffXfermode(
+                        android.graphics.PorterDuff.Mode.SRC));
+            }
+            cv.drawBitmap(frame, fctl[2], fctl[3], paint);
+            return snapshot != null ? snapshot : prevSnapshot;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] buildFramePng(int w, int h, byte[] ihdrTail,
+            java.util.List<byte[]> aux, byte[] idat) throws Exception {
+        java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream();
+        out.write(new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47,
+                0x0d, 0x0a, 0x1a, 0x0a});
+        java.io.ByteArrayOutputStream ihdr =
+                new java.io.ByteArrayOutputStream();
+        writeIntBE(ihdr, w);
+        writeIntBE(ihdr, h);
+        ihdr.write(ihdrTail);
+        writeChunk(out, "IHDR", ihdr.toByteArray());
+        for (byte[] chunk : aux) out.write(chunk);
+        writeChunk(out, "IDAT", idat);
+        writeChunk(out, "IEND", new byte[0]);
+        return out.toByteArray();
+    }
+
+    private static void writeChunk(java.io.ByteArrayOutputStream out,
+            String type, byte[] body) throws Exception {
+        writeIntBE(out, body.length);
+        byte[] typeBytes = type.getBytes("US-ASCII");
+        out.write(typeBytes);
+        out.write(body);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(typeBytes);
+        crc.update(body);
+        writeIntBE(out, (int) crc.getValue());
+    }
+
+    private static int readIntBE(byte[] data, int pos) {
+        return ((data[pos] & 0xff) << 24) | ((data[pos + 1] & 0xff) << 16)
+                | ((data[pos + 2] & 0xff) << 8) | (data[pos + 3] & 0xff);
+    }
+
+    private static void writeIntBE(java.io.ByteArrayOutputStream out,
+            int value) {
+        out.write((value >>> 24) & 0xff);
+        out.write((value >>> 16) & 0xff);
+        out.write((value >>> 8) & 0xff);
+        out.write(value & 0xff);
     }
 
     /**
@@ -608,6 +824,9 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     private static String lastHomeSig;
     private static Boolean lastCustom;
     private static final boolean[] RECHECK_PENDING = new boolean[8];
+    private static final long[] RECHECK_LAST_AT = new long[8];
+    private static long lastWatchAt;
+    private static int lastWatchIndex = -1;
 
     /**
      * 首页回顶部/推荐、视频 custom 开关翻转当刻记日志，并延后
@@ -617,6 +836,15 @@ public final class AlipaySpec implements UnifiedDock.Spec {
      * 已有文字变化钩子，只支付宝格内标签层，文字不变。
      */
     private static void watchDynamicState(int index, View cell) {
+        // 线框/实心两路每轮刷新各调一次，签名要走格内树+
+        // 反射读字段；120ms 内同格不重复量，状态翻转最多
+        // 晚 120ms 记，不影响落定补刷（350ms 后才抓图）。
+        long nowMs = System.currentTimeMillis();
+        if (index == lastWatchIndex && nowMs - lastWatchAt < 120L) {
+            return;
+        }
+        lastWatchIndex = index;
+        lastWatchAt = nowMs;
         if (index == 0) {
             String sig = homeStateSig(cell);
             if (lastHomeSig == null) {
@@ -653,9 +881,16 @@ public final class AlipaySpec implements UnifiedDock.Spec {
             return;
         }
         RECHECK_PENDING[index] = true;
+        // 首页图标在箭头阈值附近来回翻（日志 09:50:19 一秒
+        // 内翻三次），每次补刷都整轮刷新+合成抓图，滚动中
+        // 就是一顿。补刷最小间隔 1200ms，翻回去的中间态
+        // 不抓，落定态照抓。
+        long delay = Math.max(350L, 1200L
+                - (System.currentTimeMillis() - RECHECK_LAST_AT[index]));
         cell.postDelayed(new Runnable() {
             @Override public void run() {
                 RECHECK_PENDING[index] = false;
+                RECHECK_LAST_AT[index] = System.currentTimeMillis();
                 try {
                     if (!cell.isAttachedToWindow()) return;
                     TextView tv = findLabelView(cell, 0);
@@ -668,7 +903,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                 } catch (Throwable ignored) {
                 }
             }
-        }, 350L);
+        }, delay);
     }
 
     private static int homeIconState(View cell) {
@@ -705,6 +940,90 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         // 消息格逐帧适配框记账：最小缩放比/适配帧数，结束日志坐实。
         float minFitRatio = 1f;
         int fitFrames;
+        // 动画流畅（山口 2027-01-02 动画没有原生流畅）：
+        // 原生 APNG 一帧停约 41ms，120Hz 下同帧被跟随读
+        // 约 5 次。旧路每 vsync 全树找 Gif 层+整层新分配
+        // 栅格+新分配画布缩放+整表像素比对，和宿主动画
+        // 抢主线程。改缓存 Gif 层、复用原始/输出双缓冲，
+        // 同帧像素哈希没变返回同一图对象（共用层身份快路
+        // 不推不重组），变了才缩放推新帧。
+        Bitmap rawBmp;
+        Canvas rawCanvas;
+        int[] rawPixels;
+        Bitmap[] outBufs = new Bitmap[2];
+        int outFlip;
+        Bitmap lastOut;
+        long lastHash;
+        boolean hashValid;
+        int skippedSame;
+        long costNsTotal;
+        long costNsMax;
+        int costFrames;
+    }
+
+    private static final Map<View, View> GIF_CACHE =
+            Collections.synchronizedMap(new WeakHashMap<View, View>());
+    private static final Paint FRAME_PAINT =
+            new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    private static View cachedGif(View cell) {
+        View gif = GIF_CACHE.get(cell);
+        if (gif != null && gif.isAttachedToWindow()
+                && gif.getVisibility() == View.VISIBLE
+                && gif.getAlpha() > 0.05f
+                && gif.getWidth() > 0 && gif.getHeight() > 0) {
+            return gif;
+        }
+        gif = findVisibleGif(cell, 0);
+        if (gif != null) GIF_CACHE.put(cell, gif);
+        return gif;
+    }
+
+    private static Bitmap drawGifReuse(AnimState st, View gif) {
+        int w = gif.getWidth();
+        int h = gif.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        try {
+            if (st.rawBmp == null || st.rawBmp.isRecycled()
+                    || st.rawBmp.getWidth() != w
+                    || st.rawBmp.getHeight() != h) {
+                st.rawBmp = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                st.rawCanvas = new Canvas(st.rawBmp);
+                st.rawPixels = new int[w * h];
+                st.hashValid = false;
+            }
+            st.rawBmp.eraseColor(0);
+            float oldAlpha = gif.getAlpha();
+            gif.setAlpha(1f);
+            gif.draw(st.rawCanvas);
+            gif.setAlpha(oldAlpha);
+            return st.rawBmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static long frameHash(AnimState st, Bitmap frame) {
+        int w = frame.getWidth();
+        int h = frame.getHeight();
+        if (st.rawPixels == null || st.rawPixels.length < w * h) {
+            st.rawPixels = new int[w * h];
+        }
+        frame.getPixels(st.rawPixels, 0, w, 0, 0, w, h);
+        long hash = 1469598103934665603L;
+        for (int i = 0; i < w * h; i++) {
+            hash ^= st.rawPixels[i] & 0xffffffffL;
+            hash *= 1099511628211L;
+        }
+        return hash;
+    }
+
+    private static void recordAnimCost(AnimState st, long t0) {
+        long cost = System.nanoTime() - t0;
+        st.costNsTotal += cost;
+        st.costNsMax = Math.max(st.costNsMax, cost);
+        st.costFrames++;
     }
 
     private static final AnimState[] ANIM = new AnimState[8];
@@ -719,19 +1038,47 @@ public final class AlipaySpec implements UnifiedDock.Spec {
      */
     @Override public Bitmap animIcon(int index, View cell) {
         if (cell == null || index < 0 || index >= ANIM.length) return null;
-        View gif = findVisibleGif(cell, 0);
+        long t0 = System.nanoTime();
+        View gif = cachedGif(cell);
         if (gif != null && gif.getWidth() > 0 && gif.getHeight() > 0) {
-            Bitmap frame = drawView(gif);
+            AnimState st = ANIM[index];
+            if (st == null) {
+                st = new AnimState();
+                ANIM[index] = st;
+            }
+            Bitmap frame = drawGifReuse(st, gif);
             if (frame != null && hasInk(frame)) {
-                float target = targetFrac(cell);
-                AnimState st = ANIM[index];
-                if (st == null || !GIF_VISIBLE[index]
+                // 同帧没变：返回同一图对象，共用层身份快路
+                // 不推不重组，不重复缩放（APNG 一帧停约
+                // 41ms，120Hz 跟随读约 5 次，只推第一次）。
+                long hash = frameHash(st, frame);
+                if (GIF_VISIBLE[index] && st.hashValid
+                        && hash == st.lastHash && st.lastOut != null
+                        && !st.lastOut.isRecycled()) {
+                    st.frames++;
+                    st.skippedSame++;
+                    recordAnimCost(st, t0);
+                    return st.lastOut;
+                }
+                st.lastHash = hash;
+                st.hashValid = true;
+                float target = st.target > 0f && GIF_VISIBLE[index]
+                        ? st.target : targetFrac(cell);
+                if (!GIF_VISIBLE[index]
                         || st.w != frame.getWidth()
                         || st.h != frame.getHeight()
                         || Math.abs(st.target - target) > 0.001f) {
                     Rect ink = inkBox(frame);
                     if (ink != null) {
-                        st = new AnimState();
+                        // 复用同一 AnimState 保住双缓冲/哈希，
+                        // 只重置锚点记账。
+                        st.frames = 0;
+                        st.skippedSame = 0;
+                        st.costNsTotal = 0;
+                        st.costNsMax = 0;
+                        st.costFrames = 0;
+                        st.minFitRatio = 1f;
+                        st.fitFrames = 0;
                         st.w = frame.getWidth();
                         st.h = frame.getHeight();
                         st.target = target;
@@ -805,7 +1152,7 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                                         : ""));
                     }
                 }
-                if (st != null) {
+                if (st != null && st.k > 0f) {
                     st.frames++;
                     GIF_VISIBLE[index] = true;
                     float k = st.k;
@@ -844,7 +1191,10 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                             }
                         }
                     }
-                    return transformFrame(frame, st, cell, k);
+                    Bitmap out = transformFrame(frame, st, cell, k);
+                    st.lastOut = out;
+                    recordAnimCost(st, t0);
+                    return out;
                 }
             } else {
                 Glass.warnOnce("alipay-gif-blank-" + index,
@@ -855,8 +1205,31 @@ public final class AlipaySpec implements UnifiedDock.Spec {
         if (GIF_VISIBLE[index]) {
             GIF_VISIBLE[index] = false;
             AnimState st = ANIM[index];
+            // 视频选中落定当刻捕获 tab_icon 真字形记账：
+            // 之后切走再拖回来，拖动高亮用它不露加号。
+            if (index == 2 && cell.isSelected()) {
+                ImageView icon = findImageById(cell, "tab_icon", 0);
+                Bitmap settled = icon == null ? null
+                        : captureCached(icon);
+                if (settled != null && hasInk(settled)
+                        && !isPublishShape(settled, inkBox(settled))) {
+                    videoSettledFill = settled;
+                    Glass.log("支付宝:视频选中落定捕获真字形 取图="
+                            + size(settled) + "（拖动高亮同图）");
+                }
+            }
             Glass.log("支付宝:格" + index + "选中动画结束 Gif帧="
                     + (st == null ? 0 : st.frames)
+                    + " 同帧跳过=" + (st == null ? 0 : st.skippedSame)
+                    + " 取帧耗时平均="
+                    + (st == null || st.costFrames == 0 ? "无"
+                            : String.format("%.2fms",
+                                    st.costNsTotal / 1e6
+                                            / st.costFrames))
+                    + " 峰值="
+                    + (st == null ? "无"
+                            : String.format("%.2fms",
+                                    st.costNsMax / 1e6))
                     + " 落定实心来源=" + LAST_FILL_SOURCE[index]
                     + "（同框同墨迹高，不跳尺寸）"
                     + (index == 3 && st != null
@@ -865,17 +1238,27 @@ public final class AlipaySpec implements UnifiedDock.Spec {
                                     + String.format("%.3f", st.minFitRatio)
                                     + "（左右扩散完整收进框内）"
                             : ""));
-            ANIM[index] = null;
+            if (st != null) {
+                st.hashValid = false;
+                st.lastOut = null;
+            }
         }
-        if (LAST_FILL[index] != null && !LAST_FILL[index].isRecycled()) {
+        if (LAST_FILL[index] != null && !LAST_FILL[index].isRecycled()
+                && !(index == 2 && isPublishShape(LAST_FILL[index],
+                        inkBox(LAST_FILL[index])))) {
             return LAST_FILL[index];
         }
-        if (index == 2 && Boolean.TRUE.equals(lifeCustom(cell))) {
-            Bitmap publish = lifePublishFill(cell);
-            if (publish != null) return publish;
+        if (index == 2) {
+            String[] src = new String[1];
+            Bitmap video = videoFill(cell, src);
+            if (video != null) return video;
         }
         Pair pair = pairFor(index, cell);
-        if (pair != null && pair.fill != null) return pair.fill;
+        if (pair != null && pair.fill != null
+                && !(index == 2
+                        && isPublishShape(pair.fill, pair.fillInk))) {
+            return pair.fill;
+        }
         ImageView icon = findImageById(cell, "tab_icon", 0);
         return icon == null ? null : captureCached(icon);
     }
@@ -883,14 +1266,22 @@ public final class AlipaySpec implements UnifiedDock.Spec {
     private static Bitmap transformFrame(Bitmap frame, AnimState st,
             View cell, float k) {
         int side = Math.round(canvasSide(cell));
-        Bitmap out = Bitmap.createBitmap(side, side,
-                Bitmap.Config.ARGB_8888);
+        // 双缓冲轮换：每帧新图对象身份不同共用层才推，
+        // 但不逐帧新分配（旧路每 vsync 分配一张方画布）。
+        st.outFlip = 1 - st.outFlip;
+        Bitmap out = st.outBufs[st.outFlip];
+        if (out == null || out.isRecycled()
+                || out.getWidth() != side || out.getHeight() != side) {
+            out = Bitmap.createBitmap(side, side,
+                    Bitmap.Config.ARGB_8888);
+            st.outBufs[st.outFlip] = out;
+        }
+        out.eraseColor(0);
         Canvas canvas = new Canvas(out);
         canvas.translate(side / 2f, side / 2f);
         canvas.scale(k, k);
         canvas.translate(-st.anchorX, -st.anchorY);
-        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        canvas.drawBitmap(frame, 0f, 0f, paint);
+        canvas.drawBitmap(frame, 0f, 0f, FRAME_PAINT);
         return out;
     }
 

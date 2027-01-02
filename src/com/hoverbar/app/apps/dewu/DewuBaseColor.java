@@ -255,15 +255,22 @@ public final class DewuBaseColor {
         if (clean) {
             Glass.log("得物:底色复查 " + detail);
         } else {
+            // 原因按实测值逐项判，不许兜底假原因：10:14
+            // 日志滚动层底 3187 超屏底、原生栏背景已清，
+            // 旧链却报「原生栏背景还在」，日志说假话。
             String why = layers.isEmpty() ? "具名三层没认到"
                     : !namedClean ? "具名层没压净"
                     : st.scrollGap == -999 ? "没认到滚动层"
                     : st.scrollGap > 2 ? "滚动层底仍差" + st.scrollGap
                             + "px没到屏底"
+                    : st.scrollGap < -2 ? "滚动层底超屏底"
+                            + (-st.scrollGap) + "px过铺"
                     : bar.getAlpha() > 0.01f ? "原生栏alpha没压住"
+                    : bar.getBackground() != null
+                            ? "原生栏背景还在"
                     : nav != 0 ? "导航栏未透明"
                     : !ancestorClean ? "父链/窗口还有层在画"
-                    : "原生栏背景还在";
+                    : "判定量与干净判据对不上";
             Glass.warn("得物:底色复查没去净 原因=" + why + " "
                     + detail);
         }
@@ -307,10 +314,25 @@ public final class DewuBaseColor {
                 }
             }
             st.guardFrames++;
-            if (st.guardFrames % 30 == 0) {
+            // 铺底即时补：宿主切格/重布局写回边距后旧守卫
+            // 等 30 帧才补铺，底带露约半秒（10:14 日志
+            // 格1/格2 首帧没认到滚动层、末帧才铺上）。
+            // 每帧只量缓存滚动层底边（一次位置读），差了
+            // 当帧补铺；没缓存才按 15 帧节拍重扫认层，
+            // 不每帧整树扫。
+            WeakReference<View> cachedRef =
+                    st.scrollByTab.get(st.selected);
+            View cached = cachedRef == null ? null : cachedRef.get();
+            boolean needPave = cached == null
+                    ? st.guardFrames % 15 == 0
+                    : !cached.isShown()
+                            || Math.abs(scrollGapOf(cached, d)) > 2;
+            if (needPave) {
                 try {
                     paveInnerScroll(b, d, st, true);
                 } catch (Throwable ignored) {}
+            }
+            if (st.guardFrames % 30 == 0) {
                 UnifiedDock.reapplyTransparentNavExternal(b);
             }
             if (writes > 0) {
@@ -336,6 +358,15 @@ public final class DewuBaseColor {
                         .removeFrameCallback(st.frameGuard);
             } catch (Throwable ignored) {}
         }
+    }
+
+    private static int scrollGapOf(View scroll, ViewGroup decor) {
+        int[] loc = new int[2];
+        scroll.getLocationInWindow(loc);
+        int[] dloc = new int[2];
+        decor.getLocationInWindow(dloc);
+        return decor.getHeight()
+                - (loc[1] - dloc[1] + scroll.getHeight());
     }
 
     private static boolean isDirty(View v) {
@@ -506,16 +537,24 @@ public final class DewuBaseColor {
                 v.getLocationInWindow(loc);
                 int x = loc[0] - dloc[0];
                 int bottom = loc[1] - dloc[1] + v.getHeight();
+                // 横向只认当前页（偏不到屏宽 8%）：旧 35%
+                // 门槛滑动过渡中邻页滚动层偏 300px 也认，
+                // 铺的是邻页、本页底带照露。底边超屏底
+                // 不再拒绝：已铺层底边本就到屏底、宿主
+                // 导航内边距下底边可到屏底+85px（10:14
+                // 日志 FoldDisplay 底 2857 被拒认不到层），
+                // 过铺多少由 paveInnerScroll 量 gap 纠正，
+                // 超过一栏高+导航量级才判认错层。
                 String why = v.getWidth() < decorW * 0.85f
                         ? "宽" + v.getWidth() + "不到屏宽85%"
                         : v.getHeight() < decorH * 0.4f
                         ? "高" + v.getHeight() + "不到屏高40%"
-                        : x <= -decorW * 0.35f || x >= decorW * 0.35f
+                        : x <= -decorW * 0.08f || x >= decorW * 0.08f
                         ? "横向偏" + x + "px像邻页"
                         : bottom < barTop - bh
                         ? "底边" + bottom + "离栏顶太远"
-                        : bottom > decorH + 2
-                        ? "底边" + bottom + "超屏底"
+                        : bottom > decorH + bh + 160
+                        ? "底边" + bottom + "超屏底太多"
                         : "";
                 long area = (long) v.getWidth() * v.getHeight();
                 if (!why.isEmpty() && area > candArea) {
@@ -523,7 +562,8 @@ public final class DewuBaseColor {
                     candWhy = why;
                     candArea = area;
                 }
-                int dist = Math.abs(bottom - barTop);
+                int dist = Math.min(Math.abs(bottom - barTop),
+                        Math.abs(bottom - decorH));
                 if (why.isEmpty()
                         && (dist < bestDist
                                 || (dist == bestDist
@@ -574,8 +614,8 @@ public final class DewuBaseColor {
             decor.getLocationInWindow(dloc0);
             int sx = sloc[0] - dloc0[0];
             if (!scroll.isShown() || !scroll.isAttachedToWindow()
-                    || sx <= -decor.getWidth() * 0.2f
-                    || sx >= decor.getWidth() * 0.2f) {
+                    || sx <= -decor.getWidth() * 0.08f
+                    || sx >= decor.getWidth() * 0.08f) {
                 scroll = null;
             }
         }
@@ -614,7 +654,37 @@ public final class DewuBaseColor {
         if (orig[6] == Integer.MIN_VALUE && scroll.getHeight() > 0) {
             orig[6] = top;
         }
-        int target = Math.max(gap, orig[5]);
+        // 过铺纠正：底边超屏底（10:14 日志底 3187 超
+        // 415px）说明旧伸量叠在宿主新布局上，先还原
+        // 原边距/高度/内边距并清伸量记账，下一帧守卫
+        // 按当刻 gap 精确重铺，不越铺越长。
+        if (gap < -2 && orig[5] > 0) {
+            ViewGroup.LayoutParams lp0 = scroll.getLayoutParams();
+            if (lp0 instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp0 =
+                        (ViewGroup.MarginLayoutParams) lp0;
+                mlp0.bottomMargin = orig[0];
+                if (orig[4] != Integer.MIN_VALUE) {
+                    lp0.height = orig[4];
+                }
+                scroll.setLayoutParams(lp0);
+            }
+            scroll.setPadding(scroll.getPaddingLeft(),
+                    scroll.getPaddingTop(),
+                    scroll.getPaddingRight(), orig[1]);
+            orig[5] = 0;
+            orig[8] = 0;
+            st.note = "铺底滚动层=" + simple(scroll)
+                    + (idName(scroll) == null
+                            ? "" : "#" + idName(scroll))
+                    + " 底边" + bottom + "/" + decor.getHeight()
+                    + " 过铺已还原原边距等下一帧精确重铺";
+            return;
+        }
+        // 伸量按当刻 gap 精确算，不再 max(旧伸量)：旧伸量
+        // 227 叠到原生 gap 只有 85 的布局上就是过铺。
+        // gap 已在 ±2 内说明已铺到位，伸量记账保持。
+        int target = gap > 2 ? gap : orig[5];
         if (target > 0) {
             orig[5] = target;
             ViewGroup.LayoutParams lp = scroll.getLayoutParams();
@@ -622,6 +692,7 @@ public final class DewuBaseColor {
                 ViewGroup.MarginLayoutParams mlp =
                         (ViewGroup.MarginLayoutParams) lp;
                 if (orig[8] != 0) {
+                    if (gap > 2) orig[7] += gap;
                     if (mlp.bottomMargin != orig[0]) {
                         mlp.bottomMargin = orig[0];
                         scroll.setLayoutParams(mlp);
@@ -723,8 +794,7 @@ public final class DewuBaseColor {
                 + " 伸" + target + "px 下内边距="
                 + scroll.getPaddingBottom() + "px"
                 + " 祖先开clip=" + clipOpened + "层"
-                + " 滚动层背景="
-                + (scroll.getBackground() == null ? "无" : "有");
+                + " 滚动层背景=" + bgDesc(scroll);
     }
 
     private static int[] saveOrig(View v) {
@@ -780,6 +850,17 @@ public final class DewuBaseColor {
                 }
             } catch (Throwable ignored) {}
         }
+    }
+
+    private static String bgDesc(View v) {
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        if (bg == null) return "无";
+        if (bg instanceof android.graphics.drawable.ColorDrawable) {
+            return "纯色0x" + Integer.toHexString(
+                    ((android.graphics.drawable.ColorDrawable) bg)
+                            .getColor());
+        }
+        return bg.getClass().getSimpleName();
     }
 
     private static int barH(View bar) {

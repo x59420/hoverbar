@@ -67,6 +67,11 @@ public final class JdOverlay {
     private static long lastTouchDownMs;
     private static boolean touchHookInstalled;
     private static int lastBaselineCount = -1;
+    private static boolean lastBarVisible;
+    private static long lastBaselineScanMs;
+    private static int baselineScans;
+    private static long baselineScanTotalMs;
+    private static long baselineScanMaxMs;
 
     public static synchronized void install(ClassLoader cl) {
         installDrawerHook(cl);
@@ -117,6 +122,18 @@ public final class JdOverlay {
     private static synchronized void onTouchDown() {
         lastTouchDownMs = android.os.SystemClock.uptimeMillis();
         if (selected != 1 || sunkOverlay != null) return;
+        // 抽屉待沉期间不记基线：抽屉层会被记进基线，
+        // 之后新整屏层判据永远认不出它（10:08 日志实证）。
+        if (drawerContainerId != 0
+                && lastTouchDownMs <= drawerPendingUntilMs) return;
+        // 点按基线节流：逛二级页（AI穿搭/小说/赚现金）
+        // 每次点按/滑动起手都全扫整屏层（预算 6000）在
+        // 主线程抢帧，画面一顿一闪；基线 1.5 秒内不重扫，
+        // 打开二级页的那次点按距上次扫描通常已过节流。
+        if (baselineReady
+                && lastTouchDownMs - lastBaselineScanMs < 1500L) {
+            return;
+        }
         collectBaselineNow("点按当刻");
     }
 
@@ -125,10 +142,27 @@ public final class JdOverlay {
         ViewGroup decor = decorRef == null ? null : decorRef.get();
         if (bar == null || decor == null
                 || !decor.isAttachedToWindow()) return;
+        long scanStart = android.os.SystemClock.uptimeMillis();
         BASELINE.clear();
         int[] budget = new int[]{6000};
         collectBaseline(decor, decor, bar, 0, budget);
         baselineReady = true;
+        lastBaselineScanMs = android.os.SystemClock.uptimeMillis();
+        long scanMs = lastBaselineScanMs - scanStart;
+        baselineScans++;
+        baselineScanTotalMs += scanMs;
+        if (scanMs > baselineScanMaxMs) baselineScanMaxMs = scanMs;
+        if (scanMs > 8L) {
+            Glass.warnOnce("jd-baseline-scan-slow-" + baselineScans,
+                    "京东:逛覆盖层基线扫描耗时=" + scanMs
+                            + "ms 累计扫描=" + baselineScans
+                            + "次 平均=" + (baselineScans == 0 ? 0
+                                    : baselineScanTotalMs
+                                            / baselineScans)
+                            + "ms 峰值=" + baselineScanMaxMs
+                            + "ms（扫描在绘制前跑，峰值过帧预算"
+                            + "就是二级页闪/顿的嫌疑）");
+        }
         if (BASELINE.size() != lastBaselineCount) {
             lastBaselineCount = BASELINE.size();
             Glass.log("京东:逛覆盖层基线已记 原因=" + why
@@ -200,9 +234,14 @@ public final class JdOverlay {
                             ? ((Number) args[2]).intValue() : 0;
                     synchronized (JdOverlay.class) {
                         drawerContainerId = containerId;
+                        // 待沉窗放宽到 10 秒：10:08 日志抽屉
+                        // show 后原生栏 7 秒后才平移出屏，
+                        // 旧 3 秒窗先过期、基线又把抽屉层
+                        // 记进去，沉层永远等不到。close
+                        // 钩子到就清窗，不靠过期恢复。
                         drawerPendingUntilMs =
                                 android.os.SystemClock.uptimeMillis()
-                                        + 3000L;
+                                        + 10000L;
                     }
                     Glass.log("京东:三杠抽屉show 容器id=0x"
                             + Integer.toHexString(containerId)
@@ -257,39 +296,67 @@ public final class JdOverlay {
                 || !decor.isAttachedToWindow()) return;
         frame++;
         boolean barVisible = bar.getVisibility() == View.VISIBLE;
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        boolean drawerPending = drawerContainerId != 0
+                && nowMs <= drawerPendingUntilMs;
         // 已沉层：覆盖层没了/藏了/原生栏回来/离开逛格就恢复。
+        // 三杠抽屉例外：抽屉开着时原生栏 visibility 仍是
+        // 显示（10:08 日志 show 后基线行原生栏=显示，宿主
+        // 靠平移出屏藏栏、还晚到 7 秒），按原生栏回来恢复
+        // 会当帧把 Dock 抬回抽屉上层；抽屉只认层没了/
+        // close 钩子/离开逛格恢复。
         if (sunkOverlay != null) {
             View overlay = sunkOverlay.get();
             boolean gone = overlay == null
                     || !overlay.isAttachedToWindow()
                     || !overlay.isShown()
                     || overlay.getAlpha() <= 0.01f;
-            if (gone || barVisible || selected != 1) {
+            boolean barBack = barVisible
+                    && !"三杠抽屉".equals(sunkReason);
+            if (gone || barBack || selected != 1) {
                 restore(gone ? "覆盖层没了"
-                        : barVisible ? "原生栏回来" : "离开逛格");
+                        : barBack ? "原生栏回来" : "离开逛格");
             } else {
                 return;
             }
         }
         if (selected != 1) return;
-        if (barVisible) {
-            // 基线：原生栏在时每 15 帧记一遍整屏层，二级页
-            // 打开后新层不在基线里才认。扫描剪列表/滚动/
-            // WebView 子树，预算封顶，不抢滑动帧。
-            if (frame % 30 == 0) {
-                collectBaselineNow("原生栏显示");
+        if (barVisible && !drawerPending) {
+            // 基线只在原生栏藏->显边沿记一遍，不再每 30 帧
+            // 周期全扫：旧路抽屉/二级页开着时原生栏仍显示，
+            // 每 30 帧把覆盖层记进基线（10:08 日志基线层数
+            // 36->34->43->34 来回变），新层判据被污染，
+            // 还在绘制前周期抢主线程，二级页一闪一顿。
+            // 打开前的基线靠点按当刻记（节流 1.5 秒）。
+            if (!lastBarVisible) {
+                collectBaselineNow("原生栏回来边沿");
             }
+            lastBarVisible = true;
             return;
         }
+        lastBarVisible = barVisible;
         // 原生栏藏着：三杠容器优先，其次新整屏层。
         View candidate = null;
         String reason = "";
-        long now = android.os.SystemClock.uptimeMillis();
-        if (drawerContainerId != 0 && now <= drawerPendingUntilMs) {
+        long now = nowMs;
+        if (drawerPending) {
+            // 三杠精确钩子已坐实抽屉打开，不再等原生栏藏
+            // 才认层：原生栏 visibility 显示也要沉（旧路
+            // barVisible 直接 return 记基线，沉层分支永远
+            // 进不去，就是 Dock 还在抽屉上一层的原因）。
             View container = decor.findViewById(drawerContainerId);
             if (container instanceof ViewGroup) {
                 candidate = newestFullChild((ViewGroup) container,
                         decor);
+                if (candidate == null) {
+                    candidate = largestShownChild(
+                            (ViewGroup) container, decor);
+                }
+                if (candidate == null && container.isShown()
+                        && container.getHeight()
+                                >= decor.getHeight() * 0.5f) {
+                    candidate = container;
+                }
                 if (candidate != null) reason = "三杠抽屉";
             }
             if (candidate == null) {
@@ -301,6 +368,9 @@ public final class JdOverlay {
                                         + "x" + container.getHeight()
                                         + " vis="
                                         + container.getVisibility())
+                        + " 子层=" + (container instanceof ViewGroup
+                                ? childCensus((ViewGroup) container)
+                                : "无")
                         + "，等抽屉层出现再沉");
                 return;
             }
@@ -380,6 +450,43 @@ public final class JdOverlay {
             }
         }
         return best;
+    }
+
+    /** 抽屉子层不是整屏（左上菜单可能是半宽面板）时认
+     * 容器里最大的显示子层沉 Dock 到它下一层。 */
+    private static View largestShownChild(ViewGroup container,
+            ViewGroup decor) {
+        View best = null;
+        long bestArea = 0L;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child == null || !child.isShown()
+                    || child.getAlpha() <= 0.01f) continue;
+            long area = (long) child.getWidth()
+                    * child.getHeight();
+            if (area > bestArea
+                    && child.getHeight()
+                            >= decor.getHeight() * 0.3f) {
+                bestArea = area;
+                best = child;
+            }
+        }
+        return best;
+    }
+
+    private static String childCensus(ViewGroup container) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < container.getChildCount()
+                && i < 6; i++) {
+            View child = container.getChildAt(i);
+            if (child == null) continue;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(child.getClass().getSimpleName())
+                    .append(' ').append(child.getWidth())
+                    .append('x').append(child.getHeight())
+                    .append(" vis=").append(child.getVisibility());
+        }
+        return sb.length() == 0 ? "空" : sb.toString();
     }
 
     private static void collectBaseline(View v, ViewGroup decor,

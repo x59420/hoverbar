@@ -34,7 +34,7 @@ public final class Glass {
      * 排查时根本分不清用户装的是哪一版。现在优先读模块 APK 自己的 versionName，
      * 读不到才用这个常量兜底；改版只需要改 build.gradle.kts 一处。
      */
-    static final String VER_FALLBACK = "0.2.225";
+    static final String VER_FALLBACK = "0.2.226";
 
     /**
      * Dock 上沿（窗口坐标），按实际定位公式：可见区底边（与屏底−导航栏
@@ -130,6 +130,53 @@ public final class Glass {
             // 拿不到就算了：Dock 会在下一次 onResume 挂回来。
         }
         return null;
+    }
+
+    /**
+     * 当前进程全部 Activity（含已暂停的后台页），没暂停的排前面。
+     *
+     * 热重载接管用：更新模块时宿主多半在后台，topActivity 只认
+     * 没暂停的会拿不到人，新代就不补挂，用户再打开软件原生栏
+     * 已被旧代还原、Dock 没人接管（2027-01-02 山口真机）。
+     * 接管要能对后台页也补挂，resume 时再对账一次。
+     */
+    public static java.util.List<android.app.Activity> activities() {
+        java.util.List<android.app.Activity> resumed =
+                new java.util.ArrayList<>();
+        java.util.List<android.app.Activity> paused =
+                new java.util.ArrayList<>();
+        try {
+            Class<?> thread = Class.forName("android.app.ActivityThread");
+            Object at = thread.getMethod("currentActivityThread").invoke(null);
+            if (at == null) return resumed;
+            java.lang.reflect.Field recordsField =
+                    thread.getDeclaredField("mActivities");
+            recordsField.setAccessible(true);
+            Object records = recordsField.get(at);
+            if (!(records instanceof java.util.Map)) return resumed;
+            for (Object record : ((java.util.Map<?, ?>) records).values()) {
+                if (record == null) continue;
+                Class<?> recordClass = record.getClass();
+                java.lang.reflect.Field activityField =
+                        recordClass.getDeclaredField("activity");
+                activityField.setAccessible(true);
+                Object activity = activityField.get(record);
+                if (!(activity instanceof android.app.Activity)) continue;
+                boolean isPaused = false;
+                try {
+                    java.lang.reflect.Field pausedField =
+                            recordClass.getDeclaredField("paused");
+                    pausedField.setAccessible(true);
+                    isPaused = Boolean.TRUE.equals(pausedField.get(record));
+                } catch (Throwable ignored) {
+                }
+                if (isPaused) paused.add((android.app.Activity) activity);
+                else resumed.add((android.app.Activity) activity);
+            }
+        } catch (Throwable ignored) {
+        }
+        resumed.addAll(paused);
+        return resumed;
     }
 
     /**

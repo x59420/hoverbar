@@ -91,7 +91,10 @@ public final class KuaishouIcons {
     private static Bitmap icon(int index, int count, View cell,
                                boolean filled) {
         if (cell == null || index < 0 || index >= CELLS) return null;
-        if (count != CELLS) {
+        // 原生五格里中间发布格不是 TabView（不在 tab_layout
+        // 子层里），Dock 按五格喂、count 传五；旧调用传四
+        // （原生 TabView 数）也认，格序同为五格序，不拒喂。
+        if (count != CELLS && count != CELLS - 1) {
             Glass.warnOnce("kuaishou-stored-count-" + count,
                     "快手:存图标套数=" + CELLS + "格 原生格数="
                             + count + " 对不上，不喂存图走通用取图");

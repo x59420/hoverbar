@@ -10,7 +10,7 @@ import com.hoverbar.app.Hooks;
 /**
  * Muse（com.facebook.aura）专属入口。
  *
- * 21.0.0.28.138：整屏 Compose 宿主，底栏不是 View。MuseBarHook
+ * 21.0.0.30.138：整屏 Compose 宿主，底栏不是 View。MuseBarHook
  * 精确钩整条栏/单格/背景，MuseDockController 只留原生图标进统一
  * 玻璃 Dock；原生无文字不加文字。底色逐层压透明，显隐跟原生
  * pillVisible，角标参数当场记日志。日志在认栏/清底色/切格当刻记
@@ -29,7 +29,7 @@ public final class MuseEntry {
         // 不整入口锁死（2027-01-02 0.2.223 还是没生效）：旧路
         // done=true 后分发再进来直接早退，钩子没挂上也救不回。
         // 现在钩子没齐就每次分发都重试装，resume 钩子只挂一次。
-        if (resumeHooked && MuseBarHook.installed()) return;
+        if (resumeHooked && MuseBarHook.allInstalled()) return;
         // 入口心跳走关键行通道（2026-12-27 0.2.193 整份日志 Muse
         // 零行）：旧入口行是 Glass.log，装载期详细开关还没同步
         // （verbose=false）、按家名单也可能不含 Muse，这一行必被
@@ -132,7 +132,10 @@ public final class MuseEntry {
             // 山口真机认 Dock 晚了一会：旧路首轮先等 3 秒、锚点
             // 重认完还要再等下一轮 3 秒，改首轮 250ms、之后
             // 每 500ms，最多 60 次（约 30 秒）仍有界。
-            if (!MuseBarHook.installed()) {
+            // Dock 认出来不算完（2027-01-02 山口真机：只识别了
+            // Dock、其它修改过的都没生效）：全部修改点没齐就
+            // 继续有界重试补钩子，Dock 本身照常先铺。
+            if (!MuseBarHook.allInstalled()) {
                 scheduleInstallRetry(a);
             }
             if (MuseBarHook.installed()) {
@@ -157,16 +160,16 @@ public final class MuseEntry {
         h.postDelayed(new Runnable() {
             @Override public void run() {
                 try {
-                    if (MuseBarHook.installed()) {
+                    if (MuseBarHook.allInstalled()) {
                         retryChainRunning = false;
                         MuseDockController.attach(a);
                         return;
                     }
                     if (MuseBarHook.installAttempts() >= 60) {
                         retryChainRunning = false;
-                        Glass.warn("Muse:底栏钩子重试60次仍没挂上"
-                                + "（锚点重认也没救回，把日志发回，"
-                                + "按宿主新版结构重新对锚点）");
+                        Glass.warn("Muse:修改点钩子重试60次仍没齐"
+                                + "（看修改点钩子汇总行哪个=false，"
+                                + "把日志发回按宿主新版混淆名对锚点）");
                         return;
                     }
                     long now = android.os.SystemClock.uptimeMillis();
@@ -179,8 +182,10 @@ public final class MuseEntry {
                                 + MuseBarHook.installed());
                     }
                     if (MuseBarHook.installed()) {
-                        retryChainRunning = false;
                         MuseDockController.attach(a);
+                    }
+                    if (MuseBarHook.allInstalled()) {
+                        retryChainRunning = false;
                         return;
                     }
                     h.postDelayed(this, 500L);
@@ -190,6 +195,11 @@ public final class MuseEntry {
                 }
             }
         }, 250L);
+    }
+
+    /** Muse 现在有没有活 Dock（热重载接管监督判完成用）。 */
+    public static boolean hasLiveDock() {
+        return MuseDockController.live();
     }
 
     /** 热重载后重新挂回 Dock。 */

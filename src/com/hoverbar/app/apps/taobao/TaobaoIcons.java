@@ -252,6 +252,37 @@ public final class TaobaoIcons {
                 bmp.recycle();
                 return null;
             }
+            // 首页选中/拖动图太大（山口 2027-01-02）：静态
+            // 两态字形墨迹高约画布 74%（日志 73/98px），
+            // 前景动态图（守护/变后图）内容常满幅填 52dp
+            // 画布，按同一字形带几何裁进 30dp 画布后墨迹
+            // 长边逼近画布整边，比其它四格和原生都大一圈，
+            // 选中静止和拖动高亮同源一起大。前景墨迹长边
+            // 超画布 82% 时绕墨迹中心等比缩回静态字形
+            // 口径 78%（留动画过冲余量），中心不变；没超
+            // 的帧一字不动，变过去变回来不跳大小。
+            int inkW = ink == null ? 0 : ink[2] - ink[0] + 1;
+            int inkH = ink == null ? 0 : ink[3] - ink[1] + 1;
+            int inkLong = Math.max(inkW, inkH);
+            if (ink != null && inkLong > side * 0.82f) {
+                float k = side * 0.78f / inkLong;
+                Bitmap out = Bitmap.createBitmap(side, side,
+                        Bitmap.Config.ARGB_8888);
+                Canvas oc = new Canvas(out);
+                float cx = (ink[0] + ink[2] + 1) / 2f;
+                float cy = (ink[1] + ink[3] + 1) / 2f;
+                oc.translate(side / 2f - cx * k,
+                        side / 2f - cy * k);
+                oc.scale(k, k);
+                oc.drawBitmap(bmp, 0, 0, null);
+                bmp.recycle();
+                Glass.logOnce("taobao-home-foreground-shrink",
+                        "淘宝:首页前景图墨迹归一 墨迹=" + inkW
+                                + "x" + inkH + "/画布" + side
+                                + "px 超82%缩回78%静态字形口径"
+                                + "，选中/拖动同原生大小");
+                bmp = out;
+            }
             Glass.logOnce("taobao-home-foreground",
                     "淘宝:首页选中图取前景层当前帧 前景="
                             + fg.getWidth() + "x" + fg.getHeight()
@@ -571,23 +602,29 @@ public final class TaobaoIcons {
             return;
         }
         if (currentTab(bar) != 0) return;
-        // updateIconView 钩子在每次 setSelect/updateIndicator
-        // 都会响，签名没变不重复重启跟随窗，免滑动卡。
+        // 变图时机不对（山口 2027-01-02：没有像原生那样
+        // 该变的时候变）：旧路两处慢一拍——①签名去重把
+        // 明确换图入口也挡了，钩子响时异步图还没换上、
+        // 签名和上次一样就 return，图真换上时没人再通知；
+        // ②通知 cell.post 排到下一帧才启动跟随，原生当帧
+        // 已变、Dock 晚一帧。改法：明确换图入口
+        // （updateForegroundView/setForegroundView/
+        // resetGuardianForegroundView）不去重、当帧同步
+        // 通知跟随；弱入口（setSelect/updateIndicatorView/
+        // updateIconView 每次切格都响）才签名去重免滑动卡。
+        boolean explicit = "updateForegroundView".equals(why)
+                || "setForegroundView".equals(why)
+                || "resetGuardianForegroundView".equals(why);
         String sig = homeForegroundSignature(cell);
-        if (sig.equals(lastHookSig)
-                && !"setForegroundView".equals(why)) {
+        if (!explicit && sig.equals(lastHookSig)) {
             return;
         }
         lastHookSig = sig;
         Glass.log("淘宝:首页换图入口=" + why
                 + " 当前格=首页 当帧逐帧跟随不改选中");
         final View targetBar = bar;
-        cell.post(() -> {
-            if (currentTab(targetBar) == 0) {
-                com.hoverbar.app.UnifiedDock
-                        .selectedChangedExternal(targetBar, -1);
-            }
-        });
+        com.hoverbar.app.UnifiedDock
+                .selectedChangedExternal(targetBar, -1);
         // 动画图异步加载时头 12 帧不变会早停，350/800ms
         // 各续跟一次（仍在首页才续），过渡过程不被掐掉。
         for (long delay : new long[]{350L, 800L}) {
@@ -613,6 +650,27 @@ public final class TaobaoIcons {
     public static synchronized void onIconLoaded(View cell,
                                                  String why) {
         if (cell == null) return;
+        // 首页动态图装载完成当帧跟随（山口 2027-01-02
+        // 变图时机）：120ms 合并补刷是给五格冷启动装载
+        // 去重的，首页变图走 loadImage 时合并延迟就是
+        // Dock 晚变。首页格且当前在首页先当帧通知逐帧
+        // 跟随，合并补刷照旧给其余格。
+        if (cellIndex(cell) == 0) {
+            View cur = cell;
+            for (int i = 0; i < 8 && cur != null; i++) {
+                if (cur.getClass().getName()
+                        .endsWith(".TBFragmentTabHost")) {
+                    if (currentTab(cur) == 0) {
+                        com.hoverbar.app.UnifiedDock
+                                .selectedChangedExternal(cur, -1);
+                    }
+                    break;
+                }
+                Object parent = cur.getParent();
+                cur = parent instanceof View
+                        ? (View) parent : null;
+            }
+        }
         long now = android.os.SystemClock.uptimeMillis();
         if (iconLoadNotifyPending
                 && now - lastIconLoadNotifyMs < 120L) {

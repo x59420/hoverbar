@@ -510,6 +510,10 @@ public final class UnifiedDock {
     private static volatile Spec spec;
     private static volatile boolean installed;
 
+    /** 玻璃层/挡板跨代标记：热重载新代清旧代残留层靠它。 */
+    private static final String DOCK_LAYER_TAG = "hoverbar-dock-layer";
+    private static final String DOCK_SHIELD_TAG = "hoverbar-dock-shield";
+
     /** 已藏起来的原生栏（背景写入钩子登记表：宿主写回底色直接吞）。 */
     private static final Set<View> HIDDEN =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -607,6 +611,20 @@ public final class UnifiedDock {
         // 只采 Dock 下面层（sampleBelowDockOnly 的家）采样
         // 状态日志去重：排除上层分支数/祖先平移变了才记。
         String sampleBelowLogSig = "";
+        // QQ 进聊天空采样保上一帧（只有 QQ 门控路用，
+        // 其它家恒空）：上一帧直画的保留节点+当刻画布
+        // 矩阵，转场空帧原样重画不让玻璃先空一拍。
+        List<RenderNode> qqLastSampleNodes;
+        List<Matrix> qqLastSampleMatrices;
+        int qqEmptySampleHold;
+        // QQ 首帧图标齐全才上屏（只有 QQ 门控路用，其它家
+        // 恒不用）：冷启动挂载当刻图标层还没布局（0x0），
+        // 本家图抓不到、文字先推上屏就是先只有文字再出
+        // 图标（山口 2027-01-02 12:14 真机）。原生栏布局
+        // 前本来也不显，Dock 等图标齐同帧上屏，900ms
+        // 有界兜底先上屏防丢 Dock。
+        boolean qqFirstIconsReady;
+        long qqFirstIconsWaitStartMs;
         boolean applying;
         int alphaWriteBlocked;
         int origVisibility = View.VISIBLE;
@@ -721,7 +739,10 @@ public final class UnifiedDock {
             try {
                 fastAnchorClass = Class.forName(
                         s.anchorClass(), false, cl);
-                Glass.log(s.label()
+                // 快速路开行走关键行（只微信开）：此前 I 级
+                // log 在 verbose 未同步/全不选时被过滤，微信
+                // 整家零行看不出快速路开没开。
+                Glass.key(s.label()
                         + ":全局钩子快速路开 锚点类身份比对="
                         + s.anchorClass()
                         + " 绑行认栏不查同步表");
@@ -778,6 +799,12 @@ public final class UnifiedDock {
         hookNavColor();
         if (n == 0) {
             Glass.warn(s.label() + ":原生栏钩子一条没挂上，Dock 不生效");
+        } else if (s.fastGlobalHookPath()) {
+            // 只微信：钩子挂上行走关键行。I 级 log 要等认到
+            // 栏 transform 同步 verbose 才发得出去，栏没认
+            // 到时整家零行（2027-01-02 微信 0 日志）。
+            Glass.key(s.label() + ":统一Dock钩子 挂上 " + n + "/" + total + " 锚点=" + s.anchorClass()
+                    + (s.anchorId() == null ? "" : "#" + s.anchorId()));
         } else {
             Glass.log(s.label() + ":统一Dock钩子 挂上 " + n + "/" + total + " 锚点=" + s.anchorClass()
                     + (s.anchorId() == null ? "" : "#" + s.anchorId()));
@@ -1316,10 +1343,47 @@ public final class UnifiedDock {
         if (s == null || !(v instanceof ViewGroup)) return false;
         if (fastHooks() && fastAnchorClass != null) {
             // 身份比对免每行 attach 做类名小写；微信锚点
-            // 无 anchorId，validate 口径照旧。
-            return v.getClass() == fastAnchorClass
-                    && s.anchorId() == null
-                    && s.validate((ViewGroup) v);
+            // 无 anchorId，validate 口径照旧。身份没对上
+            // 不许直接判不是栏：宿主插件 dex 可能由另一
+            // 个 ClassLoader 装载同名锚点类，Class 对象
+            // 不同但类名相同，0.2.224 旧路认类名是认得
+            // 的，快速路只认身份会把真栏挡在门外、Dock
+            // 整段不挂（山口 2027-01-02 0.2.225 微信不
+            // 识别 Dock）。身份 miss 时退回类名精确比对
+            // （不做小写、不查同步表，绑行税不回来），
+            // 类名对上记一行警告坐实是类加载器分叉。
+            if (v.getClass() == fastAnchorClass) {
+                boolean ok = s.anchorId() == null
+                        && s.validate((ViewGroup) v);
+                if (!ok) {
+                    Glass.warnOnce("fast-anchor-validate-"
+                                    + s.pkg(),
+                            s.label() + ":锚点类对上但validate没过"
+                                    + " 类=" + v.getClass().getName()
+                                    + " 子层=" + ((ViewGroup) v)
+                                            .getChildCount()
+                                    + " 尺寸=" + v.getWidth()
+                                    + "x" + v.getHeight()
+                                    + "，不认栏 Dock 不挂");
+                }
+                return ok;
+            }
+            if (s.anchorClass() != null
+                    && s.anchorClass().equals(
+                            v.getClass().getName())) {
+                Glass.warnOnce("fast-anchor-identity-"
+                                + s.pkg(),
+                        s.label() + ":锚点类名对上但类身份不同"
+                                + " 锚点=" + s.anchorClass()
+                                + " 快速路类加载器="
+                                + fastAnchorClass.getClassLoader()
+                                + " 真栏类加载器="
+                                + v.getClass().getClassLoader()
+                                + "，已退类名认栏不挡真栏");
+                return s.anchorId() == null
+                        && s.validate((ViewGroup) v);
+            }
+            return false;
         }
         String cls = v.getClass().getName();
         String anchor = s.anchorClass();
@@ -1528,6 +1592,7 @@ public final class UnifiedDock {
         // 挡板：盖住原生栏那一条吃触摸，防点中看不见的原生格子；Dock 在它上面。
         try {
             View shield = new View(act);
+            shield.setTag(DOCK_SHIELD_TAG);
             shield.setBackgroundColor(android.graphics.Color.TRANSPARENT);
             shield.setClickable(true);
             if (spec != null
@@ -1572,6 +1637,10 @@ public final class UnifiedDock {
         } catch (Throwable ignored) {}
 
         try {
+            // 跨代标记（字符串与类加载器无关）：热重载旧代拆除
+            // 没摘干净时，新代靠标记认出残留玻璃层清掉，不留
+            // 摆设 Dock、不双 Dock（2027-01-02 山口真机）。
+            layer.view().setTag(DOCK_LAYER_TAG);
             layer.view().setAlpha(0f); // 几何就绪前不显形，防首帧在顶部
             try {
                 int barIndex = spec != null && spec.dockInsertAfterBar()
@@ -3453,6 +3522,26 @@ public final class UnifiedDock {
         }
         h.pinClipOutlineSaved.clear();
         h.pinActive = false;
+        // 沉层期间钉住写的反变换（缩放/旋转/平移）搬回
+        // 原支后必须清掉，不然 Dock 留着 header 坐标系
+        // 的变换停在错位/缩放状态。挡板平移 Y 由紧接着
+        // 的 applyGeometry 按 shieldByTranslation 重算，
+        // 这里只清 X/缩放/旋转和玻璃层全部变换。
+        if (h.layer != null) {
+            View dock = h.layer.view();
+            dock.setScaleX(1f);
+            dock.setScaleY(1f);
+            dock.setRotation(0f);
+            dock.setTranslationX(0f);
+            dock.setTranslationY(0f);
+        }
+        if (h.shield != null) {
+            h.shield.setScaleX(1f);
+            h.shield.setScaleY(1f);
+            h.shield.setRotation(0f);
+            h.shield.setTranslationX(0f);
+        }
+        h.pinMatrixSeen = false;
         if (n > 0) {
             Glass.log(spec.label()
                     + ":覆盖层恢复 祖先clip还原=" + n + "层");
@@ -3810,6 +3899,17 @@ public final class UnifiedDock {
 
     private static void showDock(Holder h) {
         if (h.layer == null) return;
+        if (qqHoldFirstShow(h)) {
+            // QQ 首帧图标没齐：玻璃层和挡板都不上屏，图标
+            // 齐的 refresh 当帧 syncVisibility 放行，图标
+            // 文字同帧出现，不先只有文字。
+            h.layer.view().setVisibility(View.INVISIBLE);
+            h.layer.view().setAlpha(0f);
+            if (h.shield != null) {
+                h.shield.setVisibility(View.INVISIBLE);
+            }
+            return;
+        }
         h.layer.view().setVisibility(View.VISIBLE);
         h.layer.view().setAlpha(1f);
         h.layer.view().setTranslationY(0f);
@@ -4139,6 +4239,34 @@ public final class UnifiedDock {
         return spec != null && ((spec.sampleBelowDockOnly()
                 && spec.pinDockToDecorGeometry())
                 || spec.noGenericIcon());
+    }
+
+    /**
+     * QQ 首帧门控：sampleBelowDockOnly+pinDockToDecorGeometry
+     * 同开全仓只有 QQ（京东只开前者、微信只开后者，grep
+     * 实证），首帧等图标齐只动 QQ 一家，其它家上屏口径
+     * 一字不变，淘宝 noGenericIcon 路也不进。
+     */
+    private static boolean qqFirstFrameGate() {
+        return spec != null && spec.sampleBelowDockOnly()
+                && spec.pinDockToDecorGeometry();
+    }
+
+    /** QQ 首帧图标还没齐且没到 900ms 兜底：Dock 暂不上屏。 */
+    private static boolean qqHoldFirstShow(Holder h) {
+        if (!qqFirstFrameGate() || h.qqFirstIconsReady) return false;
+        long now = SystemClock.uptimeMillis();
+        if (h.qqFirstIconsWaitStartMs == 0L) {
+            h.qqFirstIconsWaitStartMs = now;
+        }
+        if (now - h.qqFirstIconsWaitStartMs >= 900L) {
+            h.qqFirstIconsReady = true;
+            Glass.warn(spec.label()
+                    + ":首帧图标900ms还没齐，先上屏等本家图补齐"
+                    + "（不丢Dock，图标到了补刷换上）");
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -4639,8 +4767,59 @@ public final class UnifiedDock {
                     }
                 }
             }
+            // QQ 首帧：图标/实心没齐不推上屏（数据照推，
+            // 玻璃层 showDock 门控压着不上屏），齐了当帧
+            // 放行图标文字同帧；900ms 没齐先上屏防丢 Dock。
+            boolean qqReadyNow = false;
+            boolean qqPending = false;
+            if (qqFirstFrameGate() && !h.qqFirstIconsReady) {
+                int missing = 0;
+                for (int i = 0; i < icons.length; i++) {
+                    if (icons[i] == null) missing++;
+                    if (fills[i] == null) missing++;
+                }
+                long nowMs = SystemClock.uptimeMillis();
+                if (h.qqFirstIconsWaitStartMs == 0L) {
+                    h.qqFirstIconsWaitStartMs = nowMs;
+                }
+                if (missing == 0) {
+                    h.qqFirstIconsReady = true;
+                    qqReadyNow = true;
+                    Glass.log(spec.label()
+                            + ":首帧图标齐全 Dock上屏 图标文字同帧"
+                            + " 等了" + (nowMs
+                                    - h.qqFirstIconsWaitStartMs)
+                            + "ms 格数=" + icons.length);
+                } else if (nowMs - h.qqFirstIconsWaitStartMs
+                        >= 900L) {
+                    h.qqFirstIconsReady = true;
+                    qqReadyNow = true;
+                    Glass.warn(spec.label()
+                            + ":首帧图标900ms还没齐先上屏"
+                            + " 缺图=" + missing
+                            + "（不丢Dock，图标到了补刷换上）");
+                } else {
+                    qqPending = true;
+                    Glass.logOnce("qq-first-icons-pending",
+                            spec.label()
+                                    + ":首帧图标还没齐 Dock暂不上屏"
+                                    + " 缺图=" + missing
+                                    + " 原生栏=" + bar.getWidth()
+                                    + "x" + bar.getHeight()
+                                    + " 等布局后本家图同帧上屏");
+                }
+            }
             pushTabsStable(h, labels, icons, fills, badges, badgeTexts,
                     badgeImages, keepColor, labelColors, selected);
+            if (qqReadyNow) {
+                syncVisibility(h);
+            } else if (qqPending && bar.getHeight() > 0) {
+                // 栏已布局还没有布局触发可等：100ms 有界
+                // 重问本家图（900ms 兜底封顶），栏没布局时
+                // 布局监听 refreshSoon 下一帧就来，不抢排
+                // 延后补刷把那一帧作废。
+                scheduleDelayedRefresh(h, 100L);
+            }
         } catch (Throwable t) {
             Glass.warnOnce("unified-refresh-" + spec.pkg(),
                     spec.label() + ":取原生图标失败 " + t);
@@ -6209,8 +6388,17 @@ public final class UnifiedDock {
         if (!h.live || h.layer == null) return;
         try {
             View overlay = h.layer.view();
+            // 搬支+钉住同开的家（grep 实证只有微信下拉
+            // 小程序组合）钉住只在沉层期间生效：没沉层时
+            // 几何必须和 0.2.224 一字不变，正常挂载不许
+            // 被反变换改位置/尺寸（山口 2027-01-02
+            // 0.2.225 微信不识别 Dock，钉住是本批新开
+            // 的，先把正常路退回旧口径）。只钉住不开
+            // 搬支的家（QQ）恒钉住，口径不变。
             boolean pin = spec != null
-                    && spec.pinDockToDecorGeometry();
+                    && spec.pinDockToDecorGeometry()
+                    && (!spec.dockUnderOverlayExternal()
+                            || h.externalUnderActive);
             int overlayW = overlay.getWidth();
             int overlayH = overlay.getHeight();
             if (pin && h.decor.getWidth() > 0
@@ -7062,6 +7250,11 @@ public final class UnifiedDock {
         }
     }
 
+    // QQ 空采样保上一帧的本帧收集表（主线程采样用，
+    // paintHost QQ 门控路进出时置/清，其它家恒 null）。
+    private static List<RenderNode> qqCollectNodes;
+    private static List<Matrix> qqCollectMatrices;
+
     private static void paintHost(Holder h, Canvas canvas) {
         if (!h.live) return;
         // Dock 挂进内容树（小红书真层级）时采样画 decor 会把
@@ -7085,9 +7278,57 @@ public final class UnifiedDock {
             int[] stats = new int[5];
             String[] firstFallback = new String[1];
             String[] firstExcluded = new String[1];
-            paintBelowDock(h.decor, dock, h.shield, canvas, stats,
-                    firstFallback, retainedOnly, qqBelow,
-                    firstExcluded);
+            if (qqBelow) {
+                qqCollectNodes = new ArrayList<>();
+                qqCollectMatrices = new ArrayList<>();
+            }
+            try {
+                paintBelowDock(h.decor, dock, h.shield, canvas,
+                        stats, firstFallback, retainedOnly,
+                        qqBelow, firstExcluded);
+            } finally {
+                if (qqBelow) {
+                    // 进聊天转场空帧（山口 2027-01-02
+                    // 09:45 日志实证：排除上层分支=2
+                    // 直画=0 退旧=0，下一行才直画=4）：
+                    // 聊天还没盖满、Dock 还看得见时下面
+                    // 层先采不到，玻璃空一拍再被盖住，
+                    // 看着不流畅。只 QQ：本帧一层没画
+                    // 到就原样重画上一帧直画节点保采样，
+                    // 连保 30 帧封顶（盖满后 Dock 本就
+                    // 看不见，回来首帧有真采样自动接上）。
+                    int drawn = stats[0] + stats[1] + stats[4];
+                    if (drawn > 0) {
+                        h.qqEmptySampleHold = 0;
+                        if (!qqCollectNodes.isEmpty()) {
+                            h.qqLastSampleNodes =
+                                    new ArrayList<>(qqCollectNodes);
+                            h.qqLastSampleMatrices =
+                                    new ArrayList<>(qqCollectMatrices);
+                        }
+                    } else if (h.qqLastSampleNodes != null
+                            && !h.qqLastSampleNodes.isEmpty()
+                            && h.qqEmptySampleHold < 30
+                            && canvas.isHardwareAccelerated()) {
+                        h.qqEmptySampleHold++;
+                        for (int i = 0;
+                                i < h.qqLastSampleNodes.size(); i++) {
+                            int save = canvas.save();
+                            try {
+                                canvas.concat(
+                                        h.qqLastSampleMatrices.get(i));
+                                canvas.drawRenderNode(
+                                        h.qqLastSampleNodes.get(i));
+                            } catch (Throwable ignored) {
+                            } finally {
+                                canvas.restoreToCount(save);
+                            }
+                        }
+                    }
+                    qqCollectNodes = null;
+                    qqCollectMatrices = null;
+                }
+            }
             // QQ 日志签名不带祖先平移量：滑入转场平移逐帧
             // 变，旧签名逐帧变、每 16ms 采样都拼一行日志
             // （详细日志开时还落盘），转场期白抢主线程。
@@ -7141,6 +7382,14 @@ public final class UnifiedDock {
                                                         : " 首个排除="
                                                                 + firstExcluded[0])
                                         : "")
+                        + (qqBelow && h.qqEmptySampleHold > 0
+                                ? " 空采样保上一帧="
+                                        + (h.qqLastSampleNodes == null
+                                                ? 0
+                                                : h.qqLastSampleNodes.size())
+                                        + "层 连保="
+                                        + h.qqEmptySampleHold + "帧"
+                                : "")
                         + " 未盖部分跟主画面 盖住部分不采覆盖层假画面";
                 if (retainedOnly && stats[1] > 0) Glass.warn(msg);
                 else Glass.log(msg);
@@ -7231,6 +7480,11 @@ public final class UnifiedDock {
                 if (retainedUsable(v, node)) {
                     canvas.drawRenderNode(node);
                     stats[0]++;
+                    if (qqBelow && qqCollectNodes != null) {
+                        qqCollectNodes.add(node);
+                        qqCollectMatrices.add(
+                                new Matrix(canvas.getMatrix()));
+                    }
                     return;
                 }
             }
@@ -7739,6 +7993,10 @@ public final class UnifiedDock {
         if (h.cells.size() < 2) {
             return h.mountFailReason.isEmpty() ? "格子不足2个" : h.mountFailReason;
         }
+        if (qqFirstFrameGate() && !h.qqFirstIconsReady) {
+            return "QQ首帧图标未齐暂不上屏（等布局后本家图，"
+                    + "900ms兜底先上屏）";
+        }
         int icons = 0;
         if (h.lastIcons != null) for (Bitmap b : h.lastIcons) if (b != null) icons++;
         if (icons < 2) return "原生图标取不到(有图格子=" + icons + "/" + h.cells.size() + ")";
@@ -7780,45 +8038,157 @@ public final class UnifiedDock {
      * Spec 的锚点类/id/validate，不几何猜栏、不扫页面判据；
      * 冷启动正常路仍是 attach 钩子当帧认栏，不走这条扫描。
      */
-    public static void attach(Activity a) {
-        if (a == null || spec == null) return;
+    /**
+     * 热重载接管一页：清旧代残留层、活 Holder 对账（原生栏
+     * 又露出来就重藏、玻璃层脱窗就拆了重挂）、没活 Holder
+     * 就重认已 attach 原生栏当场挂新代 Dock。
+     *
+     * <p>2027-01-02 山口真机 0.2.225：更新后打开软件原生
+     * 底栏回来了、Dock 也显示但只是摆设。旧 attach 只刷新
+     * 已有 Holder 就返回，原生栏被旧代拆除还原/宿主写回后
+     * 没人重藏；玻璃层脱窗/旧代残留层也没人清；补挂失败
+     * 只记警告、半挂的 Holder 还留着。接管必须功能全活：
+     * 原生栏藏、点格转发/拖动/选中/角标/底色/显隐都走新代
+     * Holder，失败就拆除恢复原生不留摆设。
+     *
+     * @return 本页接管后有没有活 Dock（调用方据此决定重试）
+     */
+    public static boolean attach(Activity a) {
+        if (a == null || spec == null) return false;
         if (!spec.pkg().equals(a.getPackageName())) {
             Glass.warnOnce("unified-attach-pkg-" + spec.pkg(),
                     spec.label() + ":热重载补挂跳过，原因=当前Activity包名="
                             + a.getPackageName() + " 与本家包名不一致");
-            return;
+            return false;
+        }
+        View decor = a.getWindow() == null ? null
+                : a.getWindow().getDecorView();
+        if (decor instanceof ViewGroup) {
+            cleanStaleDockLayers((ViewGroup) decor);
         }
         boolean hasLive = false;
         for (Holder h : new ArrayList<>(HOLDERS.values())) {
-            if (h != null && h.live && h.bar != null
-                    && h.bar.isAttachedToWindow()) {
-                hasLive = true;
-                applyGeometry(h);
-                syncVisibility(h);
-                refreshSoon(h);
+            if (h == null || !h.live || h.bar == null
+                    || !h.bar.isAttachedToWindow()) continue;
+            if (h.layer == null || h.layer.view().getParent() == null
+                    || !h.layer.view().isAttachedToWindow()) {
+                Glass.warn(spec.label()
+                        + ":热重载接管对账 活Holder玻璃层已脱窗，"
+                        + "拆除重挂，不留摆设Dock");
+                teardown(h, true);
+                continue;
             }
+            hasLive = true;
+            h.hostVisible = measuredHostVisible(h.bar);
+            if (h.hostVisible && h.bar.getAlpha() > 0.01f) {
+                Glass.key(spec.label()
+                        + ":热重载接管对账 原生栏又露出来(alpha="
+                        + h.bar.getAlpha() + ")，当场重藏+底色复查");
+                hideNativeBar(h);
+            }
+            applyGeometry(h);
+            syncVisibility(h);
+            refreshSoon(h);
+            notifySelectedChanged(h, h.selected);
         }
-        if (hasLive) return;
-        View decor = a.getWindow() == null ? null
-                : a.getWindow().getDecorView();
+        if (hasLive) return true;
         View bar = decor instanceof ViewGroup
                 ? findAttachedBar((ViewGroup) decor) : null;
         if (bar == null) {
-            Glass.warnOnce("unified-nobar-" + spec.pkg(),
-                    spec.label() + ":统一Dock没挂上，原因=热重载补挂时当前窗口"
-                            + "还没认到已attach的原生栏 锚点="
-                            + spec.anchorClass()
-                            + (spec.anchorId() == null ? "" : "#" + spec.anchorId())
-                            + " Activity=" + a.getClass().getName());
-            return;
+            Glass.warn(spec.label() + ":热重载接管没认到已attach原生栏"
+                    + " 锚点=" + spec.anchorClass()
+                    + (spec.anchorId() == null ? "" : "#" + spec.anchorId())
+                    + " Activity=" + a.getClass().getName()
+                    + "，保留原生栏等下一次resume再接管");
+            return false;
         }
-        Glass.log(spec.label() + ":热重载补挂认到已attach原生栏 "
+        Glass.key(spec.label() + ":热重载接管认到已attach原生栏 "
                 + describeLayer(bar) + "，当场挂新代Dock");
         try {
             transform(bar);
         } catch (Throwable t) {
-            Glass.warn(spec.label() + ":热重载补挂失败，保留原生栏 " + t);
+            Holder half = HOLDERS.get(bar);
+            if (half != null) teardown(half, true);
+            Glass.warn(spec.label() + ":热重载接管挂载抛异常，"
+                    + "已拆除恢复原生栏不留摆设Dock " + t);
+            return false;
         }
+        Holder mounted = HOLDERS.get(bar);
+        boolean ok = mounted != null && mounted.live
+                && mounted.layer != null;
+        Glass.key(spec.label() + ":热重载接管结果 "
+                + (ok ? "新代Dock已挂上功能全活（点格/拖动/选中/"
+                        + "角标/底色/显隐走新代Holder）"
+                        : "没挂上（开关关/渲染器没起来），保留原生栏")
+                + " Activity=" + a.getClass().getName());
+        return ok;
+    }
+
+    /** 本家现在有没有活 Dock（热重载接管监督判完成用）。 */
+    public static boolean hasLiveDock() {
+        for (Holder h : new ArrayList<>(HOLDERS.values())) {
+            if (h != null && h.live && h.bar != null
+                    && h.bar.isAttachedToWindow()
+                    && h.layer != null
+                    && h.layer.view().isAttachedToWindow()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 清旧代残留玻璃层/挡板：带跨代标记、又不属于本代活
+     * Holder 的层一律摘掉。旧代拆除在非主线程摘层失败、
+     * 或拆除根本没跑到时，残留层就是摆设 Dock（显示但
+     * 点格/拖动/角标全是旧代死通道）。
+     */
+    private static void cleanStaleDockLayers(ViewGroup decor) {
+        ArrayList<View> stale = new ArrayList<>();
+        ArrayList<View> stack = new ArrayList<>();
+        ArrayList<Integer> depths = new ArrayList<>();
+        stack.add(decor);
+        depths.add(0);
+        int budget = 20000;
+        while (!stack.isEmpty() && budget-- > 0) {
+            int last = stack.size() - 1;
+            View v = stack.remove(last);
+            int depth = depths.remove(last).intValue();
+            if (v == null) continue;
+            Object tag = v.getTag();
+            if ((DOCK_LAYER_TAG.equals(tag)
+                    || DOCK_SHIELD_TAG.equals(tag))
+                    && !isLiveDockView(v)) {
+                stale.add(v);
+                continue;
+            }
+            if (!(v instanceof ViewGroup) || depth >= 32) continue;
+            ViewGroup group = (ViewGroup) v;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                stack.add(group.getChildAt(i));
+                depths.add(depth + 1);
+            }
+        }
+        for (View v : stale) {
+            if (v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+        }
+        if (!stale.isEmpty()) {
+            Glass.key(spec.label() + ":热重载接管清旧代残留层 "
+                    + stale.size() + "层（摆设Dock/挡板已摘）");
+        }
+    }
+
+    private static boolean isLiveDockView(View v) {
+        for (Holder h : HOLDERS.values()) {
+            if (h != null && h.live
+                    && ((h.layer != null && h.layer.view() == v)
+                            || h.shield == v)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 只为热重载补挂找已 attach 的本家原生栏：有界遍历，锚点判据不变。 */

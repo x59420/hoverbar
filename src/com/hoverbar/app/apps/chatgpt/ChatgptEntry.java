@@ -1,6 +1,8 @@
 package com.hoverbar.app.apps.chatgpt;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -35,6 +37,9 @@ public final class ChatgptEntry {
 
     private static final Set<String> DIAG_DONE = new HashSet<>();
     private static boolean diagHooked;
+    private static boolean childHooked;
+    private static long lastMountTryMs;
+    private static int mountTries;
 
     private ChatgptEntry() {}
 
@@ -51,6 +56,82 @@ public final class ChatgptEntry {
                     "ChatGPT:统一Dock装载失败 " + t);
         }
         installDiag();
+        installChildHook(cl);
+    }
+
+    /**
+     * Valdi 子层落树后精确重认（2027-01-02 山口「gpt还是没有
+     * 识别到」，日志第1轮 ValdiView=0、第2轮 ValdiView=39 但
+     * 底部整宽组=0/锚点试认=[]/没挂）。根因：统一层认栏只在
+     * onAttachedToWindow 当帧判 validate，ValdiView attach 时
+     * 子层/标签还没落树（Valdi 运行时异步 addValdiChildView），
+     * validate 恒假且之后没人重认；retryMountAfterFail 只救
+     * 挂载验真失败，救不了 attach 当帧没认到。官方包实证
+     * ValdiView.addValdiChildView(View,int) 公开保留名，只
+     * ChatGPT 进程钩它，子层落树后有界防抖调已有
+     * UnifiedDock.attach 在当前窗口按本家锚点+validate 重认
+     * 已 attach 的原生栏（同热重载补挂口径，不扫页面猜栏）。
+     * 间隔至少 1 秒、最多 120 次，挂上后 attach 自查活 Dock
+     * 只刷新；钩子装不上记警告，诊断轮次仍会试认。
+     */
+    private static synchronized void installChildHook(ClassLoader cl) {
+        if (childHooked) return;
+        childHooked = true;
+        try {
+            Class<?> valdi = Hooks.clsOrNull(
+                    "com.snap.valdi.views.ValdiView", cl);
+            if (valdi == null) {
+                Glass.warnOncePublic("ChatGPT-valdi-cls",
+                        "ChatGPT:ValdiView类认不到，子层落树重认钩子"
+                                + "没挂，靠诊断轮次试认");
+                return;
+            }
+            Hooks.hook(Hooks.method(valdi, "addValdiChildView",
+                    View.class, int.class)).intercept(chain -> {
+                Object r = chain.proceed(chain.getArgs().toArray());
+                try {
+                    Object self = chain.getThisObject();
+                    if (self instanceof View) {
+                        final View v = (View) self;
+                        v.postDelayed(() -> tryMount(v), 300L);
+                    }
+                } catch (Throwable ignored) {}
+                return r;
+            });
+            Glass.keyOnce("chatgpt-child-hook",
+                    "ChatGPT:Valdi子层落树重认钩子挂上 "
+                            + "addValdiChildView，attach当帧没认到"
+                            + "等子层落树再认");
+        } catch (Throwable t) {
+            Glass.warnOncePublic("ChatGPT-child-hook",
+                    "ChatGPT:Valdi子层落树重认钩子没挂上 " + t
+                            + "，靠诊断轮次试认");
+        }
+    }
+
+    private static void tryMount(View from) {
+        long now = System.currentTimeMillis();
+        synchronized (ChatgptEntry.class) {
+            if (now - lastMountTryMs < 1000L || mountTries >= 120) {
+                return;
+            }
+            lastMountTryMs = now;
+            mountTries++;
+        }
+        Activity a = null;
+        Context c = from != null ? from.getContext() : null;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) { a = (Activity) c; break; }
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        if (a == null) a = Glass.topActivity();
+        if (a == null) return;
+        try {
+            UnifiedDock.attach(a);
+        } catch (Throwable t) {
+            Glass.warnOncePublic("ChatGPT-try-mount",
+                    "ChatGPT:子层落树重认抛异常，保留原生栏 " + t);
+        }
     }
 
     private static synchronized void installDiag() {
@@ -134,7 +215,18 @@ public final class ChatgptEntry {
         try {
             int[] census = new int[5];
             StringBuilder anchors = new StringBuilder();
-            census(decor, w, h, 0, census, anchors);
+            StringBuilder valdiDump = new StringBuilder();
+            census(decor, w, h, 0, census, anchors, valdiDump);
+            // Valdi 全普查分行转储：每层类名/尺寸/位置/显隐/
+            // 透明/可点/选中/描述/文字/子层数，下一轮能判真层
+            // 是胶囊栏还是整宽栏、标签在哪层，不猜挂假 Dock。
+            String dump = valdiDump.toString();
+            for (int i = 0; i < dump.length(); i += 3200) {
+                Glass.key(head + " Valdi全普查["
+                        + (i / 3200 + 1) + "] "
+                        + dump.substring(i,
+                                Math.min(dump.length(), i + 3200)));
+            }
             Glass.key(head + " 普查 总View=" + census[0]
                     + " ValdiView=" + census[1]
                     + " ValdiTextView=" + census[2]
@@ -150,6 +242,9 @@ public final class ChatgptEntry {
             Glass.warnOncePublic("ChatGPT-diag-census",
                     "ChatGPT:底部诊断普查段失败 第" + round + "轮 " + t);
         }
+        // 诊断记完再试认一次：子层落树钩子若没装上，这一轮
+        // 几何/标签已落定也能当场挂，不等下次冷启动。
+        tryMount(decor);
     }
 
     private static boolean inBottom(View v, int h, int[] loc) {
@@ -222,7 +317,8 @@ public final class ChatgptEntry {
 
 
     private static void census(View v, int w, int h, int depth,
-                               int[] census, StringBuilder anchors) {
+                               int[] census, StringBuilder anchors,
+                               StringBuilder valdiDump) {
         if (v == null || depth > 40) return;
         census[0]++;
         String cls = v.getClass().getName();
@@ -232,17 +328,57 @@ public final class ChatgptEntry {
         if (cls.contains("ComposeView")) census[3]++;
         int[] loc = new int[2];
         boolean bottom = inBottom(v, h, loc);
-        if (bottom && v instanceof ViewGroup && v.getWidth() >= w * 3 / 5) {
+        // 底部组宽度放宽到屏宽 35%：悬浮胶囊栏不满宽，旧
+        // 60% 口径普查报 0 说不清是没栏还是栏太窄。
+        if (bottom && v instanceof ViewGroup && v.getWidth() >= w * 35 / 100) {
             census[4]++;
-            if (valdi && anchors.length() < 2000) {
+            if (valdi && anchors.length() < 3000) {
                 anchors.append(ChatgptSpec.INSTANCE.validateDiag((ViewGroup) v))
                         .append(';');
             }
         }
+        if ((valdi || cls.contains("ValdiTextView")
+                || cls.contains("ValdiImageView"))
+                && valdiDump.length() < 12000) {
+            try { v.getLocationOnScreen(loc); } catch (Throwable ignored) {}
+            valdiDump.append('[').append(cls)
+                    .append(" 深").append(depth)
+                    .append(' ').append(v.getWidth()).append('x')
+                    .append(v.getHeight())
+                    .append(" @").append(loc[0]).append(',').append(loc[1])
+                    .append(" vis=").append(v.getVisibility())
+                    .append(" alpha=").append(v.getAlpha())
+                    .append(" 可点=").append(v.isClickable())
+                    .append(" 选中=").append(v.isSelected());
+            if (v instanceof ViewGroup) {
+                valdiDump.append(" 子层=")
+                        .append(((ViewGroup) v).getChildCount());
+            }
+            if (v.getContentDescription() != null) {
+                valdiDump.append(" 描述=")
+                        .append(v.getContentDescription());
+            }
+            CharSequence shown = null;
+            if (v instanceof TextView) shown = ((TextView) v).getText();
+            if (shown == null || shown.length() == 0) {
+                try {
+                    Object backing = v.getClass()
+                            .getMethod("getBackingTextView").invoke(v);
+                    if (backing instanceof TextView) {
+                        shown = ((TextView) backing).getText();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (shown != null && shown.length() > 0) {
+                valdiDump.append(" 文字=").append(shown);
+            }
+            valdiDump.append(']');
+        }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
-                census(g.getChildAt(i), w, h, depth + 1, census, anchors);
+                census(g.getChildAt(i), w, h, depth + 1, census,
+                        anchors, valdiDump);
             }
         }
     }

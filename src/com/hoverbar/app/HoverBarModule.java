@@ -34,6 +34,16 @@ public final class HoverBarModule extends XposedModule {
     /** 本代负责的包名（热重载时交给新代）。 */
     private volatile String packageName;
 
+    // 热重载接管监督（2027-01-02 山口真机：更新后打开软件
+    // 原生底栏回来、Dock 显示但只是摆设）：接管没完成前，
+    // 有界重试+每次 resume 再接管，直到活 Dock 挂上或次数
+    // 用完明说放弃保留原生。只在热重载后启用，冷启动不变。
+    private static volatile boolean takeoverPending;
+    private static volatile boolean takeoverDispatched;
+    private static volatile boolean takeoverResumeHooked;
+    private static volatile int takeoverAttempts;
+    private static volatile String takeoverPkg;
+
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
         Hooks.bind(this, param.getProcessName());
@@ -83,7 +93,7 @@ public final class HoverBarModule extends XposedModule {
         } catch (Throwable t) {
             Glass.warn("Dock:热重载 交接待接管包名失败 " + t);
         }
-        Glass.log("Dock:热重载 旧代已放行换代 pkg=" + packageName);
+        Glass.key("Dock:热重载 旧代已放行换代 pkg=" + packageName);
         return true;
     }
 
@@ -103,25 +113,121 @@ public final class HoverBarModule extends XposedModule {
         String pkg = param.getSavedInstanceState() instanceof String
                 ? (String) param.getSavedInstanceState() : Hooks.processName();
         if (pkg != null) packageName = pkg;
+        takeoverPkg = pkg;
+        takeoverPending = true;
+        takeoverDispatched = false;
+        takeoverAttempts = 0;
+        Glass.key("Dock:热重载 新代接管开始 pkg=" + pkg
+                + " 回调线程=" + Thread.currentThread().getName()
+                + "（接管切主线程跑，钩子+补挂+对账）");
+        // 接管全程主线程：旧路在回调线程直接 dispatch+补挂，
+        // 摘/挂视图、建 Compose 玻璃层都可能半成半败，画面
+        // 就是原生栏回来+摆设 Dock。更新时宿主多半在后台，
+        // 当刻补挂不到就挂 resume 监督，用户打开软件当帧接管。
+        hookTakeoverResume();
+        android.os.Handler main = new android.os.Handler(
+                android.os.Looper.getMainLooper());
+        main.post(() -> takeoverStep("换代当刻"));
+        main.postDelayed(() -> takeoverStep("换代后600ms"), 600L);
+        main.postDelayed(() -> takeoverStep("换代后2秒"), 2000L);
+        main.postDelayed(() -> takeoverStep("换代后5秒"), 5000L);
+    }
+
+    /** resume 监督：接管没完成时，每次回前台当帧再接管。 */
+    private void hookTakeoverResume() {
+        if (takeoverResumeHooked) return;
+        takeoverResumeHooked = true;
         try {
-            ClassLoader cl = classLoaderFor();
-            Glass.log("Dock:热重载 新代接管 pkg=" + pkg);
-            // 电信热重载时宿主早已跑完 Application.onCreate，极小门入口的
-            // 延迟触发等不到下一次，直接装延迟段（壳初始化早已过去）。
-            if ("com.ct.client".equals(pkg)) {
-                com.hoverbar.app.apps.telecom.TelecomEntry.installNow(pkg, cl);
-            } else if (pkg != null) dispatch(pkg, cl);
+            java.lang.reflect.Method m =
+                    Activity.class.getDeclaredMethod("onResume");
+            m.setAccessible(true);
+            Hooks.hook(m).intercept(chain -> {
+                Object r = chain.proceed(chain.getArgs().toArray());
+                try {
+                    if (takeoverPending) {
+                        Object self = chain.getThisObject();
+                        if (self instanceof Activity
+                                && takeoverPkg != null
+                                && takeoverPkg.equals(
+                                        ((Activity) self).getPackageName())) {
+                            new android.os.Handler(
+                                    android.os.Looper.getMainLooper())
+                                    .post(() -> takeoverStep("resume回前台"));
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                return r;
+            });
+            Glass.key("Dock:热重载 resume接管监督已挂"
+                    + "（打开软件当帧接管，不等切页）");
         } catch (Throwable t) {
-            Glass.warn("Dock:热重载 新代重挂钩子失败 " + t);
+            takeoverResumeHooked = false;
+            Glass.warn("Dock:热重载 resume接管监督挂不上 " + t
+                    + "，只剩换代后有界重试");
         }
+    }
+
+    /**
+     * 接管一步（主线程）：重装钩子（只装一次，失败下步重试）
+     * → 对全部 Activity（含后台页）补挂/对账 → 有活 Dock
+     * 才算接管完成；没完成有界重试，次数用完明说放弃、
+     * 保留原生栏，不留摆设 Dock。
+     */
+    private void takeoverStep(String when) {
+        if (!takeoverPending) return;
+        String pkg = takeoverPkg;
+        if (pkg == null) {
+            takeoverPending = false;
+            Glass.warn("Dock:热重载 接管放弃，原因=包名拿不到，保留原生栏");
+            return;
+        }
+        takeoverAttempts++;
         try {
-            Activity top = Glass.topActivity();
-            if (top != null) {
-                reAttach(top);
-                Glass.log("Dock:热重载 已挂回当前页面 " + top.getClass().getName());
+            if (!takeoverDispatched) {
+                ClassLoader cl = classLoaderFor();
+                if ("com.ct.client".equals(pkg)) {
+                    com.hoverbar.app.apps.telecom.TelecomEntry
+                            .installNow(pkg, cl);
+                } else {
+                    dispatch(pkg, cl);
+                }
+                takeoverDispatched = true;
+                Glass.key("Dock:热重载 新代钩子已重装 pkg=" + pkg
+                        + " 时机=" + when);
+            }
+        } catch (Throwable t) {
+            Glass.warn("Dock:热重载 新代重挂钩子失败（下步重试）" + t);
+        }
+        boolean live = false;
+        int pages = 0;
+        try {
+            for (Activity a : Glass.activities()) {
+                if (a == null || !pkg.equals(a.getPackageName())) continue;
+                pages++;
+                if (reAttach(a)) live = true;
             }
         } catch (Throwable t) {
             Glass.warn("Dock:热重载 补挂当前页面失败 " + t);
+        }
+        if (!live && UnifiedDock.hasLiveDock()) live = true;
+        if (live) {
+            takeoverPending = false;
+            Glass.key("Dock:热重载 接管完成 pkg=" + pkg
+                    + " 时机=" + when + " 第" + takeoverAttempts
+                    + "步 页面=" + pages
+                    + "（原生栏已藏，Dock点格/拖动/选中/角标活）");
+            return;
+        }
+        Glass.key("Dock:热重载 接管未完成 pkg=" + pkg
+                + " 时机=" + when + " 第" + takeoverAttempts
+                + "步 页面=" + pages
+                + "（宿主在后台/原生栏还没认到，等resume再接管）");
+        if (takeoverAttempts >= 30) {
+            takeoverPending = false;
+            Glass.warn("Dock:热重载 接管重试30步仍没活Dock，"
+                    + "放弃接管保留原生栏 pkg=" + pkg
+                    + "（强停宿主冷启动可恢复，把日志发回）");
         }
     }
 
@@ -167,14 +273,14 @@ public final class HoverBarModule extends XposedModule {
         // 24 家以外不装载（作用域外本就不会进来）。
     }
 
-    /** 热重载后把 Dock 立刻挂回当前页面（原生栏还在树上时重新对齐）。 */
-    private static void reAttach(Activity a) {
+    /** 热重载后把 Dock 立刻挂回一页，返回这页有没有活 Dock。 */
+    private static boolean reAttach(Activity a) {
         String pkg = a.getPackageName();
-        if (pkg == null) return;
+        if (pkg == null) return false;
         if (com.hoverbar.app.apps.muse.MuseSpec.PKG.equals(pkg)) {
             com.hoverbar.app.apps.muse.MuseEntry.attach(a);
-            return;
+            return com.hoverbar.app.apps.muse.MuseEntry.hasLiveDock();
         }
-        UnifiedDock.attach(a);
+        return UnifiedDock.attach(a);
     }
 }

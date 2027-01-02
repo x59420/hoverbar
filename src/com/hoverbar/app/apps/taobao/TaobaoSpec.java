@@ -157,6 +157,16 @@ public final class TaobaoSpec implements UnifiedDock.Spec {
     @Override public long scrollSurfaceAutoCollapseMs() {
         return 30_000L;
     }
+    // 视频评论/左上角展开菜单真层级（山口 2027-01-02：
+    // 视频区点评论区和左上角展开菜单 Dock 不应该在上一
+    // 层）：Dock 挂 decor 恒压内容支里的评论面板/菜单。
+    // 开已有默认关钩子 dockUnderOverlayExternal（京东/
+    // 微信同路），本家守卫认到评论/菜单覆盖层后把 Dock
+    // 搬到覆盖层前一位，覆盖层盖住 Dock、未盖部分照常
+    // 在，不隐藏不收圆；覆盖层没了搬回。只淘宝开。
+    @Override public boolean dockUnderOverlayExternal() {
+        return true;
+    }
     // 底色本家复查：只压透明，不动高度、不动内容位置。
     @Override public void onSelectedChanged(View bar, ViewGroup decor, int selected) {
         TaobaoBaseColor.onSelectedChanged(bar, decor, selected);

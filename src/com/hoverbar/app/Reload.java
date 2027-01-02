@@ -38,8 +38,45 @@ public final class Reload {
     public static void runAll() {
         if (done) return;
         done = true;
+        // 拆除必须在主线程跑完才放行换代（2027-01-02 山口真机：
+        // 更新后打开软件原生底栏回来、Dock 显示但只是摆设）。
+        // onHotReloading 不保证在主线程，旧路直接在回调线程摘
+        // 视图/还原原生栏：摘层失败被各家 catch 吞掉、原生栏
+        // 却还原了，旧代玻璃层留在窗口里成摆设，新代又没接管
+        // 成功，画面就是原生栏+摆设 Dock。非主线程时投主线程
+        // 并有界等它跑完（3 秒），等不到明说不假装拆净。
+        if (android.os.Looper.myLooper()
+                != android.os.Looper.getMainLooper()) {
+            final java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .post(() -> {
+                        try {
+                            runAllOnMain();
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+            try {
+                if (!latch.await(3L,
+                        java.util.concurrent.TimeUnit.SECONDS)) {
+                    Glass.warn("Dock:热重载 旧代拆除投主线程等3秒没跑完"
+                            + "（主线程可能卡住），继续换代，"
+                            + "新代接管时会清残留层");
+                }
+            } catch (Throwable t) {
+                Glass.warn("Dock:热重载 旧代拆除等主线程异常 " + t);
+            }
+            return;
+        }
+        runAllOnMain();
+    }
+
+    private static void runAllOnMain() {
         int hosts = CLEANUPS.size();
-        Glass.log("Dock:热重载 开始拆除旧代（已装宿主清理器 " + hosts + " 个）");
+        Glass.key("Dock:热重载 开始拆除旧代（已装宿主清理器 " + hosts
+                + " 个，主线程=" + (android.os.Looper.myLooper()
+                        == android.os.Looper.getMainLooper()) + "）");
         int ok = 0;
         for (Runnable cleanup : CLEANUPS) {
             try {
@@ -64,7 +101,7 @@ public final class Reload {
         } catch (Throwable t) {
             Glass.warn("Dock:热重载 释放隔离渲染器失败 " + t);
         }
-        Glass.log("Dock:热重载 旧代已拆完（宿主 " + ok + "/" + hosts
+        Glass.key("Dock:热重载 旧代已拆完（宿主 " + ok + "/" + hosts
                 + " · 视图/轮询/线程/日志通道）");
     }
 }

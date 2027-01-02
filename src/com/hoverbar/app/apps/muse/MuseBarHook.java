@@ -11,22 +11,22 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Muse（com.facebook.aura）底栏钩子 —— 精确钩 composable，不遍历视图树。
  * 只做认栏、去底色、角标日志三件；Dock 显隐跟原生 pillVisible。
  *
- * 拆官方包 21.0.0.28.138 核对（jadx）：
- *   · X/1Fu.A05 是**整条**固定底栏（testTag=hatch-fixed-nav-bar），不是单格：
+ * 拆官方包 21.0.0.30.138 核对（jadx）：
+ *   · X/1Fv.A05 是**整条**固定底栏（testTag=hatch-fixed-nav-bar），不是单格：
  *     参数 = (Composer, Modifier, 选中key, 全局Function0, 全局Function0, FFF, II)。
  *     旧版把 args[3] 当每格点击回调记——那是全局回调，点哪格都不切页（真机实证）。
- *   · X/1Fu.A03 才是单格：(Composer, Modifier, C0OE, 导航X/15o, tab枚举X/1DA,
+ *   · X/1Fv.A03 才是单格：(Composer, Modifier, C0OF, 导航X/15p, tab枚举X/1DB,
  *     角标, 长按Function0, Function0, Function0, alpha, II, selected)。
- *     原生点击 = C0OE.Anw(26) 后调 X/1Fu.A07(导航, tab, fn, fn2, selected, false)。
- *   · X/1Fu.A04 是 space 格；X/2UG.A03(Modifier, Shape, 颜色) 是 pill 背景 modifier。
- *   · X/10V pill 宿主 lambda 捕获 pillVisible(3)/sidePanelController(4)/
+ *     原生点击 = C0OF.Anu(26) 后调 X/1Fv.A07(导航, tab, fn, fn2, selected, false)。
+ *   · X/1Fv.A04 是 space 格；X/2UI.A03(Modifier, Shape, 颜色) 是 pill 背景 modifier。
+ *   · X/10W pill 宿主 lambda 捕获 pillVisible(3)/sidePanelController(4)/
  *     parkedOffsetPx(5)/sidePanelHidesPill(10)/isSidePanelShowing(11)；
- *     侧栏打开时原生 pill 不是消失，是随 X/1Je.A00() 的偏移量右移
- *     （X/10W offset lambda：pillVisible 时 x=controller.A00()）。
+ *     侧栏打开时原生 pill 不是消失，是随 X/1Jf.A00() 的偏移量右移
+ *     （X/10X offset lambda：pillVisible 时 x=controller.A00()）。
  *
  * 做法：整条栏照常 compose（拿每格真回调/选中/角标参数），只压掉单格绘制
  * 与 pill/宿主背景（去底色），玻璃 Dock 接替显示；点 Dock 调原生 A07 切页。
- * 侧栏：钩 X/1Je.A00() 读原生右移量，Dock 同步右移，不消失
+ * 侧栏：钩 X/1Jf.A00() 读原生右移量，Dock 同步右移，不消失
  * （旧成功路子恢复：远端 v0.2.187 hookPanelOffset，0.2.192 旧特殊
  * 全删时误删，山口 2026-12-27 点名恢复）。
  */
@@ -34,19 +34,19 @@ public final class MuseBarHook {
 
     private MuseBarHook() {}
 
-    // 锚点类名按官方包 21.0.0.28.138 拆包；宿主更新混淆改名时
+    // 锚点类名按官方包 21.0.0.30.138 拆包；宿主更新混淆改名时
     // rediscoverBarClass 按签名形状在 dex 里重认后改写这两个值，
     // 不猜新名（2027-01-02 山口真机 0.2.223 Muse 还是没生效，
     // 宿主已更新到 21.0.0.30.138 一代）。
-    private static volatile String CLS_BAR = "X.1Fu";
-    private static volatile String CLS_TAB_ENUM = "X.1DA";
+    private static volatile String CLS_BAR = "X.1Fv";
+    private static volatile String CLS_TAB_ENUM = "X.1DB";
 
     static String barClassName() { return CLS_BAR; }
     static String tabEnumClassName() { return CLS_TAB_ENUM; }
-    private static final String CLS_BAR_HOST = "X.19G";
-    private static final String CLS_PILL_LAMBDA = "X.10V";
-    private static final String CLS_BG = "X.2UG";
-    private static final String CLS_PANEL = "X.1Je";
+    private static final String CLS_BAR_HOST = "X.19H";
+    private static final String CLS_PILL_LAMBDA = "X.10W";
+    private static final String CLS_BG = "X.2UI";
+    private static final String CLS_PANEL = "X.1Jf";
     private static final String KEY_PARAM = "AuraTabRootNavKey";
 
     private static final AtomicInteger BAR_HITS = new AtomicInteger();
@@ -88,18 +88,18 @@ public final class MuseBarHook {
     private static final ThreadLocal<Integer> IN_BAR = new ThreadLocal<Integer>();
 
     /**
-     * 正在 compose pill 宿主（X/19G.A00 / X/10V.invoke，栏外一层）：
+     * 正在 compose pill 宿主（X/19H.A00 / X/10W.invoke，栏外一层）：
      * 底色不只 pill 自己那块，宿主容器/渐变带也在这一层画（真机：pill
      * 背景剥了底色还在），所以宿主期间的背景一并剥。
      */
     private static final ThreadLocal<Integer> IN_HOST = new ThreadLocal<Integer>();
 
     /**
-     * 正在 compose 状态胶囊（X/2no.invoke / X/2nt.A05/A06 /
-     * X/2dc.A02，官方包 21.0.0.28.138 拆包定准）：胶囊背景
-     * X/2UG.A03 主题实色 A08、高度 32dp（A02）或内容高
+     * 正在 compose 状态胶囊（X/2ng.invoke / X/2nl.A05/A06 /
+     * X/2df.A02，官方包 21.0.0.30.138 拆包定准）：胶囊背景
+     * X/2UI.A03 主题实色 A08、高度 32dp（A02）或内容高
      * （A06），旧几何判据高 36dp 起认不到 32dp 那颗、宽超
-     * 220dp 也认不到，认不到就没人压 alpha；外层 X/2no 还
+     * 220dp 也认不到，认不到就没人压 alpha；外层 X/2ng 还
      * 有 AnimatedVisibility 淡入淡出 150ms（fadeIn 初值 0、
      * fadeOut 目标 0，isPillHidden/isCompactAvatar 切换时
      * 整颗胶囊淡到完全透明）。山口 2026-12-28 12:24 真机
@@ -163,12 +163,65 @@ public final class MuseBarHook {
     private static volatile boolean cellsHooked = false;
     private static volatile boolean bgHooked = false;
     private static volatile boolean panelHooked = false;
-    private static volatile boolean extrasDone = false;
+    // 每个修改点逐个记账（2027-01-02 山口真机 0.2.225：Muse
+    // 只识别了 Dock、其它修改过的都没生效）。旧路 extrasDone
+    // 在装之前就置 true、install 在整条栏+单格挂上后直接早退，
+    // 其它钩子装不上既不重试、汇总行也不报，宿主 21.0.0.30.138
+    // 混淆改名后全静默失效。现在每个修改点单独记账，装不上
+    // 入口有界重试只补没挂上的，汇总关键行一轮说清每个点。
+    private static final String[] EXTRA_NAMES = {
+            "pill显隐", "宿主背景范围", "其它背景路径", "对话框整框抬高",
+            "审批框跟随", "文件状态行", "状态胶囊作用域", "对话框链背景",
+            "回到底部箭头", "五页底部留白", "骨架留白实测",
+            "内容底部让开", "底部底色带实测", "导航栏底色",
+    };
+    private static final java.util.Set<String> EXTRA_OK =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static volatile String lastHookSummary = "";
+    // 多子钩子修改点逐个记账：重试只补没挂上的子钩子，
+    // 已挂上的不重复挂（内容让开重复挂会叠加留白）。
+    private static volatile boolean hostScopeOk = false;
+    private static volatile boolean pillScopeOk = false;
+    private static volatile boolean extraBg18kOk = false;
+    private static volatile boolean extraBg001Ok = false;
+    private static volatile boolean pillFadeInOk = false;
+    private static volatile boolean pillFadeOutOk = false;
+    private static final java.util.Set<String> PILL_SCOPE_OK =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static volatile boolean lazyColumnOk = false;
+    private static volatile boolean lazyGridOk = false;
+
+    /** 全部修改点都挂上才算齐（Dock 铺设只看 installed()）。 */
+    public static boolean allInstalled() {
+        if (!barHooked || !cellsHooked || !bgHooked || !panelHooked) {
+            return false;
+        }
+        for (String n : EXTRA_NAMES) {
+            if (!EXTRA_OK.contains(n)) return false;
+        }
+        return true;
+    }
+
+    private static String hookSummary() {
+        StringBuilder b = new StringBuilder("Muse:修改点钩子汇总");
+        b.append(" 整条栏=").append(barHooked)
+                .append(" 单格=").append(cellsHooked)
+                .append(" 背景=").append(bgHooked)
+                .append(" 侧栏偏移=").append(panelHooked);
+        for (String n : EXTRA_NAMES) {
+            b.append(' ').append(n).append('=')
+                    .append(EXTRA_OK.contains(n));
+        }
+        b.append(" 锚点类=").append(CLS_BAR);
+        return b.toString();
+    }
     private static volatile ClassLoader rediscoverTriedCl = null;
     private static volatile boolean rediscovering = false;
 
     public static synchronized int install(ClassLoader cl) {
-        if (barHooked && cellsHooked) return hooked;
+        if (allInstalled()) return hooked;
         // 逐钩子记账、不整套锁死（2027-01-02 山口真机 0.2.223
         // Muse 还是没生效什么都没有）：上一版探到锚点类就先
         // installed=true 再装钩子，类在但方法签名变了（宿主更新
@@ -191,22 +244,28 @@ public final class MuseBarHook {
         if (!cellsHooked) cellsHooked = hookCells(cl) > 0;
         if (!bgHooked) bgHooked = hookBackground(cl) > 0;
         if (!panelHooked) panelHooked = hookPanelOffset(cl) > 0;
-        if (!extrasDone) {
-            extrasDone = true;
-            hookPillVisibility(cl);
-            hookHostScope(cl);
-            hookExtraBackgroundPaths(cl);
-            hookComposerBox(cl);
-            hookApprovalBanner(cl);
-            hookFileStatusRow(cl);
-            hookStatusPillScope(cl);
-            hookComposerChain(cl);
-            hookScrollArrow(cl);
-            hookTabRootContentPadding(cl);
-            hookContentPaddingMeasure(cl);
-            hookLazyContentClearance(cl);
-            hookBottomBaseNode(cl);
-            hookNavColor();
+        // 逐个补没挂上的修改点；一个抛异常不挡后面的，
+        // 装不上不锁死，入口下一轮重试只补缺的。
+        tryExtra("pill显隐", () -> hookPillVisibility(cl));
+        tryExtra("宿主背景范围", () -> hookHostScope(cl));
+        tryExtra("其它背景路径", () -> hookExtraBackgroundPaths(cl));
+        tryExtra("对话框整框抬高", () -> hookComposerBox(cl));
+        tryExtra("审批框跟随", () -> hookApprovalBanner(cl));
+        tryExtra("文件状态行", () -> hookFileStatusRow(cl));
+        tryExtra("状态胶囊作用域", () -> hookStatusPillScope(cl));
+        tryExtra("对话框链背景", () -> hookComposerChain(cl));
+        tryExtra("回到底部箭头", () -> hookScrollArrow(cl));
+        tryExtra("五页底部留白", () -> hookTabRootContentPadding(cl));
+        tryExtra("骨架留白实测", () -> hookContentPaddingMeasure(cl));
+        tryExtra("内容底部让开", () -> hookLazyContentClearance(cl));
+        tryExtra("底部底色带实测", () -> hookBottomBaseNode(cl));
+        tryExtra("导航栏底色", () -> hookNavColor());
+        String summary = hookSummary();
+        if (!summary.equals(lastHookSummary)) {
+            lastHookSummary = summary;
+            Glass.key(summary + " 第" + installAttempts + "次"
+                    + (allInstalled() ? " 全部修改点已挂上"
+                            : " 没挂上的入口继续有界重试，不锁死"));
         }
         hooked = (barHooked ? 1 : 0) + (cellsHooked ? 1 : 0)
                 + (bgHooked ? 1 : 0) + (panelHooked ? 1 : 0);
@@ -227,6 +286,19 @@ public final class MuseBarHook {
     }
 
     public static boolean installed() { return barHooked && cellsHooked; }
+
+    private interface ExtraHook { boolean run(); }
+
+    private static void tryExtra(String name, ExtraHook hook) {
+        if (EXTRA_OK.contains(name)) return;
+        try {
+            if (hook.run()) EXTRA_OK.add(name);
+        } catch (Throwable t) {
+            Glass.warnOnce("muse-extra-" + name,
+                    "Muse:修改点钩子异常 " + name + " " + t
+                            + " 入口下一轮重试，不锁死");
+        }
+    }
 
     /**
      * 锚点重认：宿主更新混淆类改名时，在宿主 dex 里按签名形状
@@ -471,8 +543,8 @@ public final class MuseBarHook {
     }
 
     /**
-     * 背景 modifier：X/2UG.A03(Modifier,Shape,long) 纯色背景 +
-     * X/2UG.A02(Modifier,Brush,Shape) 渐变背景。
+     * 背景 modifier：X/2UI.A03(Modifier,Shape,long) 纯色背景 +
+     * X/2UI.A02(Modifier,Brush,Shape) 渐变背景。
      * 栏内/宿主期间剥掉（底色不画）；范围外不压，不动页面其它背景。
      * 认方法必须带名字+首参 Modifier：同类 A00(Composer,Modifier,long)
      * 第三参也是 long，只按参数个数认会钩错。
@@ -483,7 +555,7 @@ public final class MuseBarHook {
             int n = 0;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
-                if (pt.length != 3 || !pt[0].getName().equals("X.3du")) continue;
+                if (pt.length != 3 || !pt[0].getName().equals("X.4OW")) continue;
                 if ("A03".equals(m.getName()) && pt[2] == long.class) {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
@@ -581,9 +653,9 @@ public final class MuseBarHook {
     private static volatile Class<?> TOP_FIELD_OWNER;
     private static volatile Method TOP_GET_VALUE;
 
-    /** pill 宿主两层（X/19G.A00 + X/10V.invoke）compose 期间标记，背景剥除范围。 */
-    private static void hookHostScope(ClassLoader cl) {
-        try {
+    /** pill 宿主两层（X/19H.A00 + X/10W.invoke）compose 期间标记，背景剥除范围。 */
+    private static boolean hookHostScope(ClassLoader cl) {
+        if (!hostScopeOk) try {
             Class<?> host = Class.forName(CLS_BAR_HOST, false, cl);
             for (Method m : host.getDeclaredMethods()) {
                 if (m.getParameterCount() == 7
@@ -613,13 +685,14 @@ public final class MuseBarHook {
                         }
                     });
                     Glass.log("Muse:宿主背景剥除范围 已挂 类=" + CLS_BAR_HOST);
+                    hostScopeOk = true;
                     break;
                 }
             }
         } catch (Throwable t) {
             Glass.warnOnce("muse-host-scope", "Muse:宿主背景剥除范围 挂不上 " + t + " 底色可能还在");
         }
-        try {
+        if (!pillScopeOk) try {
             Class<?> lambda = Class.forName(CLS_PILL_LAMBDA, false, cl);
             for (Method m : lambda.getDeclaredMethods()) {
                 if ("invoke".equals(m.getName()) && m.getParameterCount() == 3) {
@@ -627,7 +700,7 @@ public final class MuseBarHook {
                     Hooks.hook(m).intercept(chain -> {
                         // 当前顶层页面实测：pill 宿主 lambda 捕获
                         // topNonOverlay delegate（官方包拆包
-                        // X/10V 字段），getValue 就是当前顶层
+                        // X/10W 字段），getValue 就是当前顶层
                         // 页面 key。进空间详情它变
                         // ArtifactsDetailScreenKey，Dock 跟着藏；
                         // pillVisible 在空间页不变（原生 pill
@@ -689,16 +762,25 @@ public final class MuseBarHook {
                             exit(IN_HOST);
                         }
                     });
+                    pillScopeOk = true;
                     break;
                 }
             }
         } catch (Throwable t) {
             Glass.warnOnce("muse-pill-scope", "Muse:pill背景剥除范围 挂不上 " + t);
         }
+        if (!hostScopeOk || !pillScopeOk) {
+            Glass.warnOnce("muse-host-scope-part",
+                    "Muse:宿主背景范围没齐 宿主=" + hostScopeOk
+                            + " pill宿主=" + pillScopeOk
+                            + " 类=" + CLS_BAR_HOST + "/" + CLS_PILL_LAMBDA
+                            + " 入口下一轮只补没挂上的");
+        }
+        return hostScopeOk && pillScopeOk;
     }
 
 
-    /** 侧栏控制器 X/1Je.A00()：原生 pill 右移量（px），Dock 同步右移。 */
+    /** 侧栏控制器 X/1Jf.A00()：原生 pill 右移量（px），Dock 同步右移。 */
     private static int hookPanelOffset(ClassLoader cl) {
         try {
             Class<?> c = Class.forName(CLS_PANEL, false, cl);
@@ -732,7 +814,7 @@ public final class MuseBarHook {
     }
 
     /** pill 宿主 lambda 构造器：pillVisible 决定显隐；侧栏只右移不消失。 */
-    private static void hookPillVisibility(ClassLoader cl) {
+    private static boolean hookPillVisibility(ClassLoader cl) {
         try {
             Class<?> c = Class.forName(CLS_PILL_LAMBDA, false, cl);
             java.lang.reflect.Constructor<?> target = null;
@@ -747,7 +829,7 @@ public final class MuseBarHook {
             if (target == null) {
                 Glass.warnOnce("muse-pill-ctor",
                         "Muse:pill显隐钩子 构造签名对不上 类=" + CLS_PILL_LAMBDA);
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -764,9 +846,11 @@ public final class MuseBarHook {
                 return chain.proceed(chain.getArgs().toArray());
             });
             Glass.log("Muse:pill显隐钩子 已挂 类=" + CLS_PILL_LAMBDA);
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-pill-hook",
                     "Muse:pill显隐钩子 挂不上 类=" + CLS_PILL_LAMBDA + " " + t);
+            return false;
         }
     }
 
@@ -828,15 +912,15 @@ public final class MuseBarHook {
     private static Object[] modParts(ClassLoader cl) throws Exception {
         Object[] hit = MOD_PARTS;
         if (hit != null && hit[0] == cl) return hit;
-        Class<?> mod = Class.forName("X.3du", false, cl);
+        Class<?> mod = Class.forName("X.4OW", false, cl);
         Object empty = mod.getField("A00").get(null);
-        Method then = mod.getMethod("B0u", mod);
+        Method then = mod.getMethod("B0q", mod);
         then.setAccessible(true);
         Method a01 = null;
-        Class<?> offset = Class.forName("X.3SE", false, cl);
+        Class<?> offset = Class.forName("X.3S5", false, cl);
         for (Method m : offset.getDeclaredMethods()) {
             Class<?>[] pt = m.getParameterTypes();
-            if (pt.length == 3 && pt[0].getName().equals("X.3du")
+            if (pt.length == 3 && pt[0].getName().equals("X.4OW")
                     && pt[1] == float.class && pt[2] == float.class
                     && "A01".equals(m.getName())) {
                 a01 = m;
@@ -850,7 +934,7 @@ public final class MuseBarHook {
     }
 
     /**
-     * modifier 链重建：字段遍历收集元素，背景元素 X/39r（2UG.A03/A02
+     * modifier 链重建：字段遍历收集元素，背景元素 X/39X（2UG.A03/A02
      * 建的那种）直接摘掉（去底色）。父层建好传进来的链不在 compose
      * 范围内，只能这样摘。cnt[0] 回报实际摘了几个背景元素，0 就是
      * 没摘到，日志说真话。
@@ -861,7 +945,7 @@ public final class MuseBarHook {
         try {
             Object[] parts = modParts(cl);
             Class<?> modCls = (Class<?>) parts[1];
-            // 真机日志（0.2.152）：fold 方法按 X.84D 签名找不到、链背景
+            // 真机日志（0.2.152）：fold 方法按 X.8Ji 签名找不到、链背景
             // 摘 0 个。改走字段遍历：CombinedModifier 的外/内层字段类型
             // 都是 modifier 接口，递归展开到叶子元素，不靠 fold 签名。
             final java.util.List<Object> elements = new java.util.ArrayList<Object>();
@@ -872,7 +956,7 @@ public final class MuseBarHook {
                                 + modifier.getClass().getName());
                 return modifier;
             }
-            // 链里到底有什么元素记一行：底色若不在 X.39r 里，
+            // 链里到底有什么元素记一行：底色若不在 X.39X 里，
             // 日志直接报出链元素类名，不用再猜。
             StringBuilder sb = new StringBuilder();
             for (Object e : elements) {
@@ -885,7 +969,7 @@ public final class MuseBarHook {
             java.util.List<Object> keep = new java.util.ArrayList<Object>();
             boolean changed = false;
             for (Object e : elements) {
-                if (e != null && "X.39r".equals(e.getClass().getName())) {
+                if (e != null && "X.39X".equals(e.getClass().getName())) {
                     cnt[0]++;
                     changed = true;
                 } else if (e != null) {
@@ -904,17 +988,17 @@ public final class MuseBarHook {
     }
 
     /**
-     * 其它背景路径：X/18J.A04(Modifier,Shape,颜色) 是 background+clip，
+     * 其它背景路径：X/18K.A04(Modifier,Shape,颜色) 是 background+clip，
      * X/001.A0E(Modifier,颜色) 是纯色 background。栏内/宿主期间一并剥
      * （底色也可能走这两条）；范围外不压，不动页面其它背景。
      */
-    private static void hookExtraBackgroundPaths(ClassLoader cl) {
-        try {
-            Class<?> c = Class.forName("X.18J", false, cl);
+    private static boolean hookExtraBackgroundPaths(ClassLoader cl) {
+        if (!extraBg18kOk) try {
+            Class<?> c = Class.forName("X.18K", false, cl);
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A04".equals(m.getName()) && pt.length == 3
-                        && pt[0].getName().equals("X.3du") && pt[2] == long.class) {
+                        && pt[0].getName().equals("X.4OW") && pt[2] == long.class) {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
@@ -929,18 +1013,19 @@ public final class MuseBarHook {
                         }
                         return chain.proceed(args);
                     });
+                    extraBg18kOk = true;
                     break;
                 }
             }
         } catch (Throwable t) {
-            Glass.warnOnce("muse-extra-bg-18j", "Muse:其它背景路径钩子挂不上 类=X.18J " + t);
+            Glass.warnOnce("muse-extra-bg-18j", "Muse:其它背景路径钩子挂不上 类=X.18K " + t);
         }
-        try {
+        if (!extraBg001Ok) try {
             Class<?> c = Class.forName("X/001".replace('/', '.'), false, cl);
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A0E".equals(m.getName()) && pt.length == 2
-                        && pt[0].getName().equals("X.3du") && pt[1] == long.class) {
+                        && pt[0].getName().equals("X.4OW") && pt[1] == long.class) {
                     m.setAccessible(true);
                     Hooks.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
@@ -953,12 +1038,20 @@ public final class MuseBarHook {
                         }
                         return chain.proceed(args);
                     });
+                    extraBg001Ok = true;
                     break;
                 }
             }
         } catch (Throwable t) {
             Glass.warnOnce("muse-extra-bg-001", "Muse:其它背景路径钩子挂不上 类=X/001 " + t);
         }
+        if (!extraBg18kOk || !extraBg001Ok) {
+            Glass.warnOnce("muse-extra-bg-part",
+                    "Muse:其它背景路径没齐 18K=" + extraBg18kOk
+                            + " 001=" + extraBg001Ok
+                            + " 入口下一轮只补没挂上的");
+        }
+        return extraBg18kOk && extraBg001Ok;
     }
 
 
@@ -966,8 +1059,8 @@ public final class MuseBarHook {
     // ------------------------------------------------------------------ 对话框抬高
     // 来源：旧成功路子恢复（远端 v0.2.187 MuseBarHook.hookComposerBox，
     // 0.2.152 真机日志对话框抬高命中 2 次；后在基础五件清理里被删）。
-    // 钩通用 Box X/11v.A03，只认内容是对话框整列 X/1E0（或简化版
-    // X/1E7，被 X/84W 包装时解 A01 字段）的那一次，offset 放 modifier
+    // 钩通用 Box X/11w.A03，只认内容是对话框整列 X/1E1（或简化版
+    // X/1E8，被 X/8K0 包装时解 A01 字段）的那一次，offset 放 modifier
     // 链最外层整框抬，形状/背景/内部布局不动。
     // 与旧版差别只在抬高量：旧版固定 -4dp（当时骨架留白还在、对话框
     // 本就在底栏上方）；现在第 30 参 drawBehindNavigationBars=true
@@ -977,10 +1070,10 @@ public final class MuseBarHook {
     // 原生底边本就停在屏底上方（自带导航/底栏让开，约 44dp），
     // -64 等于重复抬一遍；实测修正又只在下一次重组才生效、没人
     // 触发重组，截图时还停在 -64。0.2.198 改 offset 布局 lambda
-    // （X/3SE.A03 + Proxy Function1）后真机 Muse 闪退（推测：
+    // （X/3S5.A03 + Proxy Function1）后真机 Muse 闪退（推测：
     // 布局时宿主拆 IntOffset 返回值/代理 lambda 任一环对不上就
     // 在宿主布局里崩，我们的 try/catch 兜不到布局线程那一崩）。
-    // 紧急改回 0.2.197 真机没闪的固定 offset（X/3SE.A01），
+    // 紧急改回 0.2.197 真机没闪的固定 offset（X/3S5.A01），
     // Proxy lambda 整套删除；实测修正靠下一次重组（打字/滚动/
     // 审批出现都会重组）读新 offset，停位先 -32dp 估、量到后
     // 重组修正到停 Dock 顶边上方 4dp。宁可停位慢一帧修正，
@@ -1111,22 +1204,22 @@ public final class MuseBarHook {
                 && android.os.SystemClock.uptimeMillis() - trippedAtMs < 10000L;
     }
 
-    private static void hookComposerBox(final ClassLoader cl) {
+    private static boolean hookComposerBox(final ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.11v", false, cl);
+            Class<?> c = Class.forName("X.11w", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A03".equals(m.getName()) && pt.length == 5
-                        && pt[1].getName().equals("X.3du")) {
+                        && pt[1].getName().equals("X.4OW")) {
                     target = m;
                     break;
                 }
             }
             if (target == null) {
                 Glass.warnOnce("muse-composer-box-nomethod",
-                        "Muse:对话框整框抬高钩子 找不到A03 类=X.11v 对话框可能点不到");
-                return;
+                        "Muse:对话框整框抬高钩子 找不到A03 类=X.11w 对话框可能点不到");
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -1215,29 +1308,31 @@ public final class MuseBarHook {
                     throw t;
                 }
             });
-            Glass.log("Muse:对话框整框抬高钩子 已挂 类=X.11v");
+            Glass.log("Muse:对话框整框抬高钩子 已挂 类=X.11w");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-composer-box-hook",
                     "Muse:对话框整框抬高钩子挂不上 " + t);
+            return false;
         }
     }
 
     // 别的对话弹审批框（2026-12-29 21:28 山口截图+21:29/21:30
     // 确认：审批框跟随对话框抬高，整块在 Dock 上面）。官方包
-    // 21.0.0.28.138 拆包定准：审批 banner 宿主 X/0MC.A00
-    // (Composer,Modifier,模式X/0MB,String,内容,II)，模式
+    // 21.0.0.30.138 拆包定准：审批 banner 宿主 X/0MD.A00
+    // (Composer,Modifier,模式X/0MC,String,内容,II)，模式
     // AboveComposer(ordinal 0)/Standalone(1)；banner 本体
-    // X/0MA.A00(Composer,Modifier,模式,String,List,II)，
+    // X/0MB.A00(Composer,Modifier,模式,String,List,II)，
     // AboveComposer 高 64dp、顶圆角 24dp，宿主给内容加
     // top padding 30dp，审批框露一截在对话框上方、其余被
     // 对话框盖住，是原生连在一起的样子。对话框被本模块
     // offset 抬到 Dock 顶边上方 4dp，审批框没人抬，还停在
     // 原生位置，整块落到 Dock 后面只露边（截图量测：审批
     // 框 x38..906/y1817..1965、Dock y1827..1980，图宽 945）。
-    // 改法只 Muse 分类：钩 X/0MA.A00，AboveComposer 时把
+    // 改法只 Muse 分类：钩 X/0MB.A00，AboveComposer 时把
     // 同一份对话框 offset 放 modifier 链最外层，审批框跟随
     // 对话框抬高、相对位置照原生，整块在 Dock 上面。
-    // 宿主调 X/0MA 时 modifier 传 null、默认位 i2&8 置位，
+    // 宿主调 X/0MB 时 modifier 传 null、默认位 i2&8 置位，
     // 本体见默认位就把 modifier 换回空链——只换 modifier
     // 不清默认位 offset 会被丢掉，必须同时清 args[6] 的 8。
     // Standalone 模式不在对话框上方，不动。arg30 底色代码
@@ -1249,15 +1344,15 @@ public final class MuseBarHook {
     private static volatile int approvalGuardTripCount;
     private static volatile float approvalLoggedOffsetDp = Float.NaN;
 
-    private static void hookApprovalBanner(final ClassLoader cl) {
+    private static boolean hookApprovalBanner(final ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.0MA", false, cl);
+            Class<?> c = Class.forName("X.0MB", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A00".equals(m.getName()) && pt.length == 7
-                        && pt[1].getName().equals("X.3du")
-                        && pt[2].getName().equals("X.0MB")
+                        && pt[1].getName().equals("X.4OW")
+                        && pt[2].getName().equals("X.0MC")
                         && pt[4] == java.util.List.class) {
                     target = m;
                     break;
@@ -1265,9 +1360,9 @@ public final class MuseBarHook {
             }
             if (target == null) {
                 Glass.warnOnce("muse-approval-banner-nomethod",
-                        "Muse:审批框跟随抬高钩子 找不到A00 类=X.0MA"
+                        "Muse:审批框跟随抬高钩子 找不到A00 类=X.0MB"
                                 + " 别的对话弹审批框可能还露在Dock后面");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -1347,29 +1442,31 @@ public final class MuseBarHook {
                     throw t;
                 }
             });
-            Glass.log("Muse:审批框跟随对话框抬高钩子 已挂 类=X.0MA");
+            Glass.log("Muse:审批框跟随对话框抬高钩子 已挂 类=X.0MB");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-approval-banner-hook",
                     "Muse:审批框跟随抬高钩子挂不上 " + t
                             + " 别的对话弹审批框可能还露在Dock后面");
+            return false;
         }
     }
 
     // 文件三选项状态行跟随抬高（2026-12-30 12:50 山口截图：
     // 文件分享/保存到 Google 云端硬盘/下载三个选项都会出现
     // 对话框下面那一行，也要跟随抬高）。官方包
-    // 21.0.0.28.138 拆包定准：状态行组件
-    // X/1YO.A01(Composer,Modifier,状态X/0Ie,II)，状态枚举
-    // X/1QL 五种文案（正在准备分享/正在保存到 Google
+    // 21.0.0.30.138 拆包定准：状态行组件
+    // X/1YP.A01(Composer,Modifier,状态X/0If,II)，状态枚举
+    // X/1QF 五种文案（正在准备分享/正在保存到 Google
     // 云端硬盘/正在下载/正在准备 PDF/正在下载为 HTML），
-    // 三个选项共用同一行。唯一真调用处在对话屏 X/1RY：
+    // 三个选项共用同一行。唯一真调用处在对话屏 X/1Rm：
     // modifier=align BottomCenter+padding bottom=
     // $composerHeight+8dp，原生贴在对话框顶边上方，是
     // 对话框的兄弟覆盖层、不在对话框整框里面。对话框被
     // 本模块 offset 抬到 Dock 顶边上方 4dp，状态行没人
     // 抬，还停在原生对话框顶边位置，正好落到 Dock 顶边
     // 被盖住只透出一行字（截图 Dock 后面那行）。
-    // 改法只 Muse 分类：钩 X/1YO.A01，把同一份对话框
+    // 改法只 Muse 分类：钩 X/1YP.A01，把同一份对话框
     // offset 放 modifier 链最外层，状态行跟随对话框抬高、
     // 相对位置照原生，整行在 Dock 上面。本体见 $default
     // args[4] bit1 就把 modifier 换回空链，只换 modifier
@@ -1384,24 +1481,24 @@ public final class MuseBarHook {
     private static volatile int fileStatusGuardTripCount;
     private static volatile float fileStatusLoggedOffsetDp = Float.NaN;
 
-    private static void hookFileStatusRow(final ClassLoader cl) {
+    private static boolean hookFileStatusRow(final ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.1YO", false, cl);
+            Class<?> c = Class.forName("X.1YP", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A01".equals(m.getName()) && pt.length == 5
-                        && pt[1].getName().equals("X.3du")
-                        && pt[2].getName().equals("X.0Ie")) {
+                        && pt[1].getName().equals("X.4OW")
+                        && pt[2].getName().equals("X.0If")) {
                     target = m;
                     break;
                 }
             }
             if (target == null) {
                 Glass.warnOnce("muse-file-status-nomethod",
-                        "Muse:文件状态行跟随抬高钩子 找不到A01 类=X.1YO"
+                        "Muse:文件状态行跟随抬高钩子 找不到A01 类=X.1YP"
                                 + " 分享/保存/下载那一行可能还露在Dock后面");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -1484,22 +1581,24 @@ public final class MuseBarHook {
                     throw t;
                 }
             });
-            Glass.log("Muse:文件状态行跟随对话框抬高钩子 已挂 类=X.1YO");
+            Glass.log("Muse:文件状态行跟随对话框抬高钩子 已挂 类=X.1YP");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-file-status-hook",
                     "Muse:文件状态行跟随抬高钩子挂不上 " + t
                             + " 分享/保存/下载那一行可能还露在Dock后面");
+            return false;
         }
     }
 
-    /** Box 内容是不是对话框：直接是 X/1E0/X/1E7，或被 X/84W 包装（A01 字段）。 */
+    /** Box 内容是不是对话框：直接是 X/1E1/X/1E8，或被 X/8K0 包装（A01 字段）。 */
     private static boolean isComposerContent(Object content) {
         try {
             Object o = content;
             for (int i = 0; i < 3 && o != null; i++) {
                 String n = o.getClass().getName();
-                if ("X.1E0".equals(n) || "X.1E7".equals(n)) return true;
-                if (!"X.84W".equals(n)) return false;
+                if ("X.1E1".equals(n) || "X.1E8".equals(n)) return true;
+                if (!"X.8K0".equals(n)) return false;
                 java.lang.reflect.Field f = o.getClass().getField("A01");
                 f.setAccessible(true);
                 o = f.get(o);
@@ -1509,7 +1608,7 @@ public final class MuseBarHook {
         return false;
     }
 
-    /** 固定 offset(0,offDp) modifier 本体（X/3SE.A01，0.2.197 真机没闪）。 */
+    /** 固定 offset(0,offDp) modifier 本体（X/3S5.A01，0.2.197 真机没闪）。 */
     private static Object fixedOffsetModifier(ClassLoader cl, float offDp) {
         try {
             Object[] parts = modParts(cl);
@@ -1540,27 +1639,28 @@ public final class MuseBarHook {
     }
 
     /**
-     * 状态胶囊精确作用域（官方包 21.0.0.28.138 拆包）：
-     * X/2no.invoke 是 HatchStatusPill 外层，里面
+     * 状态胶囊精确作用域（官方包 21.0.0.30.138 拆包）：
+     * X/2ng.invoke 是 HatchStatusPill 外层，里面
      * AnimatedVisibility（AbstractC57613Ra.A07）enter=
      * fadeIn(tween150, 初值0)、exit=fadeOut(tween150, 目标0)，
-     * visible=!(isCompactAvatar||isPillHidden)；X/2nt.A05/A06
-     * 是胶囊容器（背景 X/2UG.A03 主题色 A08），X/2dc.A02 是
+     * visible=!(isCompactAvatar||isPillHidden)；X/2nl.A05/A06
+     * 是胶囊容器（背景 X/2UI.A03 主题色 A08），X/2df.A02 是
      * 文字胶囊（高 32dp，背景同 A08）。这四处 compose 期间
      * 标记 IN_PILL：背景创建压 90%（hookBackground 内），
-     * fadeIn/fadeOut 构造（X/3RW.A03/A0D）只在胶囊作用域内
+     * fadeIn/fadeOut 构造（X/3RN.A03/A0D）只在胶囊作用域内
      * 把 alpha 钳到 1，整颗胶囊不再淡到完全透明；出现/消失
      * 照原生 visible 切换，只是不再淡。其它页面的淡入淡出
      * 不在作用域内，不动。
      */
-    private static void hookStatusPillScope(ClassLoader cl) {
-        hookScopeMethod(cl, "X.2no", "invoke", 2);
-        hookScopeMethod(cl, "X.2nt", "A05", 12);
-        hookScopeMethod(cl, "X.2nt", "A06", 7);
-        hookScopeMethod(cl, "X.2dc", "A02", 7);
+    private static boolean hookStatusPillScope(ClassLoader cl) {
+        boolean ok = true;
+        ok &= hookScopeMethod(cl, "X.2ng", "invoke", 2);
+        ok &= hookScopeMethod(cl, "X.2nl", "A05", 12);
+        ok &= hookScopeMethod(cl, "X.2nl", "A06", 7);
+        ok &= hookScopeMethod(cl, "X.2df", "A02", 7);
         // fadeIn(spec, initialAlpha)：胶囊作用域内初值钳到 1。
-        try {
-            Class<?> c = Class.forName("X.3RW", false, cl);
+        if (!pillFadeInOk) try {
+            Class<?> c = Class.forName("X.3RN", false, cl);
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A03".equals(m.getName()) && pt.length == 2
@@ -1585,6 +1685,7 @@ public final class MuseBarHook {
                         }
                         return chain.proceed(args);
                     });
+                    pillFadeInOk = true;
                     break;
                 }
             }
@@ -1593,12 +1694,13 @@ public final class MuseBarHook {
                     "Muse:状态胶囊淡入钳制钩子挂不上 " + t
                             + " 胶囊出现时可能还会淡");
         }
+        ok &= pillFadeInOk;
         // fadeOut(spec)：目标 alpha 写死 0 在构造里，胶囊作用域
-        // 内按同结构重构目标 1 的 exit（X/3RY(X/3Ri(null,
-        // X/3Rd(spec,1f),null,null,空集,false))，照 A0D 原样
+        // 内按同结构重构目标 1 的 exit（X/3RP(X/3RZ(null,
+        // X/3RU(spec,1f),null,null,空集,false))，照 A0D 原样
         // 只改目标值）；构造失败退回原生 fadeOut 并记警告。
-        try {
-            Class<?> c = Class.forName("X.3RW", false, cl);
+        if (!pillFadeOutOk) try {
+            Class<?> c = Class.forName("X.3RN", false, cl);
             final ClassLoader fcl = cl;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
@@ -1628,6 +1730,7 @@ public final class MuseBarHook {
                         }
                         return chain.proceed(args);
                     });
+                    pillFadeOutOk = true;
                     break;
                 }
             }
@@ -1636,11 +1739,22 @@ public final class MuseBarHook {
                     "Muse:状态胶囊淡出钳制钩子挂不上 " + t
                             + " 胶囊消失时可能还会淡");
         }
+        ok &= pillFadeOutOk;
+        if (!ok) {
+            Glass.warnOnce("muse-pill-scope-part",
+                    "Muse:状态胶囊作用域没齐 已挂=" + PILL_SCOPE_OK
+                            + " 淡入=" + pillFadeInOk
+                            + " 淡出=" + pillFadeOutOk
+                            + " 入口下一轮只补没挂上的");
+        }
+        return ok;
     }
 
     /** 给指定类方法套 IN_PILL 作用域标记（compose 同线程嵌套）。 */
-    private static void hookScopeMethod(ClassLoader cl, String cls,
+    private static boolean hookScopeMethod(ClassLoader cl, String cls,
                                         String name, int paramCount) {
+        String key = cls + "." + name + "/" + paramCount;
+        if (PILL_SCOPE_OK.contains(key)) return true;
         try {
             Class<?> c = Class.forName(cls, false, cl);
             Method target = null;
@@ -1656,7 +1770,7 @@ public final class MuseBarHook {
                         "Muse:状态胶囊作用域钩子找不到 " + cls + "."
                                 + name + "/" + paramCount
                                 + " 胶囊90%可能压不上");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -1670,17 +1784,20 @@ public final class MuseBarHook {
                 }
             });
             Glass.log("Muse:状态胶囊作用域 已挂 " + cls + "." + name);
+            PILL_SCOPE_OK.add(key);
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-pill-scope-fail-" + cls + name,
                     "Muse:状态胶囊作用域钩子挂不上 " + cls + "."
                             + name + " " + t);
+            return false;
         }
     }
 
     /** 按 fadeOut 原结构构造目标 alpha=1 的 exit transition。 */
     private static Object fadeOutToOne(ClassLoader cl, Object spec) {
         try {
-            Class<?> rd = Class.forName("X.3Rd", false, cl);
+            Class<?> rd = Class.forName("X.3RU", false, cl);
             java.lang.reflect.Constructor<?> rdCtor = null;
             for (java.lang.reflect.Constructor<?> ctor
                     : rd.getDeclaredConstructors()) {
@@ -1690,7 +1807,7 @@ public final class MuseBarHook {
                     break;
                 }
             }
-            Class<?> ri = Class.forName("X.3Ri", false, cl);
+            Class<?> ri = Class.forName("X.3RZ", false, cl);
             java.lang.reflect.Constructor<?> riCtor = null;
             for (java.lang.reflect.Constructor<?> ctor
                     : ri.getDeclaredConstructors()) {
@@ -1699,7 +1816,7 @@ public final class MuseBarHook {
                     break;
                 }
             }
-            Class<?> ry = Class.forName("X.3RY", false, cl);
+            Class<?> ry = Class.forName("X.3RP", false, cl);
             java.lang.reflect.Constructor<?> ryCtor = null;
             for (java.lang.reflect.Constructor<?> ctor
                     : ry.getDeclaredConstructors()) {
@@ -1708,10 +1825,11 @@ public final class MuseBarHook {
                     break;
                 }
             }
-            Class<?> sets = Class.forName("X.83h", false, cl);
+            Class<?> sets = Class.forName("X.7vd", false, cl);
             Method emptySet = null;
             for (Method m : sets.getDeclaredMethods()) {
-                if ("A0D".equals(m.getName())
+                // 21.0.0.30.138：空集工厂 A0D 改名 A0C（X/83h->X/7vd）。
+                if ("A0C".equals(m.getName())
                         && m.getParameterCount() == 0) {
                     emptySet = m;
                     break;
@@ -1734,8 +1852,8 @@ public final class MuseBarHook {
 
     /**
      * 对话框背景精确压 90%（官方包拆包）：对话框整列父层
-     * X/1E1.invoke(Modifier,Composer,Integer) 的 modifier 是
-     * 调用方传进来的对话框容器链，背景元素 X/39r 就在这条链
+     * X/1E2.invoke(Modifier,Composer,Integer) 的 modifier 是
+     * 调用方传进来的对话框容器链，背景元素 X/39X 就在这条链
      * 里（或在更外层 Surface，链里没有时日志报链元素、靠
      * 节点身份记忆兜底）。山口 2026-12-28 12:24 真机
      * 0.2.201：对话框偶尔变实色——旧路只靠绘制节点几何认框
@@ -1744,23 +1862,23 @@ public final class MuseBarHook {
      * 直接写成 230（渐变压色标），元素其余字段原样重构，
      * 形状/位置/抬高不动；链里没有背景元素如实记日志。
      */
-    private static void hookComposerChain(final ClassLoader cl) {
+    private static boolean hookComposerChain(final ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.1E1", false, cl);
+            Class<?> c = Class.forName("X.1E2", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("invoke".equals(m.getName()) && pt.length == 3
-                        && pt[0].getName().equals("X.3du")) {
+                        && pt[0].getName().equals("X.4OW")) {
                     target = m;
                     break;
                 }
             }
             if (target == null) {
                 Glass.warnOnce("muse-composer-chain-nomethod",
-                        "Muse:对话框链背景钩子找不到X.1E1.invoke"
+                        "Muse:对话框链背景钩子找不到X.1E2.invoke"
                                 + " 对话框可能偶尔恢复实色");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -1781,16 +1899,18 @@ public final class MuseBarHook {
                 }
                 return chain.proceed(args);
             });
-            Glass.log("Muse:对话框链背景压90%钩子 已挂 类=X.1E1");
+            Glass.log("Muse:对话框链背景压90%钩子 已挂 类=X.1E2");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-composer-chain-hook",
                     "Muse:对话框链背景钩子挂不上 " + t
                             + " 对话框可能偶尔恢复实色");
+            return false;
         }
     }
 
     /**
-     * modifier 链里背景元素 X/39r 颜色 alpha 写成 230 重构链；
+     * modifier 链里背景元素 X/39X 颜色 alpha 写成 230 重构链；
      * 渐变 brush 压色标 alpha。链里没有背景元素返回 null 并
      * 记链元素日志（背景在更外层 Surface 时靠节点身份记忆）。
      */
@@ -1811,11 +1931,11 @@ public final class MuseBarHook {
         java.util.List<Object> out = new java.util.ArrayList<Object>();
         for (Object e : elements) {
             Object pressed = e;
-            if (e != null && "X.39r".equals(e.getClass().getName())) {
+            if (e != null && "X.39X".equals(e.getClass().getName())) {
                 Object color = fieldOf(e, "A01");
                 // 元素字段：A01=颜色 A02=brush A03=shape
-                // A04=onDraw lambda（官方包 X/39r 核对；节点
-                // X/39q 字段序不同，不要混）。
+                // A04=onDraw lambda（官方包 X/39X 核对；节点
+                // X/39W 字段序不同，不要混）。
                 Object elemBrush = fieldOf(e, "A02");
                 Object shape = fieldOf(e, "A03");
                 Object onDraw = fieldOf(e, "A04");
@@ -1886,13 +2006,13 @@ public final class MuseBarHook {
      * 一截；19:39 定口径：箭头位置也要和原生一样、相对对话框
      * 位置照原生不变，整体跟着对话框同步抬高，底边停 Dock 顶
      * 边上方 4dp 那套一起走，不单独给箭头发明新停位）。
-     * 箭头节点拆官方包 21.0.0.28.138 核对，不靠几何猜：
+     * 箭头节点拆官方包 21.0.0.30.138 核对，不靠几何猜：
      * HatchConversationScrollingKt.A0B(LazyListState,Composer,
-     * Modifier,X/1M8,Function0,I,I,J,J) 是箭头组合函数（内容
-     * lambda X/0Mp 带 $onScrolledToBottom，点击走 X/2F7 判别
-     * 值 21，统计标记 scroll_to_bottom_button）；调用方 X/1Rb
+     * Modifier,X/1M9,Function0,I,I,J,J) 是箭头组合函数（内容
+     * lambda X/0Mq 带 $onScrolledToBottom，点击走 X/2F7 判别
+     * 值 21，统计标记 scroll_to_bottom_button）；调用方 X/1Rp
      * 传的原生 Modifier = BoxScope.align(BottomCenter)
-     * .offset { IntOffset(0,-$bottomPadding.dp) }（X/2PI.A06=
+     * .offset { IntOffset(0,-$bottomPadding.dp) }（X/2PL.A06=
      * BiasAlignment(0,1) 已核对，X/2EZ 判别值 0 即
      * y=-bottomPadding）。根因：对话框整列被本模块 offset 抬
      * 高，箭头不在整列里、没跟着抬，还停原生 bottomPadding
@@ -1906,15 +2026,15 @@ public final class MuseBarHook {
      * 连在一起 90% 不透明、消息停整体上方保持。
      *
      * 2026-12-30 山口真机：箭头抬太高、也会回到低高度不稳定。
-     * 拆包定准根因：A0B 的 restart lambda X/2I0 捕获的是
+     * 拆包定准根因：A0B 的 restart lambda X/2I2 捕获的是
      * A0B 本次收到的 modifier，也就是已被本模块追加过固定
      * offset 的链；滚动让 A0B 自身状态失效 restart 时，宿主
      * 把这条旧链原样再传进 A0B，旧版钩子又无条件追加一份，
-     * 箭头一截一截往上叠。父层 X/1Rb 重新组合传回原生链时
+     * 箭头一截一截往上叠。父层 X/1Rp 重新组合传回原生链时
      * 又回到只加一份的低高度，所以太高和回低是同一件事。
      * 改法：追加前先剥掉链里本模块以前追加的固定 offset
-     * 元素 X/3SF（X/3SE.A01 建的，x=0、y<=0、A02=true；
-     * 原生箭头 offset 是 lambda 元素 X/3SD，不会被剥），
+     * 元素 X/3S6（X/3S5.A01 建的，x=0、y<=0、A02=true；
+     * 原生箭头 offset 是 lambda 元素 X/3S4，不会被剥），
      * 再追加当前一份，链里永远只有一份。防护冷却或不压
      * 原生时也先剥旧份再 proceed，真退回原生，不把已叠的
      * 份数留着。日志记剥掉几份、最终几份，下次截图还高
@@ -1924,12 +2044,12 @@ public final class MuseBarHook {
     private static volatile int scrollArrowStripCount = 0;
     private static volatile int scrollArrowLoggedRemoved = -1;
 
-    /** 按 CombinedModifier X/3dw 的外层 A00、内层 A01 顺序展开链。 */
+    /** 按 CombinedModifier X/4RA 的外层 A00、内层 A01 顺序展开链。 */
     private static void collectArrowElements(Object mod,
                                              java.util.List<Object> out,
                                              int depth) throws Exception {
         if (mod == null || depth > 64) return;
-        if ("X.3dw".equals(mod.getClass().getName())) {
+        if ("X.4RA".equals(mod.getClass().getName())) {
             collectArrowElements(fieldOf(mod, "A00"), out, depth + 1);
             collectArrowElements(fieldOf(mod, "A01"), out, depth + 1);
             return;
@@ -1938,7 +2058,7 @@ public final class MuseBarHook {
     }
 
     /**
-     * 剥掉箭头链里本模块以前追加的固定 offset X/3SF，返回
+     * 剥掉箭头链里本模块以前追加的固定 offset X/3S6，返回
      * 原生链；没剥到原样返回入参（不重建，免得无谓改
      * equals 让宿主多重组）。removed[0] 回报剥掉份数。
      */
@@ -1953,7 +2073,7 @@ public final class MuseBarHook {
         java.util.List<Object> keep = new java.util.ArrayList<Object>();
         for (Object e : elements) {
             boolean ours = false;
-            if (e != null && "X.3SF".equals(e.getClass().getName())) {
+            if (e != null && "X.3S6".equals(e.getClass().getName())) {
                 Object x = fieldOf(e, "A00");
                 Object y = fieldOf(e, "A01");
                 Object rtlAware = fieldOf(e, "A02");
@@ -1977,7 +2097,7 @@ public final class MuseBarHook {
         return result;
     }
 
-    private static void hookScrollArrow(final ClassLoader cl) {
+    private static boolean hookScrollArrow(final ClassLoader cl) {
         try {
             Class<?> c = Class.forName(
                     "com.facebook.aura.conversation.view."
@@ -1987,9 +2107,9 @@ public final class MuseBarHook {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A0B".equals(m.getName()) && pt.length == 9
                         && pt[0].getName().endsWith("LazyListState")
-                        && "X.3FT".equals(pt[1].getName())
-                        && "X.3du".equals(pt[2].getName())
-                        && "X.1M8".equals(pt[3].getName())
+                        && "X.3FH".equals(pt[1].getName())
+                        && "X.4OW".equals(pt[2].getName())
+                        && "X.1M9".equals(pt[3].getName())
                         && pt[4].getName().endsWith("Function0")
                         && pt[5] == int.class && pt[6] == int.class
                         && pt[7] == long.class && pt[8] == long.class) {
@@ -2002,7 +2122,7 @@ public final class MuseBarHook {
                         "Muse:回到底部箭头钩子找不到A0B"
                                 + " 类=HatchConversationScrollingKt"
                                 + " 箭头可能仍被对话框/Dock挡一截");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -2112,9 +2232,11 @@ public final class MuseBarHook {
             });
             Glass.log("Muse:回到底部箭头钩子 已挂"
                     + " 类=HatchConversationScrollingKt.A0B");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-scroll-arrow-hook",
                     "Muse:回到底部箭头钩子挂不上 " + t);
+            return false;
         }
     }
 
@@ -2496,24 +2618,24 @@ public final class MuseBarHook {
     }
 
     /**
-     * 五页底色真层（2026-12-27 拆官方包 21.0.0.28.138 定准）：
+     * 五页底色真层（2026-12-27 拆官方包 21.0.0.30.138 定准）：
      * 内容层底停在 2577/2512、屏高 2772，差 195px（60dp）后变
      * 260px（80dp），不是哪层颜色没压，是页面骨架底部留白 spacer
      * 把内容 Surface 挡在屏底上方，Dock 下方露出的就是整屏背景层
      * 那条（页面色 #FFFCFCFC，整屏层实测铺满 2772）。
-     * 链：五页共用骨架 X/190.A00（34 参）算 contentBottomPadding
+     * 链：五页共用骨架 X/191.A00（34 参）算 contentBottomPadding
      * = 第 30 参 drawBehindNavigationBars 为 true 时 0，否则
-     * 组合局部 X/19G.A00 的值（实测 60dp）+ 导航栏 inset
+     * 组合局部 X/19H.A00 的值（实测 60dp）+ 导航栏 inset
      * （实测后到 20dp，60+20=80dp 正好对上露出条从 195 变
-     * 260px）；传给页面骨架 lambda X/15Y 作 $contentBottomPadding，
-     * X/15Y 在内容 Surface 下放等高 spacer（X/0EL.A01）。
+     * 260px）；传给页面骨架 lambda X/15Z 作 $contentBottomPadding，
+     * X/15Z 在内容 Surface 下放等高 spacer（X/0EM.A01）。
      * 旧版改的是第 31 参 showStatusPill——原生本就 true，日志
      * 「原值=true→true 已清零」是假话，留白根本没动；参数名由
-     * 重启 lambda X/15m 字段核对（z5=drawBehindNavigationBars
+     * 重启 lambda X/15n 字段核对（z5=drawBehindNavigationBars
      * 第 30 参、z6=showStatusPill 第 31 参）。
      * 只钩这一处、只在 Muse 替换生效时把第 30 参置 true，spacer
      * 变 0、内容铺到屏底从 Dock 后面过；内容顶部位置/卡片不动。
-     * 是否真生效看 X/15Y 构造实测的 contentBottomPadding 和绘制
+     * 是否真生效看 X/15Z 构造实测的 contentBottomPadding 和绘制
      * 节点复查的露出条，不靠这一行自称清零。
      */
     private static final java.util.Set<String> TAB_ROOT_SEEN =
@@ -2521,9 +2643,9 @@ public final class MuseBarHook {
     /** 当前五页页名（骨架钩子记），复查行按页记露出，不跨页去重吞行。 */
     private static volatile String CURRENT_PAGE = "未知页";
 
-    private static void hookTabRootContentPadding(ClassLoader cl) {
+    private static boolean hookTabRootContentPadding(ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.190", false, cl);
+            Class<?> c = Class.forName("X.191", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
@@ -2537,11 +2659,11 @@ public final class MuseBarHook {
             }
             if (target == null) {
                 Glass.warnOnce("muse-tabroot-nomethod",
-                        "Muse:五页内容底部留白钩子找不到X.190.A00"
+                        "Muse:五页内容底部留白钩子找不到X.191.A00"
                                 + "（34参/第7参AuraTabRootNavKey"
                                 + "/第30参drawBehindNavigationBars）"
                                 + " 五页底色还在");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -2575,41 +2697,43 @@ public final class MuseBarHook {
                 }
                 return chain.proceed(args);
             });
-            Glass.log("Muse:五页底部留白钩子 已挂 类=X.190.A00 第30参");
+            Glass.log("Muse:五页底部留白钩子 已挂 类=X.191.A00 第30参");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-tabroot-hook",
                     "Muse:五页底部留白钩子挂不上 五页底色还在 " + t);
+            return false;
         }
     }
 
     /**
-     * 骨架留白实测：X/15Y 构造器第 6 参就是 $contentBottomPadding
-     * （dp float，第 3 参页面色 long、第 7 参 X/15s 内容角色，
+     * 骨架留白实测：X/15Z 构造器第 6 参就是 $contentBottomPadding
+     * （dp float，第 3 参页面色 long、第 7 参 X/15t 内容角色，
      * 拆包核对）。每页每值记一行：0 才算留白真清，>0 警告露出
      * 条约此高，不靠改参行自称。
      */
     private static final java.util.Set<String> PADDING_SEEN =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
-    private static void hookContentPaddingMeasure(ClassLoader cl) {
+    private static boolean hookContentPaddingMeasure(ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.15Y", false, cl);
+            Class<?> c = Class.forName("X.15Z", false, cl);
             java.lang.reflect.Constructor<?> target = null;
             for (java.lang.reflect.Constructor<?> ctor
                     : c.getDeclaredConstructors()) {
                 Class<?>[] pt = ctor.getParameterTypes();
                 if (pt.length == 31 && pt[3] == long.class
                         && pt[6] == float.class
-                        && "X.15s".equals(pt[7].getName())) {
+                        && "X.15t".equals(pt[7].getName())) {
                     target = ctor;
                     break;
                 }
             }
             if (target == null) {
                 Glass.warnOnce("muse-padding-measure-nomethod",
-                        "Muse:骨架留白实测钩子找不到X.15Y构造器"
+                        "Muse:骨架留白实测钩子找不到X.15Z构造器"
                                 + "（31参/第6参float）留白是否清零量不到");
-                return;
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -2637,11 +2761,13 @@ public final class MuseBarHook {
                 }
                 return chain.proceed(chain.getArgs().toArray());
             });
-            Glass.log("Muse:骨架留白实测钩子 已挂 类=X.15Y");
+            Glass.log("Muse:骨架留白实测钩子 已挂 类=X.15Z");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-padding-measure-hook",
                     "Muse:骨架留白实测钩子挂不上 " + t
                             + " 留白是否清零量不到");
+            return false;
         }
     }
 
@@ -2651,8 +2777,8 @@ public final class MuseBarHook {
      * 旧代码没有成功路子：v0.2.187 时骨架留白还在、内容本就停在
      * 原生栏上方，没有内容让开代码；第 30 参改 true 后留白变 0，
      * 这是新问题，用新路子。
-     * 路子（拆官方包 21.0.0.28.138 核对）：各页滚动容器是
-     * LazyColumn X/3PQ.A01 / LazyVerticalGrid X/3PT.A00，页面自己
+     * 路子（拆官方包 21.0.0.30.138 核对）：各页滚动容器是
+     * LazyColumn X/3PG.A01 / LazyVerticalGrid X/3PJ.A00，页面自己
      * 传 contentPadding（动态页实测 PaddingValues(0,顶栏让开,0,16)）。
      * 只把 contentPadding 的 bottom 抬到 Dock 让开量（屏底到 Dock
      * 顶边 + 4dp，约 76dp），start/top/end 原样；列表视口仍满高、
@@ -2664,7 +2790,7 @@ public final class MuseBarHook {
      * $default=10（padding 默认位=4）、reverse=11；
      * LazyVerticalGrid 15 参 contentPadding=4、$default=12
      * （padding 默认位=8）、reverse=13。
-     * PaddingValues 实现 X/2yB 字段：A02=start、A03=top、
+     * PaddingValues 实现 X/2xz 字段：A02=start、A03=top、
      * A01=end、A00=bottom，构造器 (start,top,end,bottom)。
      */
     private static final java.util.Set<String> CLEARANCE_SEEN =
@@ -2825,7 +2951,7 @@ public final class MuseBarHook {
             boolean combined = false;
             for (java.lang.reflect.Field f
                     : modifier.getClass().getDeclaredFields()) {
-                if ("X.3du".equals(f.getType().getName())) {
+                if ("X.4OW".equals(f.getType().getName())) {
                     f.setAccessible(true);
                     Object child = f.get(modifier);
                     if (child != null && child != modifier) {
@@ -2891,10 +3017,10 @@ public final class MuseBarHook {
                 }
                 return false;
             }
-            Class<?> impl = Class.forName("X.2yB", false, cl);
+            Class<?> impl = Class.forName("X.2xz", false, cl);
             // 改参前验类型：raised 塞不进原参数类型会在宿主组合里
             // 崩且兜不到，先验 assignable，不对就退回原生不改。
-            Class<?> padType = Class.forName("X.2YB", false, cl);
+            Class<?> padType = Class.forName("X.2YC", false, cl);
             if (!padType.isAssignableFrom(impl)) {
                 clearanceGuardTripped = true;
                 clearanceGuardTrippedAtMs =
@@ -2961,18 +3087,18 @@ public final class MuseBarHook {
         }
     }
 
-    private static void hookLazyContentClearance(final ClassLoader cl) {
-        // LazyColumn X/3PQ.A01
-        try {
-            Class<?> c = Class.forName("X.3PQ", false, cl);
+    private static boolean hookLazyContentClearance(final ClassLoader cl) {
+        // LazyColumn X/3PG.A01
+        if (!lazyColumnOk) try {
+            Class<?> c = Class.forName("X.3PG", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A01".equals(m.getName()) && pt.length == 13
-                        && "X.2YB".equals(pt[3].getName())
+                        && "X.2YC".equals(pt[3].getName())
                         && pt[4].getName().endsWith("LazyListState")
-                        && "X.3FT".equals(pt[5].getName())
-                        && "X.3du".equals(pt[7].getName())
+                        && "X.3FH".equals(pt[5].getName())
+                        && "X.4OW".equals(pt[7].getName())
                         && pt[11] == boolean.class
                         && pt[12] == boolean.class) {
                     target = m;
@@ -2981,7 +3107,7 @@ public final class MuseBarHook {
             }
             if (target == null) {
                 Glass.warnOnce("muse-lazycolumn-nomethod",
-                        "Muse:内容底部让开钩子找不到LazyColumn X.3PQ.A01"
+                        "Muse:内容底部让开钩子找不到LazyColumn X.3PG.A01"
                                 + " 其它界面最下面可能仍被Dock挡住");
             } else {
                 target.setAccessible(true);
@@ -3087,23 +3213,24 @@ public final class MuseBarHook {
                         throw t;
                     }
                 });
-                Glass.log("Muse:内容底部让开钩子 已挂 LazyColumn X.3PQ.A01");
+                Glass.log("Muse:内容底部让开钩子 已挂 LazyColumn X.3PG.A01");
+                lazyColumnOk = true;
             }
         } catch (Throwable t) {
             Glass.warnOnce("muse-lazycolumn-hook",
                     "Muse:内容底部让开钩子挂不上 LazyColumn " + t);
         }
-        // LazyVerticalGrid X/3PT.A00
-        try {
-            Class<?> c = Class.forName("X.3PT", false, cl);
+        // LazyVerticalGrid X/3PJ.A00
+        if (!lazyGridOk) try {
+            Class<?> c = Class.forName("X.3PJ", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if ("A00".equals(m.getName()) && pt.length == 15
-                        && "X.2YB".equals(pt[4].getName())
+                        && "X.2YC".equals(pt[4].getName())
                         && pt[6].getName().endsWith("LazyGridState")
-                        && "X.3FT".equals(pt[7].getName())
-                        && "X.3du".equals(pt[8].getName())
+                        && "X.3FH".equals(pt[7].getName())
+                        && "X.4OW".equals(pt[8].getName())
                         && pt[13] == boolean.class
                         && pt[14] == boolean.class) {
                     target = m;
@@ -3112,7 +3239,7 @@ public final class MuseBarHook {
             }
             if (target == null) {
                 Glass.warnOnce("muse-lazygrid-nomethod",
-                        "Muse:内容底部让开钩子找不到LazyVerticalGrid X.3PT.A00"
+                        "Muse:内容底部让开钩子找不到LazyVerticalGrid X.3PJ.A00"
                                 + " 网格页最下面可能仍被Dock挡住");
             } else {
                 target.setAccessible(true);
@@ -3154,23 +3281,31 @@ public final class MuseBarHook {
                         throw t;
                     }
                 });
-                Glass.log("Muse:内容底部让开钩子 已挂 LazyVerticalGrid X.3PT.A00");
+                Glass.log("Muse:内容底部让开钩子 已挂 LazyVerticalGrid X.3PJ.A00");
+                lazyGridOk = true;
             }
         } catch (Throwable t) {
             Glass.warnOnce("muse-lazygrid-hook",
                     "Muse:内容底部让开钩子挂不上 LazyVerticalGrid " + t);
         }
+        if (!lazyColumnOk || !lazyGridOk) {
+            Glass.warnOnce("muse-lazy-part",
+                    "Muse:内容底部让开没齐 LazyColumn=" + lazyColumnOk
+                            + " LazyVerticalGrid=" + lazyGridOk
+                            + " 入口下一轮只补没挂上的");
+        }
+        return lazyColumnOk && lazyGridOk;
     }
 
     /**
-     * 底部底色带实测：钩背景绘制节点 X.39q.AEO（官方包 21.0.0.28.138
-     * 核对：节点字段 A01=颜色、A03=brush；基类 X.3sb.A05=coordinator，
-     * coordinator.AUR()=尺寸 IntSize 打包、Abv(0)=窗口坐标 Offset 打包）。
+     * 底部底色带实测：钩背景绘制节点 X.39W.AEO（官方包 21.0.0.30.138
+     * 核对：节点字段 A01=颜色、A03=brush；基类 X.4OF.A05=coordinator，
+     * coordinator.AUP()=尺寸 IntSize 打包、Abv(0)=窗口坐标 Offset 打包）。
      * 这里只量节点矩形认底部底色带并压透明，不压页面其它节点。
      */
-    private static void hookBottomBaseNode(ClassLoader cl) {
+    private static boolean hookBottomBaseNode(ClassLoader cl) {
         try {
-            Class<?> c = Class.forName("X.39q", false, cl);
+            Class<?> c = Class.forName("X.39W", false, cl);
             Method target = null;
             for (Method m : c.getDeclaredMethods()) {
                 if ("AEO".equals(m.getName()) && m.getParameterCount() == 1) {
@@ -3180,8 +3315,8 @@ public final class MuseBarHook {
             }
             if (target == null) {
                 Glass.warnOnce("muse-bottom-base-node-nomethod",
-                        "Muse:底部底色带实测钩子找不到AEO 类=X.39q 底色带可能还在");
-                return;
+                        "Muse:底部底色带实测钩子找不到AEO 类=X.39W 底色带可能还在");
+                return false;
             }
             target.setAccessible(true);
             Hooks.hook(target).intercept(chain -> {
@@ -3195,10 +3330,12 @@ public final class MuseBarHook {
                 }
                 return chain.proceed(chain.getArgs().toArray());
             });
-            Glass.log("Muse:底部底色带实测钩子 已挂 类=X.39q.AEO");
+            Glass.log("Muse:底部底色带实测钩子 已挂 类=X.39W.AEO");
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-bottom-base-node-hook",
                     "Muse:底部底色带实测钩子挂不上 " + t);
+            return false;
         }
     }
 
@@ -3271,7 +3408,7 @@ public final class MuseBarHook {
      * 13 次「结构认不出」没压，根因是渐变色标是非 sRGB 色彩空间
      * （日志颜色=非sRGB:16，Color 低 6 位是色彩空间 id 不是 0），
      * clearAlpha 只认 sRGB 打包直接放弃。官方包核对
-     * brush 类 X.3Qb 构造器 (List,List,int,long,long)、字段
+     * brush 类 X.3QR 构造器 (List,List,int,long,long)、字段
      * A00=int A01/A02=long A03/A04=List。这里按字段名顺序逐个
      * 消费同类型字段对构造器参数（旧拷贝每个参数都拿第一个同
      * 类型字段，两个 List/两个 long 全拿错），色标 List 里的 Long
@@ -3423,7 +3560,7 @@ public final class MuseBarHook {
             // 内容层只到 2577，差的 195px（60dp 原生底部留白）
             // 就是 Dock 下方露出的底色带；旧代码把整页层刷成页面
             // 同色就记「复查通过」，山口纠正五页底色都在——同色
-            // 不算去除，刷色整套已删。真去除靠 X/190.A00 清零
+            // 不算去除，刷色整套已删。真去除靠 X/191.A00 清零
             // contentBottomPadding（第30参，见 hookTabRootContentPadding），
             // 这里只验真：内容层底停在屏底上方就警告没去净并报
             // 露出条高；整屏不透明层出现第 2 个（内容层铺满）才
@@ -3575,8 +3712,8 @@ public final class MuseBarHook {
     }
 
     /**
-     * 节点 coordinator 只认基类 X.3sb 的 A05（类型 X.3sN，官方包
-     * 21.0.0.28.138 核对）。子类 X.39q 自己也有个 A05（类型 X.3Ru，
+     * 节点 coordinator 只认基类 X.4OF 的 A05（类型 X.4O1，官方包
+     * 21.0.0.30.138 核对）。子类 X.39W 自己也有个 A05（类型 X.3Rl，
      * outline 缓存，矩形形状时为空），按字段名从子类往上找会先撞到
      * 它、读出空——18:53 真机日志「A05为空」就是读错了这一层，
      * 不是 coordinator 真的没有。按声明类+类型认，不按名字猜。
@@ -3632,10 +3769,10 @@ public final class MuseBarHook {
                 for (Class<?> c = node.getClass();
                      c != null && c != Object.class;
                      c = c.getSuperclass()) {
-                    if (!"X.3sb".equals(c.getName())) continue;
+                    if (!"X.4OF".equals(c.getName())) continue;
                     java.lang.reflect.Field cand =
                             c.getDeclaredField("A05");
-                    if (!"X.3sN".equals(cand.getType().getName())) {
+                    if (!"X.4O1".equals(cand.getType().getName())) {
                         return null;
                     }
                     cand.setAccessible(true);
@@ -3686,7 +3823,7 @@ public final class MuseBarHook {
             Method aurFound = null;
             Method abvFound = null;
             for (Method m : coord.getClass().getMethods()) {
-                if ("AUR".equals(m.getName()) && m.getParameterCount() == 0
+                if ("AUP".equals(m.getName()) && m.getParameterCount() == 0
                         && m.getReturnType() == long.class) aurFound = m;
                 if ("Abv".equals(m.getName()) && m.getParameterCount() == 1
                         && m.getParameterTypes()[0] == long.class
@@ -3701,7 +3838,7 @@ public final class MuseBarHook {
         Method abv = coordMethods[1];
         if (aur == null || abv == null) {
             Glass.warnOnce("muse-bottom-base-coord",
-                    "Muse:coordinator坐标方法没定准 AUR=" + (aur != null)
+                    "Muse:coordinator坐标方法没定准 AUP=" + (aur != null)
                             + " Abv=" + (abv != null) + " 底部底色带量不到");
             return;
         }
@@ -3814,7 +3951,7 @@ public final class MuseBarHook {
         // 原生渐变模糊底色恢复（2026-12-30 12:26 山口纠正：原生
         // 自己就有渐变模糊，按原生恢复，只导航栏那条、其它界面
         // 不动）。日志实证这条渐变带和对话框整列同矩形
-        // （0,2497-1280,2772 高85dp brush X.3Qb）：它是对话框/
+        // （0,2497-1280,2772 高85dp brush X.3QR）：它是对话框/
         // 导航栏那条原生渐变，内容从它后面透过去渐隐。旧版
         // noteComposerRect 只认纯色段，渐变段 solid=false 直接
         // 落进底部底色带被摘渐变压透明；宿主写回/新节点/切页
@@ -3926,9 +4063,8 @@ public final class MuseBarHook {
      * 的同名方法；挂不上就明说，靠控制器直接设透明 + 布局复查
      * 重压（applyTransparentNav 记写回次数），不假报拦截已挂。
      */
-    private static void hookNavColor() {
-        if (navHooked) return;
-        navHooked = true;
+    private static boolean hookNavColor() {
+        if (navHooked) return true;
         try {
             Class<?> phoneWindow = Class.forName(
                     "com.android.internal.policy.PhoneWindow");
@@ -3945,10 +4081,13 @@ public final class MuseBarHook {
                 return chain.proceed(args);
             });
             Glass.log("Muse:导航栏底色拦截 已挂具体实现类 PhoneWindow");
+            navHooked = true;
+            return true;
         } catch (Throwable t) {
             Glass.warnOnce("muse-nav-hook",
                     "Muse:导航栏底色拦截具体实现类挂不上 " + t
                             + " 改靠直接设透明加布局复查重压");
+            return false;
         }
     }
 }

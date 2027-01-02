@@ -123,7 +123,7 @@ public final class QqIcons {
      * 比小图强，下一轮刷新重问本家替换：线框每轮重问、
      * 实心 dynamicFillIcon 每轮重问）。全都没有（冷启动
      * 第一帧本家还没抓到任何一张）才返回 null，共用层
-     * QQ 门控路那时也不推通用小图、只显文字等本家图。
+     * QQ 门控路那时也不推通用小图，Dock 暂不上屏等图标齐同帧出现，不先只有文字。
      */
     private static Bitmap fallbackIcon(int index, boolean fill,
             String key, String why) {
@@ -289,6 +289,25 @@ public final class QqIcons {
                                 + "不退通用小图");
                 return fallbackIcon(index, fill, null,
                         "没找到图标层");
+            }
+            if (icon.getWidth() <= 0 || icon.getHeight() <= 0) {
+                // 冷启动挂载当刻图标层还没布局（日志实测
+                // 0x0、u/v 已是 92x92）：画不出图不是抓图
+                // 失败，不进 400ms 冷却——旧路记 FAIL_AT，
+                // 布局下一帧到了也被冷却挡住，Dock 先只有
+                // 文字、图标晚一截才出现（山口 2027-01-02
+                // 12:14 真机）。返回本家兜底（热重载有旧图
+                // 照显），下一次被问立刻重抓。
+                Glass.warnOnce("qq-icon-nolayout-" + index
+                                + stateName,
+                        "QQ:" + stateName + "直取 格" + index
+                                + " 图标层还没布局 "
+                                + icon.getWidth() + "x"
+                                + icon.getHeight()
+                                + "px 不进冷却，布局后立刻重抓"
+                                + "，Dock等图标齐同帧上屏");
+                return fallbackIcon(index, fill, null,
+                        "图标层还没布局");
             }
             int dark = (cell.getResources().getConfiguration().uiMode
                     & android.content.res.Configuration

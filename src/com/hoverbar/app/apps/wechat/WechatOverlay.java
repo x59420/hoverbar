@@ -58,6 +58,7 @@ public final class WechatOverlay {
     private static WeakReference<ViewGroup> decorRef;
     private static WeakReference<View> headerRef;
     private static WeakReference<View> cxvRef;
+    private static WeakReference<View> desktopRef;
     private static int selected = -1;
     private static boolean sunk;
     private static float headerOrigZ;
@@ -67,6 +68,7 @@ public final class WechatOverlay {
     private static int nextSearchFrame;
     private static int searchInterval = 30;
     private static boolean missLogged;
+    private static boolean thresholdMissLogged;
     private static final int[] LOC = new int[2];
 
     private interface ViewTreeObserverListener
@@ -100,6 +102,7 @@ public final class WechatOverlay {
         listener = null;
         headerRef = null;
         cxvRef = null;
+        desktopRef = null;
         selected = -1;
     }
 
@@ -174,9 +177,30 @@ public final class WechatOverlay {
         if (decorH <= 0) return;
         header.getLocationInWindow(LOC);
         int headerBottom = LOC[1] + header.getHeight();
-        if (!sunk && headerBottom >= decorH * 0.75f) {
+        // 只看 header 底边不够：会话少时列表滚不动把
+        // header 藏到顶部，静止状态 header 底边就可能
+        // 过屏高 75%，守卫会在刚挂载就把 Dock 搬进
+        // header 沉到桌面层下，画面像 Dock 没识别
+        // （山口 2027-01-02 0.2.225）。真下拉时桌面
+        // 内容层才 VISIBLE，沉层必须两个条件同时成立；
+        // 底边过了但内容没显示记一行警告说清没沉原因。
+        boolean desktopShowing = desktopContentVisible(header);
+        if (!sunk && headerBottom >= decorH * 0.75f
+                && desktopShowing) {
             sink(bar, header, headerBottom, decorH);
-        } else if (sunk && headerBottom <= decorH * 0.5f) {
+        } else if (!sunk && headerBottom >= decorH * 0.75f
+                && !desktopShowing) {
+            if (!thresholdMissLogged) {
+                thresholdMissLogged = true;
+                Glass.warn("微信:下拉小程序 header底="
+                        + headerBottom + " decor高=" + decorH
+                        + " 已过75%但桌面内容没显示"
+                        + " 桌面容器=" + desktopState(header)
+                        + "，不沉层 Dock 保持原层");
+            }
+        } else if (sunk && (headerBottom <= decorH * 0.5f
+                || (!desktopShowing
+                        && headerBottom < decorH * 0.75f))) {
             restore("下拉层收回 header底=" + headerBottom
                     + " decor高=" + decorH);
         }
@@ -293,6 +317,28 @@ public final class WechatOverlay {
             if (found != null) return found;
         }
         return null;
+    }
+
+    /** 桌面内容层（容器第 2 子层，布局 ek）真显示中才算下拉页打开。 */
+    private static boolean desktopContentVisible(View header) {
+        // 守卫每帧调：桌面容器引用缓存，只在没缓存/脱离
+        // 窗口时才有界找一次，不每帧遍历 header 子树。
+        View desktop = desktopRef == null ? null
+                : desktopRef.get();
+        if (desktop == null || !desktop.isAttachedToWindow()) {
+            desktop = findByClass(header, DESKTOP_CLASS,
+                    0, new int[]{400});
+            desktopRef = desktop == null ? null
+                    : new WeakReference<>(desktop);
+        }
+        if (desktop == null || !desktop.isShown()) return false;
+        if (desktop instanceof ViewGroup
+                && ((ViewGroup) desktop).getChildCount() > 1) {
+            View c = ((ViewGroup) desktop).getChildAt(1);
+            return c.getVisibility() == View.VISIBLE
+                    && c.getAlpha() > 0.01f;
+        }
+        return false;
     }
 
     private static String desktopState(View header) {

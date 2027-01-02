@@ -1,6 +1,7 @@
 package com.hoverbar.app.apps.kuaishou;
 
 import android.graphics.Bitmap;
+import java.util.List;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -36,6 +37,37 @@ public final class KuaishouSpec implements UnifiedDock.Spec {
     @Override public String category() { return "视频"; }
     @Override public String shortName() { return "KS"; }
     @Override public String desc() { return "底部五格"; }
+    @Override public boolean popupSlot(int index) { return index == 2; }
+    @Override public boolean dockUnderOverlayExternal() { return true; }
+
+    // 原生五格（首页/精选/发布/消息/我），但中间发布格不是
+    // TabView、不在锚点 tab_layout 子层里（日志实测子层只有
+    // 首页/精选/消息/我四格、格宽 256px=屏宽/5，中间槽位空着
+    // 给发布钮），通用 cellsOf 只认到 4 格、存图标五格套被拒
+    // 喂、画面没图标。走已有虚拟格路认全五格：标签/选中/
+    // 角标/点击按原生四 TabView+发布钮喂，图标存图五格直喂。
+    private static final String[] LABELS =
+            {"首页", "精选", "", "消息", "我"};
+    @Override public boolean virtualCells() { return true; }
+    @Override public int virtualCellCount(View bar) { return 5; }
+    @Override public String virtualCellLabel(int index, View bar) {
+        return index >= 0 && index < LABELS.length
+                ? LABELS[index] : "";
+    }
+    @Override public int virtualCellBadge(int index, View bar) {
+        View cell = KuaishouBaseColor.nativeCell(bar, index);
+        return cell == null ? 0
+                : KuaishouBaseColor.nativeBadge(cell);
+    }
+    @Override public Bitmap virtualCellIcon(int index, View bar) {
+        return KuaishouIcons.fillIcon(index, 5, bar);
+    }
+    @Override public boolean virtualCellClick(int index, View bar) {
+        return KuaishouBaseColor.nativeClick(bar, index);
+    }
+    @Override public int selectedIndex(View bar, List<View> cells) {
+        return KuaishouBaseColor.nativeSelected(bar);
+    }
 
     // 快手存图标两态直喂（山口 2026-12-29 定换上以前存的图）：
     // Remix A 套五格，选中快手橙，中间＋官方橙块。原生只有文字没图标两态，
@@ -50,10 +82,7 @@ public final class KuaishouSpec implements UnifiedDock.Spec {
         return KuaishouIcons.fillIcon(index, count, cell);
     }
     @Override public Bitmap animIcon(int index, View cell) {
-        int count = cell != null
-                && cell.getParent() instanceof ViewGroup
-                ? ((ViewGroup) cell.getParent()).getChildCount() : -1;
-        return KuaishouIcons.fillIcon(index, count, cell);
+        return KuaishouIcons.fillIcon(index, 5, cell);
     }
     @Override public String sortKey() { return "KS"; }
 }

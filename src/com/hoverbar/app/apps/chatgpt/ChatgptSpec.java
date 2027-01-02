@@ -40,7 +40,8 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
     /** 底栏格文字白名单（官方包 dex 实证英文名 + 中文系统译名）。 */
     private static final String[] TAB_LABELS = {
             "Home", "Dots", "Explore", "Library", "Search", "Chats",
-            "Projects", "首页", "探索", "资料库", "搜索", "聊天", "项目"
+            "Projects", "You", "Profile", "首页", "探索", "资料库", "搜索", "聊天", "项目",
+            "我的", "个人资料", "你"
     };
 
     private ChatgptSpec() {}
@@ -167,6 +168,23 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
         if (h > 0) {
             float d = bar.getResources().getDisplayMetrics().density;
             if (h < 40f * d || h > 140f * d) return false;
+            // 已布局时再认底锚+宽度：悬浮胶囊栏可不满宽，但至少
+            // 占屏宽 35% 且底边落在屏下四分之一，挡整页容器里
+            // 撞标签的横排组（2027-01-02 普查底部整宽组=0，
+            // 旧整宽口径可能把胶囊栏挡在门外）。未布局不判几何，
+            // 等子层落树后入口重认再判。
+            int sw = bar.getResources().getDisplayMetrics().widthPixels;
+            int sh = bar.getResources().getDisplayMetrics().heightPixels;
+            if (bar.getWidth() > 0 && sw > 0
+                    && bar.getWidth() < sw * 35 / 100) return false;
+            int[] loc = new int[2];
+            try { bar.getLocationOnScreen(loc); } catch (Throwable t) {
+                loc[1] = 0;
+            }
+            int bottom = loc[1] + h;
+            if (sh > 0 && bottom > h && bottom < sh * 3 / 4) {
+                return false;
+            }
         }
         return true;
     }
@@ -225,8 +243,14 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
     String validateDiag(ViewGroup bar) {
         List<View> cells = cellViews(bar);
         StringBuilder sb = new StringBuilder();
+        int[] loc = new int[2];
+        try { bar.getLocationOnScreen(loc); } catch (Throwable ignored) {}
         sb.append(bar.getClass().getName()).append(' ')
                 .append(bar.getWidth()).append('x').append(bar.getHeight())
+                .append(" @").append(loc[0]).append(',').append(loc[1])
+                .append(" vis=").append(bar.getVisibility())
+                .append(" alpha=").append(bar.getAlpha())
+                .append(" 子层=").append(bar.getChildCount())
                 .append(" 子格=").append(cells.size()).append(" 标签=[");
         for (View cell : cells) {
             String label = labelIn(cell, 0, new int[]{120});
@@ -237,11 +261,23 @@ public final class ChatgptSpec implements UnifiedDock.Spec {
     }
 
     private static Object semanticsOwner(View v, int depth) {
-        if (v == null || depth > 6) return null;
+        // 2027-01-02 真机整窗 ComposeView/AndroidComposeView 都在
+        // 却报 owner=无：旧限深 6 可能没走到 AndroidComposeView，
+        // 且 Kotlin internal 属性方法名可能带模块后缀。限深放
+        // 到 40，方法名含 SemanticsOwner 的无参公开方法都试。
+        if (v == null || depth > 40) return null;
         try {
             Method m = v.getClass().getMethod("getSemanticsOwner");
             Object owner = m.invoke(v);
             if (owner != null) return owner;
+        } catch (Throwable ignored) {}
+        try {
+            for (Method m : v.getClass().getMethods()) {
+                if (m.getParameterTypes().length != 0) continue;
+                if (!m.getName().contains("SemanticsOwner")) continue;
+                Object owner = m.invoke(v);
+                if (owner != null) return owner;
+            }
         } catch (Throwable ignored) {}
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;

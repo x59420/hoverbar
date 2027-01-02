@@ -23,11 +23,11 @@ import java.util.function.IntConsumer;
 /**
  * Muse（com.facebook.aura）Dock 控制器 —— 钩子驱动，不遍历视图树。
  *
- * 底栏不是 View，是整屏 Compose 里画出来的（拆包 21.0.0.28.138 核对）：
- *   · X/1Fu.A05 是整条栏，args[3] 是全局回调不是每格点击——旧版记错，
- *     点哪格都不切页。单格是 X/1Fu.A03，带导航/tab枚举/两个 Function0/选中。
+ * 底栏不是 View，是整屏 Compose 里画出来的（拆包 21.0.0.30.138 核对）：
+ *   · X/1Fv.A05 是整条栏，args[3] 是全局回调不是每格点击——旧版记错，
+ *     点哪格都不切页。单格是 X/1Fv.A03，带导航/tab枚举/两个 Function0/选中。
  *   · 整条栏照常 compose，单格绘制与 pill 背景被压掉（底色不画），
- *     每格真回调记下来；点 Dock 调原生 X/1Fu.A07(导航,tab,fn,fn2,选中,false) 切页。
+ *     每格真回调记下来；点 Dock 调原生 X/1Fv.A07(导航,tab,fn,fn2,选中,false) 切页。
  *   · 系统导航栏压透明，日志报实测色值，不宣称没验过的去底色。
  */
 public final class MuseDockController {
@@ -224,19 +224,19 @@ public final class MuseDockController {
 
     /** 每格原生点击数据（A03 单格参数），按 Dock 格号存，每轮 compose 刷新。 */
     private static final class Cell {
-        Object haptic;   // C0OE
-        Object nav;      // X/15o
-        Object tab;      // X/1DA 枚举（space 格为 null）
+        Object haptic;   // C0OF
+        Object nav;      // X/15p
+        Object tab;      // X/1DB 枚举（space 格为 null）
         Object fn;       // Function0（A07 第3参）
         Object fn2;      // Function0（A07 第4参）
-        Object spaceClick; // space 格原生点击 lambda（X/2Lz），非 space 为 null
+        Object spaceClick; // space 格原生点击 lambda（X/2M1），非 space 为 null
         String label;
         String tabName;
         int selectedIconRes;
         int unselectedIconRes;
         boolean selected;
         String badgeSource = "未读";
-        int badge; // -1=红点(X.1G5 NotificationDot)，0=无
+        int badge; // -1=红点(X.1G6 NotificationDot)，0=无
     }
 
     /** 角标参数当场实测：只记类型/值，不猜形态。 */
@@ -301,15 +301,15 @@ public final class MuseDockController {
             c.fn = args[7];
             c.fn2 = args[8];
             // 图标认这一格自己的原生 tab 枚举字段（selectedIconRes/
-            // unselectedIconRes，拆包 X/1DA 实测），不按位置套固定顺序：
+            // unselectedIconRes，拆包 X/1DB 实测），不按位置套固定顺序：
             // 自定义 tab/置顶后位置和 tab 对不上，套固定顺序图标就是错的。
             try { c.tabName = ((Enum<?>) args[4]).name(); } catch (Throwable ignored) {}
             c.selectedIconRes = intField(args[4], "selectedIconRes");
             c.unselectedIconRes = intField(args[4], "unselectedIconRes");
             c.selected = Boolean.TRUE.equals(args[12]);
-            // 角标只认 args[5]（X.1G7，args[6] 是 Function0 回调与
-            // 角标无关，旧版一起记是误读）。形态：X.1G5=NotificationDot
-            // 红点画 -1；X.1G4=Lightup 点亮标记、X.1G3=下方小条指示，
+            // 角标只认 args[5]（X.1G8，args[6] 是 Function0 回调与
+            // 角标无关，旧版一起记是误读）。形态：X.1G6=NotificationDot
+            // 红点画 -1；X.1G5=Lightup 点亮标记、X.1G4=下方小条指示，
             // 没真机样本先只记日志不画，画成红点环是错的。null=原生
             // 角标表查不到这一格，即这一格确实没角标。
             Object badgeArg = args[5];
@@ -318,7 +318,7 @@ public final class MuseDockController {
             if (badgeArg == null) {
                 c.badge = 0;
                 c.badgeSource = "无(args[5]=null，原生角标表无此格)";
-            } else if ("X.1G5".equals(badgeClass)) {
+            } else if ("X.1G6".equals(badgeClass)) {
                 c.badge = -1;
                 c.badgeSource = "红点 args[5]=" + argDesc(badgeArg);
             } else {
@@ -338,7 +338,7 @@ public final class MuseDockController {
     /**
      * A04 space 格 compose 时喂进来：原生点击 lambda 按原样构造记下，
      * 点 Dock 时直接 invoke，宿主自己切页。构造参数照拆包 A04 调用点：
-     * new X/2Lz(scope, fn03, z2, z4, str, fn02, nav, str5, c0oe, 1)，
+     * new X/2M1(scope, fn03, z2, z4, str, fn02, nav, str5, c0oe, 1)，
      * scope = X/002.A0j(composer)。
      */
     private static volatile ClassLoader SPACE_CL;
@@ -361,14 +361,14 @@ public final class MuseDockController {
                     Class<?> util = Class.forName("X.002", false, cl);
                     for (Method m : util.getDeclaredMethods()) {
                         if (m.getParameterCount() == 1
-                                && m.getParameterTypes()[0].getName().equals("X.3FT")) {
+                                && m.getParameterTypes()[0].getName().equals("X.3FH")) {
                             a0jFound = m;
                             break;
                         }
                     }
                     if (a0jFound != null) a0jFound.setAccessible(true);
                     java.lang.reflect.Constructor<?> ctorFound = null;
-                    Class<?> lz = Class.forName("X.2Lz", false, cl);
+                    Class<?> lz = Class.forName("X.2M1", false, cl);
                     for (java.lang.reflect.Constructor<?> k : lz.getDeclaredConstructors()) {
                         if (k.getParameterCount() == 10
                                 && k.getParameterTypes()[9] == int.class) {
@@ -418,7 +418,7 @@ public final class MuseDockController {
         return n;
     }
 
-    /** 点 Dock 格子：走原生点击逻辑 C0OE.Anw(26) + X/1Fu.A07(...)，宿主自己切页。 */
+    /** 点 Dock 格子：走原生点击逻辑 C0OF.Anu(26) + X/1Fv.A07(...)，宿主自己切页。 */
     private static void tapTab(Activity act, int index) {
         // 先乐观选中再走原生：等宿主回信号才动高亮会先跳回旧格再到目标格。
         pendingIndex = index;
@@ -445,7 +445,7 @@ public final class MuseDockController {
                 return;
             }
             try {
-                Method anw = c.haptic.getClass().getMethod("Anw", int.class);
+                Method anw = c.haptic.getClass().getMethod("Anu", int.class);
                 anw.setAccessible(true);
                 anw.invoke(c.haptic, 26);
             } catch (Throwable ignored) {
@@ -648,7 +648,7 @@ public final class MuseDockController {
     }
 
 
-    /** 侧栏右移量（px，原生 X/1Je.A00()）：Dock+挡板同步右移，不消失。 */
+    /** 侧栏右移量（px，原生 X/1Jf.A00()）：Dock+挡板同步右移，不消失。 */
     private static volatile float panelOffsetPx = 0f;
     private static volatile boolean sidebarSampleLogged;
 

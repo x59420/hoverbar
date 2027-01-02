@@ -5,7 +5,7 @@ public final class MuseAssets {
     public static final String PKG = MuseSpec.PKG;
     private MuseAssets() {}
     public static int tabs() { return 5; }
-    /** 官方图标资源名（21.0.0.28.138 拆包实测），默认顺序兜底。 */
+    /** 官方图标资源名（21.0.0.30.138 拆包实测），默认顺序兜底。 */
     public static String[] iconNames() {
         return new String[]{"aura_tab_chat", "aura_tab_feed", "aura_tab_ideas",
                 "aura_tab_goals", "aura_tab_library"};
