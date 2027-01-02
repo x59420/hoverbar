@@ -542,8 +542,22 @@ public final class UnifiedDock {
     // 恒为 null/空，走旧路一字不变。
     private static volatile Holder fastHolder;
     private static volatile Class<?> fastAnchorClass;
-    private static volatile View[] fastHiddenSnapshot =
-            new View[0];
+    // 身份集快照：背景写入钩子每次 setBackground 都查，
+    // 旧路 View[] 线性扫（登记层十几层逐个身份比对），
+    // 会话行绑行每行写背景就扫一遍。身份集 contains
+    // 是 O(1)，判据口径不变。
+    private static volatile java.util.Set<View>
+            fastHiddenSnapshot = Collections.emptySet();
+    // 只微信门控钩子调用计数（首页上滑卡诊断，山口
+    // 2027-01-02 0.2.226 上滑卡下滑不卡）：绑行税到底
+    // 哪条钩子多少次，WechatOverlay 守卫每 300 帧读
+    // 差值进日志。下标 attach/detach/visibility/
+    // selected/text/alpha/bg。其它家恒不计数。
+    private static final long[] fastHookCounts = new long[7];
+
+    public static long[] fastHookCountsSnapshot() {
+        return fastHookCounts.clone();
+    }
 
     private static boolean fastHooks() {
         return spec != null && spec.fastGlobalHookPath();
@@ -552,8 +566,11 @@ public final class UnifiedDock {
     private static void refreshFastHiddenSnapshot() {
         if (!fastHooks()) return;
         synchronized (HIDDEN) {
-            fastHiddenSnapshot =
-                    HIDDEN.toArray(new View[0]);
+            java.util.Set<View> snap = Collections
+                    .newSetFromMap(new java.util.IdentityHashMap<
+                            View, Boolean>());
+            snap.addAll(HIDDEN);
+            fastHiddenSnapshot = snap;
         }
     }
 
@@ -625,6 +642,21 @@ public final class UnifiedDock {
         // 有界兜底先上屏防丢 Dock。
         boolean qqFirstIconsReady;
         long qqFirstIconsWaitStartMs;
+        // 微信下拉小程序到位置往下移出/返回往上移回
+        // （只有微信 fastGlobalHookPath 门控路用，其它家
+        // 恒 0）：官方包 8.0.81 TaskBarAnimController
+        // (b0) 实证原生底栏 (id huj) onOpenHeader 只
+        // animate translationY 到自身高度、260ms、默认
+        // 加减速曲线、结束 INVISIBLE，不动 alpha；
+        // onClose 先 VISIBLE 再 animate translationY
+        // 回 0、260ms（已在原位 130ms）。Dock 同款：
+        // 到触发位置才启动固定 260ms 动画，不随手指
+        // 进度。wechatPullFade=当前动画进度 0原位1移出。
+        float wechatPullFade;
+        float wechatPullFadeTarget;
+        float wechatPullFadeFrom;
+        long wechatPullFadeStartMs;
+        int wechatPullFadeGen;
         boolean applying;
         int alphaWriteBlocked;
         int origVisibility = View.VISIBLE;
@@ -764,16 +796,14 @@ public final class UnifiedDock {
             // 自己清背景时 applying=true，不许钩子把 setBackground(null) 也吞了
             // （2026-12-26 日志：多家原生栏背景=还在，就是这么来的）。
             if (fastHooks()) {
+                fastHookCounts[6]++;
                 Holder h = fastHolder;
                 if (h != null && h.applying
                         && (h.bar == v
                                 || h.clearedBg.containsKey(v))) {
                     return false;
                 }
-                for (View hidden : fastHiddenSnapshot) {
-                    if (hidden == v) return true;
-                }
-                return false;
+                return fastHiddenSnapshot.contains(v);
             }
             for (Holder h : HOLDERS.values()) {
                 if (h != null && h.applying
@@ -789,11 +819,29 @@ public final class UnifiedDock {
         n += hookVisibility() ? 1 : 0;
         n += hookSelected() ? 1 : 0;
         n += hookText() ? 1 : 0;
-        n += hookImage() ? 1 : 0;
-        hookCompoundRes();
+        // 只微信快速路不装图片/复合图钩子（山口 2027-01-02
+        // 0.2.226 首页上滑卡下滑不卡）：微信图标是存的那一
+        // 套、两态 override 不读原生图，图片钩子只剩角标图
+        // 刷新一个用途；但它拦全进程 setImageDrawable/
+        // Resource/Bitmap+复合图，会话行绑行每行头像换图
+        // 都付拦截税，上滑绑新行才有、下拉顶部不绑行没有，
+        // 就是方向不对称的一截。角标数字/红点靠文字/显隐/
+        // 选中钩子照常刷新；纯图片角标单独变化要等下一次
+        // 刷新触发（残留明说，微信角标是数字/红点口径）。
+        // 其它家图片钩子照装一字不变。
         int total = 6;
+        if (s.fastGlobalHookPath()) {
+            total = 5;
+            Glass.key(s.label()
+                    + ":快速路不装图片/复合图钩子"
+                    + "（存图标不读原生图，绑行头像换图"
+                    + "不付拦截税；角标靠文字/显隐/选中刷新）");
+        } else {
+            n += hookImage() ? 1 : 0;
+            hookCompoundRes();
+        }
         if (s.keepNativeBarAlphaZero()) {
-            total = 7;
+            total += 1;
             n += hookNativeBarAlpha() ? 1 : 0;
         }
         hookNavColor();
@@ -812,19 +860,27 @@ public final class UnifiedDock {
     }
 
     private static boolean hookAttach() {
-        return hookView("onAttachedToWindow", v -> onAttached(v));
+        return hookView("onAttachedToWindow", 0,
+                v -> onAttached(v));
     }
 
     private static boolean hookDetach() {
-        return hookView("onDetachedFromWindow", v -> {
+        return hookView("onDetachedFromWindow", 1, v -> {
             Holder h = fastHooks() ? fastHolderOf(v)
                     : HOLDERS.get(v);
             if (h != null) teardown(h, true);
-            synchronized (SCROLL_SURFACE_SIGNALS) {
-                if (SCROLL_SURFACE_SIGNALS.remove(v)) syncAllVisibility();
-            }
-            synchronized (SCROLL_TOP_SIGNALS) {
-                SCROLL_TOP_SIGNALS.remove(v);
+            // 只微信快速路没有滑动收圆/首页列表信号
+            // （Spec 默认全 false、微信没覆写），每行
+            // detach 两次同步集 remove 是纯税，跳过。
+            if (!fastHooks()) {
+                synchronized (SCROLL_SURFACE_SIGNALS) {
+                    if (SCROLL_SURFACE_SIGNALS.remove(v)) {
+                        syncAllVisibility();
+                    }
+                }
+                synchronized (SCROLL_TOP_SIGNALS) {
+                    SCROLL_TOP_SIGNALS.remove(v);
+                }
             }
         });
     }
@@ -880,11 +936,13 @@ public final class UnifiedDock {
         return false;
     }
 
-    private static boolean hookView(String name, Consumer<View> after) {
+    private static boolean hookView(String name, int countIndex,
+            Consumer<View> after) {
         try {
             Method m = View.class.getDeclaredMethod(name);
             m.setAccessible(true);
             Hooks.hook(m).intercept(chain -> {
+                if (fastHooks()) fastHookCounts[countIndex]++;
                 Object r = chain.proceed(chain.getArgs().toArray());
                 try {
                     Object self = chain.getThisObject();
@@ -903,6 +961,7 @@ public final class UnifiedDock {
         try {
             Method m = View.class.getMethod("setVisibility", int.class);
             Hooks.hook(m).intercept(chain -> {
+                if (fastHooks()) fastHookCounts[2]++;
                 Object r = chain.proceed(chain.getArgs().toArray());
                 try {
                     Object self = chain.getThisObject();
@@ -928,8 +987,14 @@ public final class UnifiedDock {
                             }
                         }
                         // 视频区信号本身或子层显隐变了都要复查收圆状态。
-                        if (isScrollSurfaceSignalOrDescendant((View) self)
-                                || isScrollSurfaceSignalAncestor((View) self)) {
+                        // 只微信快速路无此信号（Spec 默认 false、
+                        // 微信没覆写），每行 setVisibility 两次
+                        // 同步集检查是纯税，跳过。
+                        if (!fastHooks()
+                                && (isScrollSurfaceSignalOrDescendant(
+                                        (View) self)
+                                || isScrollSurfaceSignalAncestor(
+                                        (View) self))) {
                             syncAllVisibility();
                         }
                     }
@@ -955,6 +1020,7 @@ public final class UnifiedDock {
         try {
             Method m = View.class.getMethod("setAlpha", float.class);
             Hooks.hook(m).intercept(chain -> {
+                if (fastHooks()) fastHookCounts[5]++;
                 try {
                     Object self = chain.getThisObject();
                     if (self instanceof View
@@ -991,6 +1057,7 @@ public final class UnifiedDock {
         try {
             Method m = View.class.getMethod("setSelected", boolean.class);
             Hooks.hook(m).intercept(chain -> {
+                if (fastHooks()) fastHookCounts[3]++;
                 Object r = chain.proceed(chain.getArgs().toArray());
                 try {
                     Object self = chain.getThisObject();
@@ -1110,6 +1177,7 @@ public final class UnifiedDock {
             Method m = TextView.class.getMethod("setText", CharSequence.class,
                     TextView.BufferType.class);
             Hooks.hook(m).intercept(chain -> {
+                if (fastHooks()) fastHookCounts[4]++;
                 Object r = chain.proceed(chain.getArgs().toArray());
                 try {
                     Object self = chain.getThisObject();
@@ -1321,6 +1389,9 @@ public final class UnifiedDock {
             View cur = v;
             for (int i = 0; i < 10 && cur != null; i++) {
                 if (cur == h.bar) return h;
+                // 走到 decor 还没碰到原生栏就不是栏后代，
+                // 会话行深度到 decor 即停，不走满 10 层。
+                if (cur == h.decor) return null;
                 Object par = cur.getParent();
                 cur = par instanceof View ? (View) par : null;
             }
@@ -1405,7 +1476,11 @@ public final class UnifiedDock {
     }
 
     private static void onAttached(View v) {
-        if (spec != null && spec.isScrollCollapseSurfaceSignal(v)) {
+        // 只微信快速路无滑动收圆/首页列表信号（Spec 默认
+        // false、微信没覆写）：每行 attach 两次 Spec 判据
+        // +同步集检查是纯税，整段跳过直奔认栏身份比对。
+        if (!fastHooks()
+                && spec != null && spec.isScrollCollapseSurfaceSignal(v)) {
             synchronized (SCROLL_SURFACE_SIGNALS) { SCROLL_SURFACE_SIGNALS.add(v); }
             int sel = -1;
             for (Holder h : HOLDERS.values()) if (h != null) { sel = h.selected; break; }
@@ -1418,10 +1493,12 @@ public final class UnifiedDock {
                     + (showing ? "，刚进入 Dock 保持展开，上滑才收圆"
                             : "，还没显示不影响显隐"));
             syncAllVisibility();
-        } else if (isScrollSurfaceSignalOrDescendant(v)) {
+        } else if (!fastHooks()
+                && isScrollSurfaceSignalOrDescendant(v)) {
             syncAllVisibility();
         }
-        if (spec != null && spec.isScrollTopSignal(v)) {
+        if (!fastHooks()
+                && spec != null && spec.isScrollTopSignal(v)) {
             synchronized (SCROLL_TOP_SIGNALS) { SCROLL_TOP_SIGNALS.add(v); }
             int sel = -1;
             for (Holder h : HOLDERS.values()) if (h != null) { sel = h.selected; break; }
@@ -3911,6 +3988,23 @@ public final class UnifiedDock {
             return;
         }
         h.layer.view().setVisibility(View.VISIBLE);
+        if (fastHooks() && (h.wechatPullFade > 0f
+                || h.wechatPullFadeTarget > 0f)) {
+            // 微信下拉小程序移出动画中/已移出：showDock
+            // 被切格/刷新反复调用也不许把平移打回原位
+            // 跳变，按当前动画进度写。原生只平移不动
+            // alpha，Dock 同款；移出到底挡板放行触摸。
+            float p = Math.min(1f, h.wechatPullFade);
+            float density = h.act.getResources()
+                    .getDisplayMetrics().density;
+            h.layer.view().setAlpha(1f);
+            h.layer.view().setTranslationY(p * 72f * density);
+            if (h.shield != null) {
+                h.shield.setVisibility(p >= 0.99f
+                        ? View.INVISIBLE : View.VISIBLE);
+            }
+            return;
+        }
         h.layer.view().setAlpha(1f);
         h.layer.view().setTranslationY(0f);
         if (h.shield != null) h.shield.setVisibility(View.VISIBLE);
@@ -6750,6 +6844,94 @@ public final class UnifiedDock {
             h.pinMatrixSeen = true;
             applyGeometry(h);
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 微信下拉小程序到位置移出/移回外部信号（只微信
+     * fastGlobalHookPath 门控路，grep 实证只有微信开，
+     * 其它家直接返回不变）：本家守卫判到触发位置才
+     * 调，target=1 下拉到位置、0 返回到位置。动画
+     * 对齐官方包 8.0.81 原生底栏：固定 260ms、默认
+     * 加减速曲线、只平移一栏高（72dp）不动 alpha，
+     * 不随手指进度；移出到底挡板放行触摸给小程序页，
+     * 移回原位完全恢复。instant 给离开首页格/拆除/
+     * 下拉层脱离窗口当场恢复。日志记动画开始/结束。
+     */
+    public static float setWechatPullFadeExternal(View bar,
+            float target, boolean instant) {
+        if (!fastHooks() || bar == null) return 0f;
+        Holder h = HOLDERS.get(bar);
+        if (h == null || !h.live || h.layer == null) return 0f;
+        float density = h.act.getResources()
+                .getDisplayMetrics().density;
+        float t = target > 0.5f ? 1f : 0f;
+        if (instant) {
+            h.wechatPullFadeGen++;
+            h.wechatPullFadeTarget = t;
+            h.wechatPullFade = t;
+            applyWechatPullFade(h, density);
+            return t * 72f * density;
+        }
+        if (t == h.wechatPullFadeTarget
+                && h.wechatPullFade == t) {
+            return t * 72f * density;
+        }
+        h.wechatPullFadeTarget = t;
+        h.wechatPullFadeFrom = h.wechatPullFade;
+        h.wechatPullFadeStartMs = SystemClock.uptimeMillis();
+        final int gen = ++h.wechatPullFadeGen;
+        Glass.log("微信:下拉小程序 Dock"
+                + (t > 0f ? "往下移出动画开始"
+                        : "往上移回动画开始")
+                + " 时长=260ms 曲线=默认加减速"
+                + " 平移量=72dp 只平移不动透明度"
+                + "（对齐原生底栏260ms）");
+        stepWechatPullFade(h, gen, density);
+        return t * 72f * density;
+    }
+
+    private static void stepWechatPullFade(Holder h, int gen,
+            float density) {
+        if (gen != h.wechatPullFadeGen || !h.live
+                || h.layer == null) return;
+        long elapsed = SystemClock.uptimeMillis()
+                - h.wechatPullFadeStartMs;
+        float frac = Math.min(1f, elapsed / 260f);
+        // View.animate 默认 AccelerateDecelerateInterpolator。
+        float eased = (float) (Math.cos((frac + 1f)
+                * Math.PI) / 2f + 0.5f);
+        h.wechatPullFade = h.wechatPullFadeFrom
+                + (h.wechatPullFadeTarget
+                        - h.wechatPullFadeFrom) * eased;
+        applyWechatPullFade(h, density);
+        if (frac >= 1f) {
+            h.wechatPullFade = h.wechatPullFadeTarget;
+            applyWechatPullFade(h, density);
+            Glass.log("微信:下拉小程序 Dock"
+                    + (h.wechatPullFadeTarget > 0f
+                            ? "往下移出动画结束 已移出屏外"
+                                    + " 挡板放行触摸"
+                            : "往上移回动画结束 位置完全恢复"));
+            return;
+        }
+        h.layer.view().postOnAnimation(
+                () -> stepWechatPullFade(h, gen, density));
+    }
+
+    private static void applyWechatPullFade(Holder h,
+            float density) {
+        float p = Math.max(0f,
+                Math.min(1f, h.wechatPullFade));
+        View dock = h.layer.view();
+        if (dock.getVisibility() == View.VISIBLE) {
+            dock.setAlpha(1f);
+            dock.setTranslationY(p * 72f * density);
+        }
+        if (h.shield != null
+                && h.shield.getVisibility() != View.GONE) {
+            h.shield.setVisibility(p >= 0.99f
+                    ? View.INVISIBLE : View.VISIBLE);
+        }
     }
 
     private static int navBottom(Holder h) {
